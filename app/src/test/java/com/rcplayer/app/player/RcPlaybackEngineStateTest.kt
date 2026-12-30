@@ -3,7 +3,10 @@ package com.rcplayer.app.player
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.Player
+import com.rcplayer.app.core.model.DecoderMode
 import com.rcplayer.app.core.model.RepeatMode
+import com.rcplayer.app.player.AudioEffectsController.Companion.clampDelayMs
+import com.rcplayer.app.player.AudioEffectsController.Companion.mapFiveBandsToDevice
 import androidx.media3.datasource.DataSource
 import java.net.URI
 import org.junit.Assert.assertEquals
@@ -66,5 +69,65 @@ class RcPlaybackEngineStateTest {
         assertEquals(Player.REPEAT_MODE_OFF, repeatModeToPlayerMode(RepeatMode.OFF))
         assertEquals(Player.REPEAT_MODE_ONE, repeatModeToPlayerMode(RepeatMode.ONE))
         assertEquals(Player.REPEAT_MODE_ALL, repeatModeToPlayerMode(RepeatMode.ALL))
+    }
+
+    @Test fun fiveBandEqualizerLevelsInterpolateAcrossDeviceBandsAndClamp() {
+        assertEquals(
+            listOf<Short>(0, 400, 800),
+            mapFiveBandsToDevice(listOf(0, 200, 400, 600, 800), 3, -1_000, 1_000),
+        )
+        assertEquals(
+            listOf<Short>(1_000, -1_000, 0, 750, -500),
+            mapFiveBandsToDevice(listOf(3_000, -1_200, 0, 750, -500), 5, -1_000, 1_000),
+        )
+        assertEquals(emptyList<Short>(), mapFiveBandsToDevice(listOf(0, 0, 0, 0, 0), 0, -1_000, 1_000))
+    }
+
+    @Test fun delaySyncIsClampedToFiveSecondsInEitherDirection() {
+        assertEquals(-5_000, clampDelayMs(-8_000))
+        assertEquals(0, clampDelayMs(0))
+        assertEquals(5_000, clampDelayMs(8_000))
+    }
+
+    @Test fun decoderModeFiltersCodecChoicesAndLeavesAutoOrderAlone() {
+        data class Codec(val name: String, val hardware: Boolean, val software: Boolean)
+        val codecs = listOf(
+            Codec("vendor.hw", hardware = true, software = false),
+            Codec("c2.android.aac.decoder", hardware = false, software = true),
+            Codec("vendor.unknown", hardware = false, software = false),
+        )
+        val hardwareOnly = listOf(codecs[0])
+        val softwareOnly = listOf(codecs[1])
+
+        assertEquals(
+            codecs,
+            filterDecoderCandidates(DecoderMode.AUTO, false, "video/avc", codecs, { it.hardware }, { it.software }),
+        )
+        assertEquals(
+            hardwareOnly,
+            filterDecoderCandidates(DecoderMode.HARDWARE, false, "video/avc", codecs, { it.hardware }, { it.software }),
+        )
+        assertEquals(
+            softwareOnly,
+            filterDecoderCandidates(
+                DecoderMode.SOFTWARE_FFMPEG,
+                false,
+                "video/avc",
+                codecs,
+                { it.hardware },
+                { it.software },
+            ),
+        )
+        assertEquals(
+            emptyList<Codec>(),
+            filterDecoderCandidates(
+                DecoderMode.SOFTWARE_FFMPEG,
+                true,
+                "audio/eac3",
+                codecs,
+                { it.hardware },
+                { it.software },
+            ),
+        )
     }
 }

@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -16,6 +17,8 @@ import androidx.datastore.preferences.preferencesDataStore
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import com.rcplayer.app.core.contracts.SettingsStore
+import com.rcplayer.app.core.model.DecoderMode
+import com.rcplayer.app.core.model.EqPreset
 import com.rcplayer.app.core.model.HdrModePreference
 import com.rcplayer.app.core.model.OrientationPreference
 import com.rcplayer.app.core.model.PlayerSettings
@@ -128,11 +131,26 @@ private val activeAiModel = stringPreferencesKey("active_ai_model")
 private val aiStrength = intPreferencesKey("ai_strength")
 private val subtitleSize = stringPreferencesKey("subtitle_size")
 private val backgroundAudioEnabled = booleanPreferencesKey("background_audio_enabled")
+private val decoderModeKey = stringPreferencesKey("decoder_mode")
+private val eqPresetKey = stringPreferencesKey("eq_preset")
+private val eqBandLevelsKey = stringPreferencesKey("eq_band_levels_mb")
+private val audioDelayKey = intPreferencesKey("audio_delay_ms")
+private val subtitleDelayKey = intPreferencesKey("subtitle_delay_ms")
+private val subtitleTextColorKey = longPreferencesKey("subtitle_text_color_argb")
+private val subtitleBgOpacityKey = floatPreferencesKey("subtitle_bg_opacity")
+private val subtitleEdgeOutlineKey = booleanPreferencesKey("subtitle_edge_outline")
+private val subtitleVerticalOffsetKey = floatPreferencesKey("subtitle_vertical_offset_fraction")
+private val homeFolderViewKey = booleanPreferencesKey("home_folder_view_enabled")
 private const val POSITION = "position:"
 private const val ORDER = "share_order:"
 
 private inline fun <reified T : Enum<T>> String?.enumOr(default: T) =
     enumValues<T>().firstOrNull { it.name == this } ?: default
+
+private fun String?.intListOr(default: List<Int>): List<Int> =
+    this?.split(',')?.mapNotNull(String::toIntOrNull)?.takeIf { it.size == 5 } ?: default
+
+private fun Int.toSettingsDelayMs() = coerceIn(-5_000, 5_000)
 
 private fun Preferences.longs(prefix: String) = asMap().entries
     .filter { it.key.name.startsWith(prefix) }
@@ -156,6 +174,17 @@ class SettingsStoreImpl(private val persistence: SettingsPersistence) : Settings
             aiStrengthPercent = (prefs[aiStrength] ?: defaults.aiStrengthPercent).coerceIn(0, 100),
             subtitleSize = prefs[subtitleSize].enumOr(defaults.subtitleSize),
             backgroundAudioEnabled = prefs[backgroundAudioEnabled] ?: defaults.backgroundAudioEnabled,
+            decoderMode = prefs[decoderModeKey].enumOr(defaults.decoderMode),
+            eqPreset = prefs[eqPresetKey].enumOr(defaults.eqPreset),
+            eqBandLevelsMb = prefs[eqBandLevelsKey].intListOr(defaults.eqBandLevelsMb),
+            audioDelayMs = (prefs[audioDelayKey] ?: defaults.audioDelayMs).toSettingsDelayMs(),
+            subtitleDelayMs = (prefs[subtitleDelayKey] ?: defaults.subtitleDelayMs).toSettingsDelayMs(),
+            subtitleTextColorArgb = prefs[subtitleTextColorKey] ?: defaults.subtitleTextColorArgb,
+            subtitleBgOpacity = (prefs[subtitleBgOpacityKey] ?: defaults.subtitleBgOpacity).coerceIn(0f, 1f),
+            subtitleEdgeOutline = prefs[subtitleEdgeOutlineKey] ?: defaults.subtitleEdgeOutline,
+            subtitleVerticalOffsetFraction = (prefs[subtitleVerticalOffsetKey] ?: defaults.subtitleVerticalOffsetFraction)
+                .coerceIn(0f, 1f),
+            homeFolderViewEnabled = prefs[homeFolderViewKey] ?: defaults.homeFolderViewEnabled,
         )
     }.distinctUntilChanged()
 
@@ -178,6 +207,30 @@ class SettingsStoreImpl(private val persistence: SettingsPersistence) : Settings
         persistence.edit { it[subtitleSize] = preset.name }
     override suspend fun setBackgroundAudioEnabled(enabled: Boolean) =
         persistence.edit { it[backgroundAudioEnabled] = enabled }
+    override suspend fun setDecoderMode(mode: DecoderMode) = persistence.edit { it[decoderModeKey] = mode.name }
+    override suspend fun setEqPreset(preset: EqPreset, bandLevelsMb: List<Int>) = persistence.edit {
+        it[eqPresetKey] = preset.name
+        it[eqBandLevelsKey] = bandLevelsMb.take(5).let { levels ->
+            (levels + List(5 - levels.size.coerceAtMost(5)) { 0 }).joinToString(",")
+        }
+    }
+    override suspend fun setAudioDelayMs(delayMs: Int) =
+        persistence.edit { it[audioDelayKey] = delayMs.toSettingsDelayMs() }
+    override suspend fun setSubtitleDelayMs(delayMs: Int) =
+        persistence.edit { it[subtitleDelayKey] = delayMs.toSettingsDelayMs() }
+    override suspend fun setSubtitleStyle(
+        textColorArgb: Long,
+        bgOpacity: Float,
+        edgeOutline: Boolean,
+        verticalOffsetFraction: Float,
+    ) = persistence.edit {
+        it[subtitleTextColorKey] = textColorArgb
+        it[subtitleBgOpacityKey] = bgOpacity.coerceIn(0f, 1f)
+        it[subtitleEdgeOutlineKey] = edgeOutline
+        it[subtitleVerticalOffsetKey] = verticalOffsetFraction.coerceIn(0f, 1f)
+    }
+    override suspend fun setHomeFolderViewEnabled(enabled: Boolean) =
+        persistence.edit { it[homeFolderViewKey] = enabled }
 
     override val resumePositionsFlow = persistence.data.map { it.longs(POSITION) }.distinctUntilChanged()
     override suspend fun saveResumePosition(videoId: String, positionMs: Long) =

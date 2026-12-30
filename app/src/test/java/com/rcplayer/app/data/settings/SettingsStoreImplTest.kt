@@ -1,6 +1,8 @@
 package com.rcplayer.app.data.settings
 
 import com.rcplayer.app.core.model.HdrModePreference
+import com.rcplayer.app.core.model.DecoderMode
+import com.rcplayer.app.core.model.EqPreset
 import com.rcplayer.app.core.model.OrientationPreference
 import com.rcplayer.app.core.model.PlayerSettings
 import com.rcplayer.app.core.model.RcThemeId
@@ -76,5 +78,30 @@ class SettingsStoreImplTest {
         val reopened = SettingsStoreImpl(persistence)
         assertEquals(SubtitleSizePreset.EXTRA_LARGE, reopened.settingsFlow.first().subtitleSize)
         assertEquals(true, reopened.settingsFlow.first().backgroundAudioEnabled)
+    }
+
+    @Test fun v050AudioAndHomeSettingsSurviveReopening() = runTest {
+        store.setDecoderMode(DecoderMode.SOFTWARE_FFMPEG)
+        store.setEqPreset(EqPreset.CUSTOM, listOf(-400, -200, 0, 200, 400))
+        store.setAudioDelayMs(8_000)
+        store.setSubtitleDelayMs(-8_000)
+        store.setSubtitleStyle(0xFF12_3456L, 0.73f, false, 0.21f)
+        store.setHomeFolderViewEnabled(true)
+
+        assertEquals(
+            PlayerSettings().copy(
+                decoderMode = DecoderMode.SOFTWARE_FFMPEG,
+                eqPreset = EqPreset.CUSTOM,
+                eqBandLevelsMb = listOf(-400, -200, 0, 200, 400),
+                audioDelayMs = 5_000,
+                subtitleDelayMs = -5_000,
+                subtitleTextColorArgb = 0xFF12_3456L,
+                subtitleBgOpacity = 0.73f,
+                subtitleEdgeOutline = false,
+                subtitleVerticalOffsetFraction = 0.21f,
+                homeFolderViewEnabled = true,
+            ),
+            SettingsStoreImpl(persistence).settingsFlow.first(),
+        )
     }
 }

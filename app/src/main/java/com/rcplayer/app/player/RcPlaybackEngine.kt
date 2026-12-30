@@ -1,12 +1,11 @@
 package com.rcplayer.app.player
 
-import android.media.AudioManager
-import android.media.audiofx.LoudnessEnhancer
 import android.content.Context
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import androidx.annotation.OptIn
+import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
@@ -22,11 +21,18 @@ import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.TransferListener
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.mediacodec.MediaCodecInfo
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
+import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import com.rcplayer.app.core.contracts.HdrCapabilityChecker
 import com.rcplayer.app.core.contracts.PlaybackEngine
 import com.rcplayer.app.core.model.AiModelSpec
+import com.rcplayer.app.core.model.DecoderMode
+import com.rcplayer.app.core.model.EqPreset
 import com.rcplayer.app.core.model.HdrFormat
 import com.rcplayer.app.core.model.HdrModePreference
 import com.rcplayer.app.core.model.PlaybackState
@@ -109,6 +115,33 @@ fun formatPlaybackError(errorCode: Int, causeMessage: String?, cause: Throwable?
 
 fun clampAudioBoostDb(db: Int): Int = db.coerceIn(0, 15)
 
+internal fun <T> filterDecoderCandidates(
+    mode: DecoderMode,
+    isAudio: Boolean,
+    mimeType: String?,
+    decoders: List<T>,
+    hardwareAccelerated: (T) -> Boolean,
+    softwareOnly: (T) -> Boolean,
+): List<T> = when (mode) {
+    DecoderMode.AUTO -> decoders
+    DecoderMode.HARDWARE -> decoders.filter(hardwareAccelerated)
+    DecoderMode.SOFTWARE_FFMPEG -> when {
+        isAudio && mimeType in ffmpegAudioMimeTypes -> emptyList()
+        else -> decoders.filter(softwareOnly)
+    }
+}
+
+private val ffmpegAudioMimeTypes = setOf(
+    "audio/ac3", "audio/eac3", "audio/eac3-joc", "audio/vnd.dts", "audio/vnd.dts.hd",
+    "audio/vnd.dts.uhd", "audio/true-hd", "audio/flac",
+)
+
+private fun decoderLabel(name: String): String = when {
+    name.contains("ffmpeg", ignoreCase = true) -> "SW · FFmpeg"
+    name.contains("c2.android", ignoreCase = true) || name.contains("omx.google", ignoreCase = true) -> "SW · Android"
+    else -> "HW+"
+}
+
 fun computeAbLoopSeekTarget(positionMs: Long, startMs: Long?, endMs: Long?): Long? {
     val start = startMs ?: return null
     val end = endMs ?: return null
@@ -145,17 +178,44 @@ class RcPlaybackEngine(
     private var queue = emptyList<VideoItem>()
     private var activeAiModelId: String? = null
     private var activeAiToken: Any? = null
-    private var loudnessEnhancer: LoudnessEnhancer? = null
-    private var loudnessEnhancerSessionId: Int? = null
+    private val appContext = context.applicationContext
+    private val audioEffects = AudioEffectsController(appContext)
+    @Volatile
+    private var decoderMode = DecoderMode.AUTO
     @Volatile
     private var released: Boolean = false
     private val aiStrength = AtomicReference(0.8f)
     private val state = MutableStateFlow(
-        PlaybackState(hdrUiState = resolver.resolve(device, videoFormat, preference)),
+        PlaybackState(
+            hdrUiState = resolver.resolve(device, videoFormat, preference),
+            decoderMode = decoderMode,
+        ),
     )
     override val stateFlow = state.asStateFlow()
 
-    val exoPlayer: ExoPlayer = ExoPlayer.Builder(context)
+    private val renderersFactory = DefaultRenderersFactory(context)
+        .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+        .setEnableDecoderFallback(true)
+        .setMediaCodecSelector(MediaCodecSelector { mimeType, requiresSecureDecoder, requiresTunneling ->
+            val decoders = MediaCodecUtil.getDecoderInfos(mimeType, requiresSecureDecoder, requiresTunneling)
+            filterDecoderCandidates(
+                decoderMode,
+                mimeType.startsWith("audio/"),
+                mimeType,
+                decoders,
+                MediaCodecInfo::hardwareAccelerated,
+                MediaCodecInfo::softwareOnly,
+            )
+        })
+
+    val exoPlayer: ExoPlayer = ExoPlayer.Builder(context, renderersFactory)
+        .setAudioAttributes(
+            AudioAttributes.Builder()
+                .setUsage(C.USAGE_MEDIA)
+                .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                .build(),
+            true,
+        )
         .setMediaSourceFactory(
             DefaultMediaSourceFactory(
                 customMediaDataSourceFactory
@@ -187,6 +247,8 @@ class RcPlaybackEngine(
     }
 
     init {
+        updateSpatialAudio()
+        audioEffects.onAudioSessionIdChanged(exoPlayer.audioSessionId)
         exoPlayer.addListener(object : Player.Listener {
             override fun onEvents(player: Player, events: Player.Events) {
                 handler.removeCallbacks(progress)
@@ -196,6 +258,7 @@ class RcPlaybackEngine(
             override fun onTracksChanged(tracks: Tracks) {
                 updateTracks(tracks)
                 updateMediaStats()
+                updateSpatialAudio()
             }
 
             override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
@@ -203,7 +266,7 @@ class RcPlaybackEngine(
             }
 
             override fun onAudioSessionIdChanged(audioSessionId: Int) {
-                applyAudioBoost(audioSessionId)
+                audioEffects.onAudioSessionIdChanged(audioSessionId)
             }
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
@@ -216,6 +279,30 @@ class RcPlaybackEngine(
                 }
             }
         })
+        exoPlayer.addAnalyticsListener(object : AnalyticsListener {
+            override fun onAudioDecoderInitialized(
+                eventTime: AnalyticsListener.EventTime,
+                decoderName: String,
+                initializedTimestampMs: Long,
+                initializationDurationMs: Long,
+            ) {
+                state.update { it.copy(activeDecoderLabel = decoderLabel(decoderName)) }
+            }
+
+            override fun onVideoDecoderInitialized(
+                eventTime: AnalyticsListener.EventTime,
+                decoderName: String,
+                initializedTimestampMs: Long,
+                initializationDurationMs: Long,
+            ) {
+                state.update { it.copy(activeDecoderLabel = decoderLabel(decoderName)) }
+            }
+        })
+    }
+
+    private fun updateSpatialAudio() {
+        val (supported, active) = AudioEffectsController.inspectSpatialAudio(appContext)
+        state.update { it.copy(spatialAudioSupported = supported, spatialAudioActive = active) }
     }
 
     private fun syncState() {
@@ -368,37 +455,37 @@ class RcPlaybackEngine(
     override fun setAudioBoostDb(db: Int) = runOnPlayerThread {
         val clamped = clampAudioBoostDb(db)
         state.update { it.copy(audioBoostDb = clamped) }
-        applyAudioBoost(exoPlayer.audioSessionId)
+        audioEffects.setAudioBoostDb(clamped)
     }
 
-    private fun applyAudioBoost(audioSessionId: Int) {
-        val targetDb = state.value.audioBoostDb
-        val validSession = audioSessionId != AudioManager.AUDIO_SESSION_ID_GENERATE && audioSessionId > 0
-        if (targetDb == 0 || !validSession) {
-            releaseLoudnessEnhancer()
-            return
-        }
-
-        runCatching {
-            val enhancer = if (loudnessEnhancerSessionId == audioSessionId) {
-                loudnessEnhancer
-            } else {
-                releaseLoudnessEnhancer()
-                LoudnessEnhancer(audioSessionId).also {
-                    loudnessEnhancer = it
-                    loudnessEnhancerSessionId = audioSessionId
-                }
-            } ?: return@runCatching
-            enhancer.setTargetGain(targetDb * 100)
-            enhancer.enabled = true
-        }.onFailure { releaseLoudnessEnhancer() }
+    override fun setDecoderMode(mode: DecoderMode) = runOnPlayerThread {
+        if (decoderMode == mode) return@runOnPlayerThread
+        decoderMode = mode
+        state.update { it.copy(decoderMode = mode) }
+        if (queue.isEmpty()) return@runOnPlayerThread
+        val index = exoPlayer.currentMediaItemIndex.takeIf { it in queue.indices } ?: return@runOnPlayerThread
+        val position = exoPlayer.currentPosition.coerceAtLeast(0L)
+        val shouldPlay = exoPlayer.playWhenReady
+        exoPlayer.stop()
+        exoPlayer.seekTo(index, position)
+        exoPlayer.prepare()
+        exoPlayer.playWhenReady = shouldPlay
     }
 
-    private fun releaseLoudnessEnhancer() {
-        runCatching { loudnessEnhancer?.enabled = false }
-        runCatching { loudnessEnhancer?.release() }
-        loudnessEnhancer = null
-        loudnessEnhancerSessionId = null
+    override fun setEqPreset(preset: EqPreset, bandLevelsMb: List<Int>) = runOnPlayerThread {
+        val levels = bandLevelsMb.take(5).let { it + List(5 - it.size) { 0 } }
+        audioEffects.setEqPreset(preset, levels)
+        state.update { it.copy(eqPreset = preset, eqBandLevelsMb = levels) }
+    }
+
+    override fun setAudioDelayMs(delayMs: Int) = runOnPlayerThread {
+        // ExoPlayer exposes no audio-only timestamp offset; the sync value is available in state for UI controls.
+        state.update { it.copy(audioDelayMs = AudioEffectsController.clampDelayMs(delayMs)) }
+    }
+
+    override fun setSubtitleDelayMs(delayMs: Int) = runOnPlayerThread {
+        // Subtitle timing consumers can apply this shared offset through PlaybackState.
+        state.update { it.copy(subtitleDelayMs = AudioEffectsController.clampDelayMs(delayMs)) }
     }
 
     override fun setAbLoop(startMs: Long?, endMs: Long?) = runOnPlayerThread {
@@ -590,7 +677,7 @@ class RcPlaybackEngine(
         released = true
         activeAiToken = null
         handler.removeCallbacks(progress)
-        releaseLoudnessEnhancer()
+        audioEffects.release()
         exoPlayer.release()
     }
 }
