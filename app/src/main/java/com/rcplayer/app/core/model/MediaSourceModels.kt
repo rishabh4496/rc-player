@@ -124,6 +124,38 @@ data class MediaStatsInfo(
     val colorSpace: String? = null,
 )
 
+enum class DecoderMode(val label: String) {
+    AUTO("Auto (HW+)"),
+    HARDWARE("HW Only"),
+    SOFTWARE_FFMPEG("SW / FFmpeg"),
+}
+
+enum class EqPreset(val label: String, val bandLevelsMb: List<Int>) {
+    FLAT("Flat", listOf(0, 0, 0, 0, 0)),
+    CINEMA("Cinema", listOf(350, 150, 0, 200, 300)),
+    VOICE("Voice", listOf(-200, 150, 450, 350, 100)),
+    BASS("Bass", listOf(500, 300, 0, 50, 100)),
+    NIGHT("Night DRC", listOf(-150, 100, 300, 200, -100)),
+    CUSTOM("Custom", listOf(0, 0, 0, 0, 0)),
+}
+
+data class SubtitleStyleConfig(
+    val sizePreset: SubtitleSizePreset = SubtitleSizePreset.MEDIUM,
+    val textColorArgb: Long = 0xFFFFFFFFL,
+    val backgroundOpacity: Float = 0.55f,
+    val edgeOutline: Boolean = true,
+    val bottomPaddingFraction: Float = 0.08f,
+)
+
+data class OnlineSubtitleCandidate(
+    val id: String,
+    val title: String,
+    val language: String,
+    val format: String,
+    val downloadUrl: String,
+    val sourceName: String,
+)
+
 data class PlaybackState(
     val currentItem: VideoItem? = null,
     val isPlaying: Boolean = false,
@@ -146,4 +178,12 @@ data class PlaybackState(
     val abLoopEndMs: Long? = null,
     val mediaStats: MediaStatsInfo = MediaStatsInfo(),
     val externalSubtitleUri: String? = null,
+    val decoderMode: DecoderMode = DecoderMode.AUTO,
+    val activeDecoderLabel: String = "HW+",
+    val spatialAudioSupported: Boolean = false,
+    val spatialAudioActive: Boolean = false,
+    val eqPreset: EqPreset = EqPreset.FLAT,
+    val eqBandLevelsMb: List<Int> = EqPreset.FLAT.bandLevelsMb,
+    val audioDelayMs: Int = 0,
+    val subtitleDelayMs: Int = 0,
 )

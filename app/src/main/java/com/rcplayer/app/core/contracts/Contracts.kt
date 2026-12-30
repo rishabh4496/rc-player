@@ -3,8 +3,11 @@ package com.rcplayer.app.core.contracts
 import android.net.Uri
 import com.rcplayer.app.core.model.AiModelSpec
 import com.rcplayer.app.core.model.AiModelStatus
+import com.rcplayer.app.core.model.DecoderMode
 import com.rcplayer.app.core.model.DeviceHdrCapabilities
+import com.rcplayer.app.core.model.EqPreset
 import com.rcplayer.app.core.model.HdrModePreference
+import com.rcplayer.app.core.model.OnlineSubtitleCandidate
 import com.rcplayer.app.core.model.OrientationPreference
 import com.rcplayer.app.core.model.PlaybackQueue
 import com.rcplayer.app.core.model.PlaybackState
@@ -39,6 +42,17 @@ interface SettingsStore {
     suspend fun setAiStrengthPercent(percent: Int)
     suspend fun setSubtitleSize(preset: SubtitleSizePreset) {}
     suspend fun setBackgroundAudioEnabled(enabled: Boolean) {}
+    suspend fun setDecoderMode(mode: DecoderMode) {}
+    suspend fun setEqPreset(preset: EqPreset, bandLevelsMb: List<Int> = preset.bandLevelsMb) {}
+    suspend fun setAudioDelayMs(delayMs: Int) {}
+    suspend fun setSubtitleDelayMs(delayMs: Int) {}
+    suspend fun setSubtitleStyle(
+        textColorArgb: Long,
+        bgOpacity: Float,
+        edgeOutline: Boolean,
+        verticalOffsetFraction: Float,
+    ) {}
+    suspend fun setHomeFolderViewEnabled(enabled: Boolean) {}
     suspend fun saveSmbShare(config: SmbShareConfig)
     suspend fun deleteSmbShare(shareId: String)
     suspend fun saveResumePosition(videoId: String, positionMs: Long)
@@ -91,6 +105,10 @@ interface PlaybackEngine {
     fun setAudioBoostDb(db: Int) {}
     fun setAbLoop(startMs: Long?, endMs: Long?) {}
     fun loadExternalSubtitle(uri: String, mimeType: String? = null) {}
+    fun setDecoderMode(mode: DecoderMode) {}
+    fun setEqPreset(preset: EqPreset, bandLevelsMb: List<Int> = preset.bandLevelsMb) {}
+    fun setAudioDelayMs(delayMs: Int) {}
+    fun setSubtitleDelayMs(delayMs: Int) {}
     fun retryCurrent()
     fun release()
 }
@@ -117,4 +135,9 @@ interface PlaylistController {
     fun selectIndex(index: Int): VideoItem?
     fun markItemFailed(itemId: String, reason: String)
     fun peekNext(): VideoItem?
+}
+
+interface OnlineSubtitleSearchService {
+    suspend fun search(query: String, language: String = "en"): Result<List<OnlineSubtitleCandidate>>
+    suspend fun downloadToCache(candidate: OnlineSubtitleCandidate): Result<File>
 }

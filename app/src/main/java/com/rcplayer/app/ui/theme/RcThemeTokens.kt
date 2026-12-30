@@ -36,6 +36,10 @@ fun paletteFor(themeId: RcThemeId): RcPalette = when (themeId) {
         border = Color(0xFF29405B), secondaryAccent = Color(0xFF5AE2D1),
         accent = Color(0xFF63B3FF), onAccent = Color(0xFF051424),
     )
+    RcThemeId.MATERIAL_YOU -> DefaultPulsePalette.copy(
+        id = themeId, label = themeId.displayName,
+        accent = Color(0xFF8BE9FD), secondaryAccent = Color(0xFFB39DFF),
+    )
 }
 
 fun contrastRatio(fg: Color, bg: Color): Float {

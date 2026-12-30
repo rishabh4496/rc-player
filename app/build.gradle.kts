@@ -14,8 +14,8 @@ android {
         applicationId = "com.rcplayer.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 4
-        versionName = "0.4.0"
+        versionCode = 5
+        versionName = "0.5.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -104,6 +104,8 @@ dependencies {
     implementation(libs.androidx.media3.common)
     implementation(libs.androidx.media3.datasource)
     implementation(libs.androidx.media3.effect)
+    implementation(libs.androidx.media3.session)
+    implementation(libs.jellyfin.media3.ffmpeg)
 
     implementation(libs.smbj)
     implementation(libs.commons.net)

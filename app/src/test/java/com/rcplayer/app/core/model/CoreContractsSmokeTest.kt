@@ -21,7 +21,7 @@ class CoreContractsSmokeTest {
     }
 
     @Test
-    fun allFiveApprovedThemesExist() {
+    fun allSixApprovedThemesExist() {
         assertEquals(
             listOf(
                 RcThemeId.PULSE,
@@ -29,6 +29,7 @@ class CoreContractsSmokeTest {
                 RcThemeId.EMBER,
                 RcThemeId.OLED_BLACK,
                 RcThemeId.GLACIER,
+                RcThemeId.MATERIAL_YOU,
             ),
             RcThemeId.entries,
         )

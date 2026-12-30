@@ -6,6 +6,7 @@ enum class RcThemeId(val displayName: String) {
     EMBER("Ember"),
     OLED_BLACK("OLED"),
     GLACIER("Glacier"),
+    MATERIAL_YOU("Dynamic"),
 }
 
 enum class RcUiStyle(
@@ -43,4 +44,14 @@ data class PlayerSettings(
     val aiStrengthPercent: Int = 80,
     val subtitleSize: SubtitleSizePreset = SubtitleSizePreset.MEDIUM,
     val backgroundAudioEnabled: Boolean = false,
+    val decoderMode: DecoderMode = DecoderMode.AUTO,
+    val eqPreset: EqPreset = EqPreset.FLAT,
+    val eqBandLevelsMb: List<Int> = EqPreset.FLAT.bandLevelsMb,
+    val audioDelayMs: Int = 0,
+    val subtitleDelayMs: Int = 0,
+    val subtitleTextColorArgb: Long = 0xFFFFFFFFL,
+    val subtitleBgOpacity: Float = 0.55f,
+    val subtitleEdgeOutline: Boolean = true,
+    val subtitleVerticalOffsetFraction: Float = 0.08f,
+    val homeFolderViewEnabled: Boolean = false,
 )

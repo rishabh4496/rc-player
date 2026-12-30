@@ -15,6 +15,7 @@ class RcThemeTokensTest {
             RcThemeId.EMBER to listOf(0xFF1C150E, 0xFF120D08, 0xFF201810, 0xFFEFB96B, 0xFF1B1206),
             RcThemeId.OLED_BLACK to listOf(0xFF000000, 0xFF000000, 0xFF090C12, 0xFF00E5FF, 0xFF001318),
             RcThemeId.GLACIER to listOf(0xFF0E1826, 0xFF08101B, 0xFF121E2E, 0xFF63B3FF, 0xFF051424),
+            RcThemeId.MATERIAL_YOU to listOf(0xFF0C1420, 0xFF080F19, 0xFF101927, 0xFF8BE9FD, 0xFF06141B),
         )
         assertEquals(RcThemeId.entries.toSet(), expected.keys)
         expected.forEach { (id, colors) ->
