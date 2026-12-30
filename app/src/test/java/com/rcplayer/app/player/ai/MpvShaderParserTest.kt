@@ -74,12 +74,72 @@ class MpvShaderParserTest {
         assertTrue(last.glEs300FragmentSource.contains("uniform sampler2D u_LUMA;"))
     }
 
-    @Test fun scalesEvenlyWithinBothLimits() {
+    @Test fun exactOutputScalingMustFitBothDimensionLimits() {
         assertEquals(2560 to 1440, MpvShaderParser.computeOutputDimensions(1280, 720, 2))
         assertEquals(3840 to 2160, MpvShaderParser.computeOutputDimensions(1920, 1080, 2))
-        assertEquals(3840 to 2160, MpvShaderParser.computeOutputDimensions(3840, 2160, 2))
         assertEquals(1280 to 720, MpvShaderParser.computeOutputDimensions(1280, 720, 1))
-        assertEquals(1620 to 2160, MpvShaderParser.computeOutputDimensions(1200, 1600, 2))
+        assertThrows(IllegalArgumentException::class.java) {
+            MpvShaderParser.computeOutputDimensions(1921, 1080, 2)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            MpvShaderParser.computeOutputDimensions(3840, 2160, 2)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            MpvShaderParser.computeOutputDimensions(4000, 2160, 1)
+        }
+    }
+
+    @Test fun orientationAgnosticFourKCapAcceptsPortraitAndRejectsOversizedFrames() {
+        assertEquals(2160 to 3840, MpvShaderParser.computeOutputDimensions(1080, 1920, 2))
+        assertEquals(2160 to 3840, MpvShaderParser.computeOutputDimensions(2160, 3840, 1))
+        assertThrows(IllegalArgumentException::class.java) {
+            MpvShaderParser.computeOutputDimensions(1080, 1921, 2)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            MpvShaderParser.computeOutputDimensions(1081, 1920, 2)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            MpvShaderParser.computeOutputDimensions(2161, 2161, 1)
+        }
+    }
+
+    @Test fun outputPassCanScaleAxesIndependentlyWithoutResampling() {
+        val shader = MpvShaderParser.parse("""
+            //!HOOK MAIN
+            //!BIND MAIN
+            //!WIDTH MAIN.w 2 *
+            //!SAVE MAIN
+            vec4 hook() { return MAIN_tex(MAIN_pos); }
+        """.trimIndent())
+
+        assertEquals(2, shader.outputWidthScale)
+        assertEquals(1, shader.outputHeightScale)
+        assertEquals(3840 to 1080, MpvShaderParser.computeOutputDimensionsForScales(1920, 1080, 2, 1))
+    }
+
+    @Test fun rejectsPassPlansWhoseLiveFloatTargetsExceedTheAllocationBudget() {
+        val passCount = 25
+        val source = buildString {
+            for (index in 0 until passCount) {
+                appendLine("//!HOOK MAIN")
+                appendLine("//!BIND MAIN")
+                if (index == passCount - 1) {
+                    repeat(passCount - 1) { appendLine("//!BIND FEATURE$it") }
+                    appendLine("//!SAVE MAIN")
+                } else {
+                    appendLine("//!SAVE FEATURE$index")
+                }
+                appendLine("vec4 hook() { return MAIN_tex(MAIN_pos); }")
+            }
+        }
+        val shader = MpvShaderParser.parse(source)
+        val bytes = MpvShaderParser.estimateIntermediateAllocationBytes(1920, 1080, shader, Long.MAX_VALUE)
+
+        assertEquals(passCount.toLong() * 1920 * 1080 * 8, bytes)
+        val error = assertThrows(IllegalArgumentException::class.java) {
+            MpvShaderParser.estimateIntermediateAllocationBytes(1920, 1080, shader)
+        }
+        assertTrue(error.message.orEmpty().contains("allocation limit"))
     }
 
     @Test fun targetsCanBeReusedOnlyAfterTheirLastRead() {

@@ -9,10 +9,23 @@ import org.junit.Test
 class CoreContractsSmokeTest {
 
     @Test
-    fun aiCatalogHasSixVerifiedGithubModelsAndStartsUninstalled() {
-        assertEquals(6, AiModelCatalog.models.size)
+    fun aiCatalogHasPinnedVerifiedGpuShaderPacksAndStartsUninstalled() {
+        assertEquals(12, AiModelCatalog.models.size)
         assertTrue(AiModelCatalog.models.all { it.downloadUrl.startsWith("https://") })
-        assertTrue(AiModelCatalog.models.all { it.sha256.length == 64 })
+        assertTrue(AiModelCatalog.models.all { it.sha256.matches(Regex("[0-9a-f]{64}")) })
+        assertTrue(AiModelCatalog.models.all { it.sizeBytes > 0L })
+        assertTrue(AiModelCatalog.models.all { it.fileName.endsWith(".glsl") })
+        assertEquals(AiModelCatalog.models.size, AiModelCatalog.models.map { it.id }.distinct().size)
+        assertEquals(AiModelCatalog.models.size, AiModelCatalog.models.map { it.fileName }.distinct().size)
+        assertTrue(AiModelCatalog.models.all {
+            it.downloadUrl.endsWith("/${it.fileName}")
+        })
+        val anime4k = AiModelCatalog.models.filter { it.repoName.contains("Anime4K") }
+        assertTrue(anime4k.isNotEmpty())
+        assertTrue(anime4k.all { it.downloadUrl.contains("/v4.0.1/glsl/") })
+        // The heavier packs are real 10-25 pass shaders and must remain part of the catalog.
+        assertTrue(anime4k.any { it.sizeBytes > 100_000L })
+        assertTrue(anime4k.any { it.sizeBytes > 200_000L })
         val state = AiEnhancementUiState()
         assertFalse(state.isProcessingActive)
         assertEquals("AI · OFF", state.statusBadge)

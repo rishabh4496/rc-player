@@ -69,8 +69,6 @@ class AppContainer(appContext: Context) {
     private val networkProfilesRef = AtomicReference<Map<String, NetworkHostProfile>>(emptyMap())
     @Volatile
     private var smbPrefetchEnabled = true
-    @Volatile
-    private var sdrAlwaysOn = true
     private var prefetchJob: Job? = null
 
     val smbAdapter = SmbjClientAdapter()
@@ -226,13 +224,15 @@ class AppContainer(appContext: Context) {
         }
         appScope.launch {
             settingsStore.settingsFlow
-                .map { Pair(it.sdrAlwaysOn, it.defaultHdrPreference) }
+                .map { it.defaultHdrPreference }
                 .distinctUntilChanged()
-                .collect { (alwaysOn, defaultHdr) ->
-                    sdrAlwaysOn = alwaysOn
-                    val effectiveHdrPref = if (alwaysOn) defaultHdr else HdrModePreference.AUTO
-                    playbackEngine.setHdrPreference(effectiveHdrPref)
-                }
+                .collect(playbackEngine::setHdrPreference)
+        }
+        appScope.launch {
+            settingsStore.settingsFlow
+                .map { it.hdrRemasterStrengthPercent }
+                .distinctUntilChanged()
+                .collect { playbackEngine.setHdrRemasterStrength(it) }
         }
         // Bind the selected model and live strength provider to RcPlaybackEngine's combined effects list.
         // The engine omits all enhancement effects for HDR source tracks.
@@ -292,17 +292,11 @@ class AppContainer(appContext: Context) {
             }
         }
         appScope.launch {
-            var lastTrackedItemId: String? = null
             playbackEngine.stateFlow
                 .map { it.currentItem?.id }
                 .distinctUntilChanged()
                 .collect { activeId ->
                     if (activeId == null) return@collect
-                    val itemChanged = lastTrackedItemId != null && lastTrackedItemId != activeId
-                    lastTrackedItemId = activeId
-                    if (itemChanged && !sdrAlwaysOn) {
-                        playbackEngine.setHdrPreference(HdrModePreference.AUTO)
-                    }
                     val queue = playlistManager.queueFlow.value
                     val idx = queue.items.indexOfFirst { it.id == activeId }
                     if (idx >= 0 && idx != queue.currentIndex) {

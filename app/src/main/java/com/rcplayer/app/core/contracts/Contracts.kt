@@ -23,6 +23,7 @@ import com.rcplayer.app.core.model.TrackOption
 import com.rcplayer.app.core.model.VideoItem
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import java.io.File
 
 interface SettingsStore {
@@ -34,6 +35,7 @@ interface SettingsStore {
     suspend fun setUiStyle(uiStyle: RcUiStyle)
     suspend fun setOrientationPreference(preference: OrientationPreference)
     suspend fun setDefaultHdrPreference(preference: HdrModePreference)
+    suspend fun setHdrRemasterStrengthPercent(percent: Int) {}
     suspend fun setSdrAlwaysOn(enabled: Boolean)
     suspend fun setAiAlwaysOn(enabled: Boolean)
     suspend fun setVividEnabled(enabled: Boolean) {}
@@ -43,6 +45,9 @@ interface SettingsStore {
     suspend fun setSmbPrefetchEnabled(enabled: Boolean)
     suspend fun setScrubPreviewEnabled(enabled: Boolean)
     suspend fun setActiveAiModelId(modelId: String?)
+    suspend fun clearActiveAiModelIf(modelId: String) {
+        if (settingsFlow.first().activeAiModelId == modelId) setActiveAiModelId(null)
+    }
     suspend fun setAiStrengthPercent(percent: Int)
     suspend fun setSubtitleSize(preset: SubtitleSizePreset) {}
     suspend fun setBackgroundAudioEnabled(enabled: Boolean) {}
@@ -104,6 +109,7 @@ interface PlaybackEngine {
     fun selectAudioTrack(option: TrackOption)
     fun selectSubtitleTrack(option: TrackOption?)
     fun setHdrPreference(preference: HdrModePreference)
+    fun setHdrRemasterStrength(percent: Int) {}
     fun setAiEnhancement(model: AiModelSpec?, shaderSource: String?, strengthPercent: Int)
     fun setVideoEnhancements(vividEnabled: Boolean, sharpenEnabled: Boolean, sharpnessPercent: Int, upscaleEnabled: Boolean) {}
     fun setComparisonDivider(position: Float) {}

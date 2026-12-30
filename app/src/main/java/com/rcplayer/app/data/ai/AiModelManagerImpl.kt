@@ -96,6 +96,9 @@ class HttpUrlConnectionModelFetcher : ModelHttpFetcher {
                     if (count < 0) break
                     output.write(buffer, 0, count)
                     written += count
+                    if (total > 0 && written > total) {
+                        throw IOException("Model download exceeded the expected size ($total bytes)")
+                    }
                     if (total > 0) onProgress((written.toFloat() / total).coerceAtMost(1f))
                 }
             }
@@ -129,11 +132,13 @@ class AiModelManagerImpl(
 
     private fun AiModelSpec.verifiedBytes(source: File): ByteArray? {
         if (!source.isFile || source.length() == 0L) return null
+        if (sizeBytes > 0 && source.length() != sizeBytes) return null
         val bytes = try {
             source.readBytes()
         } catch (_: IOException) {
             return null
         }
+        if (sizeBytes > 0 && bytes.size.toLong() != sizeBytes) return null
         val hash = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
         return bytes.takeIf { it.isNotEmpty() && hash == sha256 }
     }

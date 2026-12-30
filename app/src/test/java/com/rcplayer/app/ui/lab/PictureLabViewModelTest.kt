@@ -2,6 +2,7 @@ package com.rcplayer.app.ui.lab
 
 import com.rcplayer.app.core.contracts.*
 import com.rcplayer.app.core.model.*
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.*
 import org.junit.Assert.*
@@ -12,6 +13,7 @@ internal class MemorySettings : SettingsStore {
     override val settingsFlow = MutableStateFlow(PlayerSettings())
     override val savedSharesFlow = MutableStateFlow(emptyList<SmbShareConfig>())
     override val resumePositionsFlow = MutableStateFlow(emptyMap<String, Long>())
+    var beforeActiveModelWrite: suspend (String?) -> Unit = {}
     override suspend fun setTheme(themeId: RcThemeId) {
         settingsFlow.value = settingsFlow.value.copy(themeId = themeId)
     }
@@ -23,6 +25,9 @@ internal class MemorySettings : SettingsStore {
     }
     override suspend fun setDefaultHdrPreference(preference: HdrModePreference) {
         settingsFlow.value = settingsFlow.value.copy(defaultHdrPreference = preference)
+    }
+    override suspend fun setHdrRemasterStrengthPercent(percent: Int) {
+        settingsFlow.value = settingsFlow.value.copy(hdrRemasterStrengthPercent = percent.coerceIn(0, 100))
     }
     override suspend fun setSdrAlwaysOn(enabled: Boolean) {
         settingsFlow.value = settingsFlow.value.copy(sdrAlwaysOn = enabled)
@@ -49,6 +54,7 @@ internal class MemorySettings : SettingsStore {
         settingsFlow.value = settingsFlow.value.copy(scrubPreviewEnabled = enabled)
     }
     override suspend fun setActiveAiModelId(modelId: String?) {
+        beforeActiveModelWrite(modelId)
         settingsFlow.value = settingsFlow.value.copy(activeAiModelId = modelId)
     }
     override suspend fun setAiStrengthPercent(percent: Int) {
@@ -111,13 +117,17 @@ class PictureLabViewModelTest {
         assertFalse(vm.uiState.value.aiState.isProcessingActive)
         assertEquals("AI · OFF", vm.uiState.value.aiState.statusBadge)
 
-        // After downloading, model can be activated and strength is bounded
+        // After downloading, model can be selected/marked ready without claiming live GPU processing,
+        // and strength is bounded.
         vm.downloadAiModel(targetId)
         vm.selectAiModel(targetId)
         vm.setAiStrength(120)
         runCurrent()
+        val targetSpec = AiModelCatalog.models.first()
         assertEquals(targetId, vm.uiState.value.aiState.activeModelId)
-        assertTrue(vm.uiState.value.aiState.isProcessingActive)
+        assertEquals(targetSpec, vm.uiState.value.aiState.activeModel)
+        assertFalse(vm.uiState.value.aiState.isProcessingActive)
+        assertEquals("AI · ${targetSpec.shortName} · READY · 100%", vm.uiState.value.aiState.statusBadge)
         assertEquals(100, vm.uiState.value.aiState.strengthPercent)
 
         // Deleting active model disables enhancement cleanly
@@ -128,7 +138,7 @@ class PictureLabViewModelTest {
         assertEquals("AI · OFF", vm.uiState.value.aiState.statusBadge)
     }
 
-    @Test fun autoActivationOnlyAppliesToNewPictureLabDownloadsWithoutAnActiveModel() = runTest {
+    @Test fun autoActivationOnlyAppliesToNewPictureLabDownloadsAndReplacesPreviousActive() = runTest {
         val startupId = AiModelCatalog.models[0].id
         val downloadId = AiModelCatalog.models[1].id
         val laterId = AiModelCatalog.models[2].id
@@ -143,21 +153,51 @@ class PictureLabViewModelTest {
         val vm = lab()
         runCurrent()
         assertNull(vm.uiState.value.aiState.activeModelId)
+        store.setAiAlwaysOn(false)
 
         vm.downloadAiModel(downloadId)
         runCurrent()
         assertEquals(downloadId, store.settingsFlow.value.activeAiModelId)
+        assertTrue(store.settingsFlow.value.aiAlwaysOn)
 
+        store.setAiAlwaysOn(false)
         vm.downloadAiModel(laterId)
         runCurrent()
-        assertEquals(downloadId, store.settingsFlow.value.activeAiModelId)
+        assertEquals(laterId, store.settingsFlow.value.activeAiModelId)
+        assertTrue(store.settingsFlow.value.aiAlwaysOn)
     }
 
-    @Test fun autoActivationPredicateRequiresAStartedInstalledDownloadAndNoActiveModel() {
-        assertTrue(shouldAutoActivateDownloadedModel(true, true, false))
-        assertFalse(shouldAutoActivateDownloadedModel(false, true, false))
-        assertFalse(shouldAutoActivateDownloadedModel(true, false, false))
-        assertFalse(shouldAutoActivateDownloadedModel(true, true, true))
+    @Test fun autoActivationPredicateRequiresAStartedAndFinishedDownload() {
+        assertTrue(shouldAutoActivateDownloadedModel(true, true))
+        assertFalse(shouldAutoActivateDownloadedModel(false, true))
+        assertFalse(shouldAutoActivateDownloadedModel(true, false))
+    }
+
+    @Test fun deletingDuringAutoActivationCannotLeaveDeletedModelSelected() = runTest {
+        val targetId = AiModelCatalog.models.first().id
+        val activationStarted = CompletableDeferred<Unit>()
+        val finishActivation = CompletableDeferred<Unit>()
+        store.beforeActiveModelWrite = { requestedId ->
+            if (requestedId == targetId && !activationStarted.isCompleted) {
+                activationStarted.complete(Unit)
+                finishActivation.await()
+            }
+        }
+
+        val vm = lab()
+        vm.downloadAiModel(targetId)
+        runCurrent()
+        assertTrue(activationStarted.isCompleted)
+        assertTrue(aiManager.modelsFlow.value.any { it.spec.id == targetId && it.isInstalled })
+
+        // The delete waits behind the active-model update, then removes the model and clears its ID.
+        vm.deleteAiModel(targetId)
+        runCurrent()
+        finishActivation.complete(Unit)
+        runCurrent()
+
+        assertFalse(aiManager.modelsFlow.value.any { it.spec.id == targetId && it.isInstalled })
+        assertNull(store.settingsFlow.value.activeAiModelId)
     }
 
     @Test fun persistsEveryTheme() = runTest {
@@ -170,16 +210,19 @@ class PictureLabViewModelTest {
         }
     }
 
-    @Test fun sdrOnlyRejectsPassthrough() = runTest {
+    @Test fun sdrOnlyRejectsLegacyPassthroughAndOffersHdrRemaster() = runTest {
         val vm = lab()
-        vm.selectHdrPreference(HdrModePreference.SDR_TONE_MAP)
+        vm.selectHdrPreference(HdrModePreference.HDR_REMASTER)
         vm.selectHdrPreference(HdrModePreference.HDR_PASSTHROUGH)
+        vm.setHdrRemasterStrength(140)
         runCurrent()
         assertEquals(
-            listOf(HdrModePreference.AUTO, HdrModePreference.SDR_TONE_MAP),
+            listOf(HdrModePreference.AUTO, HdrModePreference.HDR_REMASTER),
             vm.uiState.value.availableHdrModes,
         )
-        assertEquals(HdrModePreference.SDR_TONE_MAP, store.settingsFlow.value.defaultHdrPreference)
+        assertEquals(HdrModePreference.HDR_REMASTER, store.settingsFlow.value.defaultHdrPreference)
+        assertEquals(100, store.settingsFlow.value.hdrRemasterStrengthPercent)
+        assertEquals(store.settingsFlow.value, vm.uiState.value.settings)
     }
 
     @Test fun capabilityRequiresBothDecoderAndDisplay() = runTest {
@@ -220,11 +263,14 @@ class PictureLabViewModelTest {
 
     @Test fun persistsUiStylesAndPermanentAlwaysOnOffLocks() = runTest {
         val vm = lab()
-        val targetId = AiModelCatalog.models.first().id
+        val targetSpec = AiModelCatalog.models.first()
+        val targetId = targetSpec.id
         vm.downloadAiModel(targetId)
         vm.selectAiModel(targetId)
         runCurrent()
-        assertTrue(vm.uiState.value.aiState.isProcessingActive)
+        assertEquals(targetId, vm.uiState.value.aiState.activeModelId)
+        assertFalse(vm.uiState.value.aiState.isProcessingActive)
+        assertEquals("AI · ${targetSpec.shortName} · READY · 80%", vm.uiState.value.aiState.statusBadge)
 
         for (style in RcUiStyle.entries.reversed()) {
             vm.selectUiStyle(style)
@@ -234,16 +280,49 @@ class PictureLabViewModelTest {
         }
 
         vm.setAiAlwaysOn(false)
-        vm.setSdrAlwaysOn(false)
         runCurrent()
         assertFalse(store.settingsFlow.value.aiAlwaysOn)
-        assertFalse(store.settingsFlow.value.sdrAlwaysOn)
+        assertNull(vm.uiState.value.aiState.activeModelId)
         assertFalse(vm.uiState.value.aiState.isProcessingActive)
         assertEquals("AI · ALWAYS OFF", vm.uiState.value.aiState.statusBadge)
 
         vm.setAiAlwaysOn(true)
-        vm.setSdrAlwaysOn(true)
         runCurrent()
-        assertTrue(vm.uiState.value.aiState.isProcessingActive)
+        assertEquals(targetId, vm.uiState.value.aiState.activeModelId)
+        assertFalse(vm.uiState.value.aiState.isProcessingActive)
+        assertEquals("AI · ${targetSpec.shortName} · READY · 80%", vm.uiState.value.aiState.statusBadge)
+    }
+
+    @Test fun aiSelectionLabelsDescribeReadySelectionWithoutClaimingLiveGpu() = runTest {
+        val vm = lab()
+        val targetSpec = AiModelCatalog.models.first()
+
+        // Idle unselected state
+        runCurrent()
+        assertFalse(isAiStrengthControlEnabled(vm.uiState.value.aiState, vm.uiState.value.settings.aiAlwaysOn))
+        assertEquals("SELECT MODEL", aiStrengthSelectionTag(vm.uiState.value.aiState, vm.uiState.value.settings.aiAlwaysOn))
+        assertEquals("READY", aiModelRowStatusTag(isSelected = false))
+
+        // Installed & selected state keeps strength slider usable while reporting ready/selected, not live GPU
+        vm.downloadAiModel(targetSpec.id)
+        vm.selectAiModel(targetSpec.id)
+        vm.setAiStrength(65)
+        runCurrent()
+        val selectedAi = vm.uiState.value.aiState
+        assertFalse(selectedAi.isProcessingActive)
+        assertEquals("AI · ${targetSpec.shortName} · READY · 65%", selectedAi.statusBadge)
+        assertFalse(selectedAi.statusBadge.contains("ACTIVE"))
+        assertFalse(selectedAi.statusBadge.contains("LIVE"))
+        assertTrue(isAiStrengthControlEnabled(selectedAi, vm.uiState.value.settings.aiAlwaysOn))
+        assertEquals("READY FOR PLAYBACK", aiStrengthSelectionTag(selectedAi, vm.uiState.value.settings.aiAlwaysOn))
+        assertEquals("SELECTED", aiModelRowStatusTag(isSelected = true))
+
+        // AI Always Off disables strength control and labels cleanly
+        vm.setAiAlwaysOn(false)
+        runCurrent()
+        val disabledAi = vm.uiState.value.aiState
+        assertFalse(disabledAi.isProcessingActive)
+        assertFalse(isAiStrengthControlEnabled(disabledAi, vm.uiState.value.settings.aiAlwaysOn))
+        assertEquals("AI ALWAYS OFF", aiStrengthSelectionTag(disabledAi, vm.uiState.value.settings.aiAlwaysOn))
     }
 }

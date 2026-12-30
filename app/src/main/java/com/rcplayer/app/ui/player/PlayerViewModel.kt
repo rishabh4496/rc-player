@@ -17,6 +17,7 @@ data class PlayerUiState(
     val installedAiModels: List<AiModelStatus> = emptyList(),
     val activeAiModelId: String? = null,
     val aiStrengthPercent: Int = 80,
+    val hdrRemasterStrengthPercent: Int = 75,
     val sleepTimerRemainingSec: Int? = null,
     val sleepTimerEndOfVideo: Boolean = false,
     val isSpeedBoosted: Boolean = false,
@@ -45,8 +46,6 @@ class PlayerViewModel(
     val uiState = state.asStateFlow()
     private var sleepTimerJob: Job? = null
     private var preBoostSpeed = playbackEngine.stateFlow.value.speed
-    @Volatile
-    private var sdrAlwaysOn = true
 
     init {
         scope.launch {
@@ -94,7 +93,6 @@ class PlayerViewModel(
                 }
                 Triple(settings, installed, validActiveId)
             }.collect { (settings, installed, validActiveId) ->
-                sdrAlwaysOn = settings.sdrAlwaysOn
                 state.update {
                     val scrubChanged = it.scrubPreviewEnabled != settings.scrubPreviewEnabled
                     it.copy(
@@ -103,6 +101,7 @@ class PlayerViewModel(
                         installedAiModels = installed,
                         activeAiModelId = validActiveId,
                         aiStrengthPercent = settings.aiStrengthPercent,
+                        hdrRemasterStrengthPercent = settings.hdrRemasterStrengthPercent,
                         subtitleSize = settings.subtitleSize,
                         backgroundAudioEnabled = settings.backgroundAudioEnabled,
                         subtitleStyle = SubtitleStyleConfig(
@@ -378,9 +377,10 @@ class PlayerViewModel(
     fun selectSubtitleTrack(option: TrackOption?) = playbackEngine.selectSubtitleTrack(option)
     fun setHdrPreference(pref: HdrModePreference) {
         playbackEngine.setHdrPreference(pref)
-        if (sdrAlwaysOn) {
-            scope.launch { settingsStore.setDefaultHdrPreference(pref) }
-        }
+        scope.launch { settingsStore.setDefaultHdrPreference(pref) }
+    }
+    fun setHdrRemasterStrength(percent: Int) {
+        scope.launch { settingsStore.setHdrRemasterStrengthPercent(percent.coerceIn(0, 100)) }
     }
     fun selectAiModel(modelId: String?) {
         if (modelId == null) {

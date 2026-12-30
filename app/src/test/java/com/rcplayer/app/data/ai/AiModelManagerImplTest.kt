@@ -46,9 +46,9 @@ class AiModelManagerImplTest {
         }
     }, StandardTestDispatcher(testScheduler))
 
-    @Test fun emptyDirectoryShowsSixUninstalledModels() = runTest {
+    @Test fun emptyDirectoryShowsWholeCatalogUninstalled() = runTest {
         val models = AiModelManagerImpl(folder.root, this).modelsFlow.value
-        assertEquals(6, models.size)
+        assertEquals(AiModelCatalog.models.size, models.size)
         assertTrue(models.all { it.installState == NOT_INSTALLED })
     }
 
@@ -90,6 +90,20 @@ class AiModelManagerImplTest {
         assertTrue(manager.status.errorMessage.orEmpty().contains("SHA-256"))
         assertFalse(partial.exists())
         assertFalse(finalFile.exists())
+    }
+
+    @Test fun rejectsWrongSizeEvenWhenPrefixHashWouldMatch() = runTest {
+        val manager = manager { file, _ -> file.writeText("abcd") }
+        manager.downloadModel(spec.id)
+        advanceUntilIdle()
+        assertEquals(FAILED, manager.status.installState)
+        assertFalse(partial.exists())
+        assertFalse(finalFile.exists())
+
+        finalFile.writeText("abc")
+        assertNotNull(AiModelManagerImpl(folder.root, this, listOf(spec)).readInstalledShader(spec.id))
+        finalFile.writeText("abcd")
+        assertNull(AiModelManagerImpl(folder.root, this, listOf(spec)).readInstalledShader(spec.id))
     }
 
     @Test fun cancellationStopsTransferAndRemovesPartialFile() = runTest {

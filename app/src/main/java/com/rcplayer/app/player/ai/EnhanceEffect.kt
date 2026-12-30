@@ -63,15 +63,60 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.roundToInt
 
+internal const val DEFAULT_GSR_SHARPNESS = 0.70f
+internal const val COMBINED_GSR_MIN_SHARPNESS = 0.45f
+internal const val COMBINED_CAS_SCALE = 0.75f
+
+internal data class EnhancePassSharpness(
+    val gsrSharpness: Float,
+    val casSharpness: Float,
+)
+
+internal fun resolveEnhancePassSharpness(
+    upscale: Boolean,
+    casSharpness: Float,
+    useHdr: Boolean = false,
+    gsrBaseSharpness: Float = DEFAULT_GSR_SHARPNESS,
+): EnhancePassSharpness {
+    val rawCas = if (useHdr) 0f else casSharpness.finiteUnit()
+    if (!upscale) {
+        return EnhancePassSharpness(gsrSharpness = 0f, casSharpness = rawCas)
+    }
+    val baseGsr = gsrBaseSharpness.finiteUnit()
+    val balancedGsr = if (rawCas > 0f) {
+        baseGsr + (minOf(baseGsr, COMBINED_GSR_MIN_SHARPNESS) - baseGsr) * rawCas
+    } else {
+        baseGsr
+    }
+    return EnhancePassSharpness(
+        gsrSharpness = balancedGsr,
+        casSharpness = rawCas * COMBINED_CAS_SCALE,
+    )
+}
+
 @UnstableApi
 class EnhanceEffect(
     private val upscale: Boolean,
     private val sharpness: () -> Float,
     private val vivid: () -> Float,
     private val split: () -> Float,
+    private val remaster: () -> Float = { 0f },
+    private val gsrSharpness: () -> Float = { DEFAULT_GSR_SHARPNESS },
+    private val onRuntimeError: (String) -> Unit = {},
+    internal val onFirstFrameDrawn: (() -> Unit)? = null,
 ) : GlEffect {
     override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram =
-        EnhanceShaderProgram(useHdr, upscale, sharpness, vivid, split)
+        EnhanceShaderProgram(
+            useHdr = useHdr,
+            upscale = upscale,
+            sharpnessProvider = sharpness,
+            gsrSharpnessProvider = gsrSharpness,
+            vividProvider = vivid,
+            splitProvider = split,
+            remasterProvider = remaster,
+            onRuntimeError = onRuntimeError,
+            onFirstFrameDrawn = onFirstFrameDrawn,
+        )
 }
 
 internal data class EnhanceDimensions(val width: Int, val height: Int)
@@ -85,7 +130,7 @@ internal fun computeEnhanceDimensions(
     if (!upscale) return EnhanceDimensions(inputWidth, inputHeight)
 
     val longEdge = maxOf(inputWidth, inputHeight).toDouble()
-    val scale = minOf(2.0, 2560.0 / longEdge)
+    val scale = minOf(2.0, 2560.0 / longEdge).coerceAtLeast(1.0)
     return EnhanceDimensions(
         width = (inputWidth * scale).roundToInt().coerceAtLeast(1),
         height = (inputHeight * scale).roundToInt().coerceAtLeast(1),
@@ -108,8 +153,12 @@ private class EnhanceShaderProgram(
     private val useHdr: Boolean,
     private val upscale: Boolean,
     private val sharpnessProvider: () -> Float,
+    private val gsrSharpnessProvider: () -> Float,
     private val vividProvider: () -> Float,
     private val splitProvider: () -> Float,
+    private val remasterProvider: () -> Float,
+    private val onRuntimeError: (String) -> Unit = {},
+    private val onFirstFrameDrawn: (() -> Unit)? = null,
 ) : BaseGlShaderProgram(useHdr, 1) {
     private val vao = IntArray(1)
     private val vbo = IntArray(1)
@@ -120,10 +169,12 @@ private class EnhanceShaderProgram(
     private lateinit var input: Size
     private lateinit var output: Size
     private var halfFloat = true
+    private var firstFrameNotified = false
 
     private inline fun <T> checked(block: () -> T): T = try {
         block()
     } catch (error: Exception) {
+        onRuntimeError(error.message ?: "GPU enhancement processing failed")
         throw VideoFrameProcessingException.from(error)
     }
 
@@ -157,53 +208,66 @@ private class EnhanceShaderProgram(
         }
     }
 
-    override fun drawFrame(inputTexId: Int, presentationTimeUs: Long) = checked {
-        val savedFbo = integer(GL_FRAMEBUFFER_BINDING)
-        val savedViewport = IntArray(4).also { glGetIntegerv(GL_VIEWPORT, it, 0) }
-        val savedActiveTex = integer(GL_ACTIVE_TEXTURE)
-        val original = EnhanceTexture(inputTexId, input.width, input.height, 0)
-        val sharpness = sharpnessProvider().finiteUnit()
-        val vivid = vividProvider().finiteUnit()
-        val split = splitProvider().finiteUnit()
+    override fun drawFrame(inputTexId: Int, presentationTimeUs: Long) {
+        checked {
+            val savedFbo = integer(GL_FRAMEBUFFER_BINDING)
+            val savedViewport = IntArray(4).also { glGetIntegerv(GL_VIEWPORT, it, 0) }
+            val savedActiveTex = integer(GL_ACTIVE_TEXTURE)
+            val original = EnhanceTexture(inputTexId, input.width, input.height, 0)
+            val passSharpness = resolveEnhancePassSharpness(
+                upscale = upscale,
+                casSharpness = sharpnessProvider(),
+                useHdr = useHdr,
+                gsrBaseSharpness = gsrSharpnessProvider(),
+            )
+            val vivid = vividProvider().finiteUnit()
+            val split = splitProvider().finiteUnit()
+            val remaster = remasterProvider().finiteUnit()
 
-        glBindVertexArray(vao[0])
-        try {
-            val source = if (upscale) {
-                val target = checkNotNull(intermediate)
-                draw(gsrProgram ?: error("GSR program is unavailable"), target) {
-                    bind("uInput", 0, original)
-                    glUniform4f(
-                        location("uViewportInfo"),
-                        1f / input.width,
-                        1f / input.height,
-                        input.width.toFloat(),
-                        input.height.toFloat(),
-                    )
-                    glUniform1f(location("uSharpness"), sharpness)
-                    glUniform1f(location("uUseHdr"), if (useHdr) 1f else 0f)
+            glBindVertexArray(vao[0])
+            try {
+                val source = if (upscale) {
+                    val target = checkNotNull(intermediate)
+                    draw(gsrProgram ?: error("GSR program is unavailable"), target) {
+                        bind("uInput", 0, original)
+                        glUniform4f(
+                            location("uViewportInfo"),
+                            1f / input.width,
+                            1f / input.height,
+                            input.width.toFloat(),
+                            input.height.toFloat(),
+                        )
+                        glUniform1f(location("uSharpness"), passSharpness.gsrSharpness)
+                        glUniform1f(location("uUseHdr"), if (useHdr) 1f else 0f)
+                    }
+                    target
+                } else {
+                    original
                 }
-                target
-            } else {
-                original
-            }
 
-            draw(checkNotNull(finishProgram), EnhanceTexture(0, output.width, output.height, savedFbo)) {
-                bind("uInput", 0, source)
-                bind("uOriginal", 1, original)
-                glUniform2f(location("uTexelSize"), 1f / source.width, 1f / source.height)
-                glUniform1f(location("uSharpness"), if (useHdr) 0f else sharpness)
-                glUniform1f(location("uVivid"), if (useHdr) 0f else vivid)
-                glUniform1f(location("uSplit"), split)
-                glUniform1f(location("uOutputWidth"), output.width.toFloat())
+                draw(checkNotNull(finishProgram), EnhanceTexture(0, output.width, output.height, savedFbo)) {
+                    bind("uInput", 0, source)
+                    bind("uOriginal", 1, original)
+                    glUniform2f(location("uTexelSize"), 1f / source.width, 1f / source.height)
+                    glUniform1f(location("uSharpness"), passSharpness.casSharpness)
+                    glUniform1f(location("uVivid"), if (useHdr) 0f else vivid)
+                    glUniform1f(location("uRemaster"), if (useHdr) 0f else remaster)
+                    glUniform1f(location("uSplit"), split)
+                    glUniform1f(location("uOutputWidth"), output.width.toFloat())
+                }
+                GlUtil.checkGlError()
+            } finally {
+                unbindTextureUnits(2)
+                glBindFramebuffer(GL_FRAMEBUFFER, savedFbo)
+                glViewport(savedViewport[0], savedViewport[1], savedViewport[2], savedViewport[3])
+                glBindVertexArray(0)
+                glActiveTexture(savedActiveTex)
+                glUseProgram(0)
             }
-            GlUtil.checkGlError()
-        } finally {
-            unbindTextureUnits(2)
-            glBindFramebuffer(GL_FRAMEBUFFER, savedFbo)
-            glViewport(savedViewport[0], savedViewport[1], savedViewport[2], savedViewport[3])
-            glBindVertexArray(0)
-            glActiveTexture(savedActiveTex)
-            glUseProgram(0)
+        }
+        if (!firstFrameNotified) {
+            firstFrameNotified = true
+            onFirstFrameDrawn?.invoke()
         }
     }
 
@@ -438,7 +502,7 @@ void main() {
 """
 
 // AMD CAS sharpen-only 3x3 neighborhood path, followed by the app's SDR vivid controls and split.
-private const val FINISH_FRAGMENT = """#version 300 es
+internal const val FINISH_FRAGMENT = """#version 300 es
 // Copyright (c) 2017-2019 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 precision highp float;
@@ -449,6 +513,7 @@ uniform sampler2D uOriginal;
 uniform vec2 uTexelSize;
 uniform float uSharpness;
 uniform float uVivid;
+uniform float uRemaster;
 uniform float uSplit;
 uniform float uOutputWidth;
 const vec3 LumaWeights = vec3(0.2126, 0.7152, 0.0722);
@@ -464,7 +529,8 @@ vec3 casChannel(vec3 north, vec3 south, vec3 east, vec3 west, vec3 center) {
 }
 void main() {
     vec3 original = texture(uOriginal, vTexCoord).rgb;
-    vec3 color = texture(uInput, vTexCoord).rgb;
+    vec3 baseColor = texture(uInput, vTexCoord).rgb;
+    vec3 color = baseColor;
     if (uSharpness > 0.0) {
         vec3 north = texture(uInput, vTexCoord + vec2(0.0, uTexelSize.y)).rgb;
         vec3 south = texture(uInput, vTexCoord - vec2(0.0, uTexelSize.y)).rgb;
@@ -478,6 +544,32 @@ void main() {
         color = vec3(luma) + (color - vec3(luma)) * (1.0 + 0.28 * uVivid);
         color = vec3(0.5) + (color - vec3(0.5)) * (1.0 + 0.14 * uVivid);
         color += vec3(0.065 * uVivid * shadow * (1.0 - luma));
+        color = clamp(color, 0.0, 1.0);
+    }
+    if (uRemaster > 0.0) {
+        // SDR -> HDR-look remaster: inverse tone mapping (highlight expansion with a soft
+        // shoulder), local contrast from a 4-tap neighbourhood and wide-chroma expansion.
+        // Black stays anchored, so the look reads as HDR-like pop rather than a flat gamma lift.
+        float s = uRemaster;
+        float y = clamp(dot(color, LumaWeights), 0.0, 1.0);
+        float baseY = clamp(dot(baseColor, LumaWeights), 0.0, 1.0);
+        vec3 north = texture(uInput, vTexCoord + vec2(0.0, uTexelSize.y)).rgb;
+        vec3 south = texture(uInput, vTexCoord - vec2(0.0, uTexelSize.y)).rgb;
+        vec3 east = texture(uInput, vTexCoord + vec2(uTexelSize.x, 0.0)).rgb;
+        vec3 west = texture(uInput, vTexCoord - vec2(uTexelSize.x, 0.0)).rgb;
+        float neighbourhood = dot(north + south + east + west, LumaWeights) * 0.25;
+        float local = baseY - neighbourhood;
+        float mapped = y + 0.46 * y * (1.0 - y) * (0.50 + 1.00 * y) + 0.30 * local;
+        mapped = clamp(mapped, 0.0, 1.0);
+        float curve = 1.0 + 0.18 * s;
+        mapped = clamp(0.5 + (mapped - 0.5) * curve, 0.0, 1.0);
+        vec3 remastered = vec3(mapped) + (color - vec3(y)) * (1.0 + 0.52 * s);
+        // Mild highlight warmth and shadow coolness reinforce the extended-range look,
+        // anchored at zero so pure black never lifts on OLED displays or letterbox bars.
+        remastered += vec3(0.020, 0.006, -0.018) * smoothstep(0.62, 1.0, mapped) * s;
+        float shadowMask = smoothstep(0.0, 0.04, mapped) * (1.0 - smoothstep(0.0, 0.22, mapped));
+        remastered -= vec3(0.012, 0.004, -0.014) * shadowMask * s;
+        color = mix(color, clamp(remastered, 0.0, 1.0), s);
         color = clamp(color, 0.0, 1.0);
     }
     if (vTexCoord.x < uSplit) color = original;

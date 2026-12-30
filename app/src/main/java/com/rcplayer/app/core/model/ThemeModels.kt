@@ -36,6 +36,7 @@ data class PlayerSettings(
     val uiStyle: RcUiStyle = RcUiStyle.GLASSMORPHISM,
     val orientationPreference: OrientationPreference = OrientationPreference.AUTO,
     val defaultHdrPreference: HdrModePreference = HdrModePreference.AUTO,
+    val hdrRemasterStrengthPercent: Int = 75,
     val sdrAlwaysOn: Boolean = true,
     val aiAlwaysOn: Boolean = true,
     val vividEnabled: Boolean = false,

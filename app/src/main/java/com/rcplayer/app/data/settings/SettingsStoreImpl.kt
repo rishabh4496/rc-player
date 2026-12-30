@@ -159,6 +159,7 @@ private val theme = stringPreferencesKey("theme")
 private val uiStyleKey = stringPreferencesKey("ui_style")
 private val orientation = stringPreferencesKey("orientation")
 private val hdr = stringPreferencesKey("hdr")
+private val hdrRemasterStrengthKey = intPreferencesKey("hdr_remaster_strength")
 private val sdrAlwaysOnKey = booleanPreferencesKey("sdr_always_on")
 private val aiAlwaysOnKey = booleanPreferencesKey("ai_always_on")
 private val vividEnabledKey = booleanPreferencesKey("vivid_enabled")
@@ -205,7 +206,9 @@ class SettingsStoreImpl(private val persistence: SettingsPersistence) : Settings
             themeId = prefs[theme].enumOr(defaults.themeId),
             uiStyle = prefs[uiStyleKey].enumOr(defaults.uiStyle),
             orientationPreference = prefs[orientation].enumOr(defaults.orientationPreference),
-            defaultHdrPreference = prefs[hdr].enumOr(defaults.defaultHdrPreference),
+            defaultHdrPreference = prefs[hdr].enumOr(defaults.defaultHdrPreference).normalized(),
+            hdrRemasterStrengthPercent = (prefs[hdrRemasterStrengthKey] ?: defaults.hdrRemasterStrengthPercent)
+                .coerceIn(0, 100),
             sdrAlwaysOn = prefs[sdrAlwaysOnKey] ?: defaults.sdrAlwaysOn,
             aiAlwaysOn = prefs[aiAlwaysOnKey] ?: defaults.aiAlwaysOn,
             vividEnabled = prefs[vividEnabledKey] ?: defaults.vividEnabled,
@@ -238,6 +241,8 @@ class SettingsStoreImpl(private val persistence: SettingsPersistence) : Settings
         persistence.edit { it[orientation] = preference.name }
     override suspend fun setDefaultHdrPreference(preference: HdrModePreference) =
         persistence.edit { it[hdr] = preference.name }
+    override suspend fun setHdrRemasterStrengthPercent(percent: Int) =
+        persistence.edit { it[hdrRemasterStrengthKey] = percent.coerceIn(0, 100) }
     override suspend fun setSdrAlwaysOn(enabled: Boolean) = persistence.edit { it[sdrAlwaysOnKey] = enabled }
     override suspend fun setAiAlwaysOn(enabled: Boolean) = persistence.edit { it[aiAlwaysOnKey] = enabled }
     override suspend fun setVividEnabled(enabled: Boolean) = persistence.edit { it[vividEnabledKey] = enabled }
@@ -249,6 +254,9 @@ class SettingsStoreImpl(private val persistence: SettingsPersistence) : Settings
     override suspend fun setScrubPreviewEnabled(enabled: Boolean) = persistence.edit { it[preview] = enabled }
     override suspend fun setActiveAiModelId(modelId: String?) = persistence.edit {
         if (modelId.isNullOrBlank()) it.remove(activeAiModel) else it[activeAiModel] = modelId
+    }
+    override suspend fun clearActiveAiModelIf(modelId: String) = persistence.edit {
+        if (it[activeAiModel] == modelId) it.remove(activeAiModel)
     }
     override suspend fun setAiStrengthPercent(percent: Int) =
         persistence.edit { it[aiStrength] = percent.coerceIn(0, 100) }

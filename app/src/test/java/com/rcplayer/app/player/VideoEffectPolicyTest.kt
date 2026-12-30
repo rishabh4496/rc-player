@@ -18,9 +18,34 @@ class VideoEffectPolicyTest {
         assertFalse(plan.hasEffects)
     }
 
-    @Test fun hdrInputBlocksEveryEnhancement() {
-        val plan = VideoEffectPolicy.resolve(HdrFormat.HDR10, "model", true, true, true, 0.5f)
+    @Test fun hdrInputBlocksEveryEnhancementIncludingRemaster() {
+        val plan = VideoEffectPolicy.resolve(
+            HdrFormat.HDR10, "model", true, true, true, 0.5f, hdrRemasterEnabled = true,
+        )
         assertEquals(VideoEffectPlan(), plan)
+        val dolby = VideoEffectPolicy.resolve(
+            HdrFormat.DOLBY_VISION, null, false, false, false, 0f, hdrRemasterEnabled = true,
+        )
+        assertEquals(VideoEffectPlan(), dolby)
+    }
+
+    @Test fun sdrRemasterAttachesEnhanceWithoutOtherEffects() {
+        val plan = VideoEffectPolicy.resolve(
+            HdrFormat.SDR, null, false, false, false, 0f, hdrRemasterEnabled = true,
+        )
+        assertTrue(plan.hasEffects)
+        assertTrue(plan.attachEnhance)
+        assertTrue(plan.remaster)
+        assertFalse(plan.upscale)
+    }
+
+    @Test fun unrelatedSdrEffectsNeverEnableRemasterByThemselves() {
+        val plan = VideoEffectPolicy.resolve(
+            HdrFormat.SDR, null, vividEnabled = true, sharpenEnabled = false,
+            upscaleEnabled = false, comparisonDivider = 0f, hdrRemasterEnabled = false,
+        )
+        assertTrue(plan.attachEnhance)
+        assertFalse(plan.remaster)
     }
 
     @Test fun liveStrengthAndDividerChangesDoNotChangePipelineShape() {
@@ -33,7 +58,11 @@ class VideoEffectPolicyTest {
         val empty = VideoEffectPlan()
         val vivid = VideoEffectPolicy.resolve(HdrFormat.SDR, null, true, false, false, 0f)
         val upscale = VideoEffectPolicy.resolve(HdrFormat.SDR, null, true, false, true, 0f)
+        val remaster = VideoEffectPolicy.resolve(
+            HdrFormat.SDR, null, false, false, false, 0f, hdrRemasterEnabled = true,
+        )
         assertTrue(VideoEffectPolicy.needsRebuild(empty, vivid))
         assertTrue(VideoEffectPolicy.needsRebuild(vivid, upscale))
+        assertTrue(VideoEffectPolicy.needsRebuild(empty, remaster))
     }
 }

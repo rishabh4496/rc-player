@@ -412,14 +412,50 @@ private fun Options(state: SettingsLabUiState, vm: PictureLabViewModel, manage: 
             OrientationPreference::label,
             vm::selectOrientation,
         )
-        val hdr = settings.defaultHdrPreference.takeIf { it in state.availableHdrModes } ?: state.availableHdrModes.first()
+        val hdr = settings.defaultHdrPreference.normalized()
+            .takeIf { it in state.availableHdrModes } ?: state.availableHdrModes.first()
+        val hdrDetail = when (hdr) {
+            HdrModePreference.HDR_REMASTER -> "Real-time SDR → HLG when supported · SDR fallback · real HDR untouched"
+            else -> "Auto passthrough for HDR · SDR fallback only when unsupported"
+        }
         Choice(
             "HDR / SDR Output Mode",
-            hdr.label + " · " + state.hdrStatusSummary,
+            "${hdr.label} · $hdrDetail · ${state.hdrStatusSummary}",
             state.availableHdrModes,
             HdrModePreference::label,
             vm::selectHdrPreference,
         )
+        if (hdr == HdrModePreference.HDR_REMASTER) {
+            var hdrRemasterStrength by remember(settings.hdrRemasterStrengthPercent) {
+                mutableFloatStateOf(settings.hdrRemasterStrengthPercent.toFloat())
+            }
+            Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp)) {
+                Text(
+                    "HDR Remaster strength · ${hdrRemasterStrength.roundToInt()}%",
+                    color = p.textPrimary,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+                Slider(
+                    value = hdrRemasterStrength,
+                    onValueChange = { hdrRemasterStrength = it },
+                    onValueChangeFinished = { vm.setHdrRemasterStrength(hdrRemasterStrength.roundToInt()) },
+                    valueRange = 0f..100f,
+                    colors = SliderDefaults.colors(
+                        thumbColor = p.accent,
+                        activeTrackColor = p.accent,
+                        inactiveTrackColor = p.border,
+                    ),
+                )
+                Text(
+                    "Requests real-time HLG output from the decoder when it and the display support HLG. Otherwise this strength controls the SDR GPU remaster. HDR source tracks stay untouched.",
+                    color = p.textMuted,
+                    fontSize = 10.5.sp,
+                    lineHeight = 14.sp,
+                )
+            }
+            HorizontalDivider(color = p.border)
+        }
         Toggle(
             "Vivid Enhancement",
             "Boost color on SDR video; this is not HDR",
@@ -455,12 +491,6 @@ private fun Options(state: SettingsLabUiState, vm: PictureLabViewModel, manage: 
             "Render video at a higher output resolution",
             settings.upscaleEnabled,
             vm::setUpscaleEnabled,
-        )
-        Toggle(
-            "SDR / HDR Lock Across Next & Folders",
-            if (settings.sdrAlwaysOn) "Always On · kept across Next/Prev/Folder" else "Always Off · reset per track",
-            settings.sdrAlwaysOn,
-            vm::setSdrAlwaysOn,
         )
         Toggle(
             "AI Enhancement Master Switch",
@@ -659,13 +689,19 @@ private fun AiPanel(settings: PlayerSettings, ai: AiEnhancementUiState, vm: Pict
     Column(Modifier.padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(
-                "AI Super-Resolution Models",
+                "GPU Neural Shader Packs (AI)",
                 Modifier.weight(1f),
                 p.textPrimary,
                 fontWeight = FontWeight.Bold,
             )
             Tag("${ai.installedModels.size}/${ai.models.size} INSTALLED", p.accent)
         }
+        Text(
+            "Real-time CNN shader packs (GLSL) compiled by your GPU. Files are KB-sized because the network weights live inside the shader source code — these are not MB-sized ONNX/TFLite weights. Download a pack, then select it to apply during SDR playback (HDR sources stay untouched).",
+            color = p.textMuted,
+            fontSize = 11.5.sp,
+            lineHeight = 15.sp,
+        )
 
         val offSelected = ai.activeModelId == null
         Row(
@@ -685,13 +721,13 @@ private fun AiPanel(settings: PlayerSettings, ai: AiEnhancementUiState, vm: Pict
                 if (!settings.aiAlwaysOn) "AI Master Switch is Always Off" else "Direct hardware decode without GPU neural shaders",
                 Modifier.weight(1f),
             )
-            if (offSelected) Tag("ACTIVE", p.accent)
+            if (offSelected) Tag("SELECTED", p.accent)
         }
 
         ai.models.forEach { status ->
             AiModelRow(
                 status = status,
-                isActive = ai.activeModelId == status.spec.id && status.isInstalled && settings.aiAlwaysOn,
+                isSelected = ai.activeModelId == status.spec.id && status.isInstalled && settings.aiAlwaysOn,
                 onSelect = {
                     if (!settings.aiAlwaysOn) vm.setAiAlwaysOn(true)
                     vm.selectAiModel(status.spec.id)
@@ -702,17 +738,21 @@ private fun AiPanel(settings: PlayerSettings, ai: AiEnhancementUiState, vm: Pict
             )
         }
 
+        val hasSelectedModel = isAiStrengthControlEnabled(ai, settings.aiAlwaysOn)
         Row(
             Modifier.padding(top = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text("Enhancement Strength · ${ai.strengthPercent}%", Modifier.weight(1f), p.textPrimary, fontSize = 13.sp)
-            Tag(if (ai.isProcessingActive) "LIVE GPU" else "SELECT MODEL", if (ai.isProcessingActive) p.success else p.textMuted)
+            Tag(
+                text = aiStrengthSelectionTag(ai, settings.aiAlwaysOn),
+                color = if (hasSelectedModel) p.accent else p.textMuted,
+            )
         }
         Slider(
             value = ai.strengthPercent.toFloat(),
             onValueChange = { vm.setAiStrength(it.roundToInt()) },
-            enabled = ai.isProcessingActive,
+            enabled = hasSelectedModel,
             valueRange = 0f..100f,
             colors = SliderDefaults.colors(
                 thumbColor = p.accent,
@@ -723,10 +763,27 @@ private fun AiPanel(settings: PlayerSettings, ai: AiEnhancementUiState, vm: Pict
     }
 }
 
+internal fun isAiStrengthControlEnabled(
+    ai: AiEnhancementUiState,
+    aiAlwaysOn: Boolean,
+): Boolean = aiAlwaysOn && ai.activeModel != null
+
+internal fun aiStrengthSelectionTag(
+    ai: AiEnhancementUiState,
+    aiAlwaysOn: Boolean,
+): String = when {
+    !aiAlwaysOn -> "AI ALWAYS OFF"
+    ai.activeModel != null -> "READY FOR PLAYBACK"
+    else -> "SELECT MODEL"
+}
+
+internal fun aiModelRowStatusTag(isSelected: Boolean): String =
+    if (isSelected) "SELECTED" else "READY"
+
 @Composable
 private fun AiModelRow(
     status: AiModelStatus,
-    isActive: Boolean,
+    isSelected: Boolean,
     onSelect: () -> Unit,
     onDownload: () -> Unit,
     onCancel: () -> Unit,
@@ -740,10 +797,10 @@ private fun AiModelRow(
     val rowModifier = Modifier
         .fillMaxWidth()
         .clip(shape)
-        .background((if (isActive) p.cardElevated else p.card).copy(alpha = s.cardAlpha))
-        .border(s.cardBorderWidth, if (isActive) p.accent else p.border, shape)
+        .background((if (isSelected) p.cardElevated else p.card).copy(alpha = s.cardAlpha))
+        .border(s.cardBorderWidth, if (isSelected) p.accent else p.border, shape)
         .let { base ->
-            if (status.isInstalled) base.selectable(isActive, role = Role.RadioButton, onClick = onSelect)
+            if (status.isInstalled) base.selectable(isSelected, role = Role.RadioButton, onClick = onSelect)
             else base
         }
         .padding(horizontal = 12.dp, vertical = 8.dp)
@@ -751,16 +808,23 @@ private fun AiModelRow(
     Column(rowModifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (status.isInstalled) {
-                RadioButton(isActive, null, colors = RadioButtonDefaults.colors(p.accent, p.textMuted))
+                RadioButton(isSelected, null, colors = RadioButtonDefaults.colors(p.accent, p.textMuted))
             }
             Column(Modifier.weight(1f)) {
                 Text(spec.displayName, color = p.textPrimary, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
                 Text(spec.subtitle, color = p.textMuted, fontSize = 11.5.sp, lineHeight = 15.sp)
                 Text(
-                    "${spec.repoName} · ${spec.scaleFactor}× · ${sizeKb} KB · ${spec.license}",
+                    "${spec.repoName} · ${spec.scaleFactor}× · GPU shader · ${sizeKb} KB · ${spec.license}",
                     color = p.textMuted.copy(alpha = 0.8f),
                     fontSize = 10.5.sp,
                 )
+                if (status.isInstalled) {
+                    Text(
+                        if (isSelected) "Selected · ready for SDR playback" else "Downloaded · tap this row to select for SDR playback",
+                        color = p.accent,
+                        fontSize = 10.5.sp,
+                    )
+                }
             }
             when (status.installState) {
                 AiModelInstallState.NOT_INSTALLED, AiModelInstallState.FAILED -> {
@@ -784,7 +848,7 @@ private fun AiModelRow(
                 }
                 AiModelInstallState.INSTALLED -> {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Tag(if (isActive) "ACTIVE" else "READY", if (isActive) p.success else p.accent)
+                        Tag(aiModelRowStatusTag(isSelected), if (isSelected) p.accent else p.textMuted)
                         IconButton(onClick = onDelete) {
                             Icon(Icons.Default.Delete, "Delete ${spec.displayName}", tint = p.textMuted, modifier = Modifier.size(18.dp))
                         }

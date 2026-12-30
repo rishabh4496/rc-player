@@ -1,6 +1,5 @@
 package com.rcplayer.app.ui.library
 
-import android.content.res.Configuration
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -33,12 +32,12 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalHapticFeedback
 import com.rcplayer.app.core.model.MediaSourceType
 import com.rcplayer.app.core.model.VideoItem
 import com.rcplayer.app.ui.adaptive.rememberDeviceLayoutProfile
 import com.rcplayer.app.ui.components.RcBrandLogo
+import com.rcplayer.app.ui.components.poster.PosterCard
 import com.rcplayer.app.ui.components.rcFocusableRing
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
@@ -46,15 +45,22 @@ import kotlinx.coroutines.withContext
 
 @Composable
 internal fun MediaGrid(modifier: Modifier, content: LazyGridScope.() -> Unit) {
+    MediaGrid(modifier, posters = false, content = content)
+}
+
+@Composable
+private fun MediaGrid(modifier: Modifier, posters: Boolean, content: LazyGridScope.() -> Unit) {
     val layout = rememberDeviceLayoutProfile()
     val p = RcTheme.palette
     val s = RcTheme.style
+    // Leave space for two 168.dp posters on a 360.dp phone.
+    val narrow = posters && layout.widthDp < 380
     LazyVerticalGrid(
-        columns = GridCells.Fixed(layout.gridColumns),
+        columns = if (posters) GridCells.Adaptive(minSize = 168.dp) else GridCells.Fixed(layout.gridColumns),
         modifier = modifier.fillMaxSize().background(Brush.verticalGradient(listOf(p.canvasStart, p.canvasEnd))),
-        contentPadding = PaddingValues(layout.contentHorizontalPadding),
+        contentPadding = PaddingValues(if (narrow) 8.dp else layout.contentHorizontalPadding),
         verticalArrangement = Arrangement.spacedBy(if (s.compactDensity) 7.dp else layout.cardSpacing),
-        horizontalArrangement = Arrangement.spacedBy(if (s.compactDensity) 8.dp else layout.cardSpacing),
+        horizontalArrangement = Arrangement.spacedBy(if (narrow || s.compactDensity) 8.dp else layout.cardSpacing),
         content = content,
     )
 }
@@ -130,7 +136,7 @@ fun HomeLibraryScreen(
             )
         },
     ) {
-        MediaGrid(Modifier.fillMaxSize()) {
+        MediaGrid(Modifier.fillMaxSize(), posters = true) {
         fullRow {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 RcBrandLogo(size = 38.dp)
@@ -155,26 +161,7 @@ fun HomeLibraryScreen(
         if (!searching) {
             state.continueWatching?.let { video ->
                 fullRow {
-                    MediaCard(Modifier.clickable {
-                        viewModel.playVideo(video, state.recentVideos)
-                        onOpenPlayer()
-                    }, highlighted = true) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Thumbnail(video, state.thumbnails[video.id], viewModel, large = true)
-                            Column(Modifier.weight(1f)) {
-                                Text("RESUME · ${timestamp(video.lastPositionMs)}", color = p.accent,
-                                    fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                                VideoTitle(video.title)
-                                val source = if (video.sourceType == MediaSourceType.LOCAL) "Device Storage"
-                                    else state.savedShares.find { it.id == video.smbShareId }?.displayName ?: "SMB"
-                                Text(source, color = p.textMuted, fontSize = 12.sp)
-                            }
-                        }
-                        if (video.durationMs > 0) LinearProgressIndicator(
-                            progress = { video.lastPositionMs.toFloat() / video.durationMs },
-                            modifier = Modifier.fillMaxWidth(), color = p.accent, trackColor = p.border,
-                        )
-                    }
+                    ContinueWatchingCard(video, state, viewModel, onOpenPlayer)
                 }
             }
             fullRow {
@@ -283,7 +270,7 @@ fun RecentScreen(
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    MediaGrid(modifier) {
+    MediaGrid(modifier, posters = true) {
         fullRow { Text("Recent", color = RcTheme.palette.textPrimary, fontSize = 22.sp, fontWeight = FontWeight.Bold) }
         if (state.recentVideos.isEmpty()) {
             fullRow {
@@ -369,35 +356,21 @@ private fun LazyGridScope.videoRows(
     recent: Boolean,
 ) {
     items(videos, key = { it.id }) { video ->
-        val p = RcTheme.palette
-        val compactGrid = rememberDeviceLayoutProfile().gridColumns >= 2
-        val play = {
-            viewModel.playVideo(video, videos)
-            onOpenPlayer()
-        }
-        MediaCard(Modifier.clickable(onClick = play)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Thumbnail(video, state.thumbnails[video.id], viewModel)
-                Column(Modifier.weight(1f).padding(start = 8.dp)) {
-                    VideoTitle(video.title)
-                    val details = listOfNotNull(video.resolutionLabel,
-                        video.durationMs.takeIf { it > 0 }?.let(::timestamp)).joinToString(" · ")
-                    if (details.isNotEmpty()) Text(details, color = p.textMuted, fontSize = 11.sp)
-                    if (recent && video.lastPositionMs > 0) {
-                        Text(timestamp(video.lastPositionMs), Modifier.background(p.cardElevated, RoundedCornerShape(5.dp))
-                            .padding(horizontal = 5.dp), color = p.accent, fontSize = 11.sp)
-                    }
-                }
-                if (!compactGrid) {
-                    PlaybackActions(play, { viewModel.enqueueVideo(video) })
-                }
-            }
-            if (compactGrid) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    PlaybackActions(play, { viewModel.enqueueVideo(video) })
-                }
-            }
-        }
+        PosterCard(
+            title = video.title,
+            subtitle = if (recent && video.lastPositionMs > 0) "Resume · ${timestamp(video.lastPositionMs)}" else null,
+            duration = video.durationMs.takeIf { it > 0 }?.let(::timestamp),
+            progress = EpisodeOrdering.watchProgressFraction(video).takeIf { it > 0.02f },
+            watched = EpisodeOrdering.isWatched(video),
+            resolution = video.resolutionLabel,
+            hdr = video.isHdrCandidate,
+            onPlay = {
+                viewModel.playVideo(video, videos)
+                onOpenPlayer()
+            },
+            onQueue = { viewModel.enqueueVideo(video) },
+            thumbnail = { PosterThumbnail(video, state.thumbnails[video.id], viewModel) },
+        )
     }
 }
 
@@ -408,71 +381,81 @@ internal fun VideoTitle(title: String) {
 }
 
 @Composable
-private fun Thumbnail(video: VideoItem, bytes: ByteArray?, vm: LibraryViewModel, large: Boolean = false) {
+private fun ContinueWatchingCard(
+    video: VideoItem,
+    state: LibraryUiState,
+    viewModel: LibraryViewModel,
+    onOpenPlayer: () -> Unit,
+) {
     val p = RcTheme.palette
-    LaunchedEffect(vm, video.id) { vm.requestThumbnail(video) }
-    val bitmap by produceState<ImageBitmap?>(null, bytes) {
-        value = bytes?.let { withContext(Dispatchers.Default) {
-            BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap()
-        } }
-    }
-    val thumbWidth = when {
-        large -> 108.dp
-        RcTheme.style.largePosterThumbnails -> 96.dp
-        else -> 72.dp
-    }
-    val progress = EpisodeOrdering.watchProgressFraction(video)
-    val watched = EpisodeOrdering.isWatched(video)
-    Box(Modifier.width(thumbWidth).aspectRatio(1.55f)
-        .clip(RoundedCornerShape(RcTheme.style.buttonCornerRadius))
-        .background(Brush.linearGradient(listOf(p.border, p.cardElevated))),
-        contentAlignment = Alignment.Center) {
-        bitmap?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
-        if (large || bitmap == null) Icon(Icons.Default.PlayArrow, null, tint = p.textPrimary)
-        if (watched) {
+    val wide = rememberDeviceLayoutProfile().widthDp >= 600
+    val source = if (video.sourceType == MediaSourceType.LOCAL) "Device Storage"
+        else state.savedShares.find { it.id == video.smbShareId }?.displayName ?: "SMB"
+    MediaCard(
+        modifier = Modifier.rcFocusableRing(RcTheme.style.cardCornerRadius, addFocusable = false)
+            .clickable {
+                viewModel.playVideo(video, state.recentVideos)
+                onOpenPlayer()
+            },
+        highlighted = true,
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Box(
-                Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(4.dp)
-                    .size(18.dp)
-                    .clip(CircleShape)
-                    .background(p.success),
+                Modifier.width(if (wide) 184.dp else 148.dp).aspectRatio(16f / 9f)
+                    .clip(RoundedCornerShape(RcTheme.style.buttonCornerRadius))
+                    .background(Brush.linearGradient(listOf(p.border, p.canvasEnd))),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Default.Check, "Watched", tint = p.onAccent, modifier = Modifier.size(12.dp))
+                PosterThumbnail(video, state.thumbnails[video.id], viewModel, showPlaceholder = false)
+                Icon(
+                    Icons.Default.PlayArrow, null, tint = Color.White,
+                    modifier = Modifier.size(36.dp).background(Color.Black.copy(alpha = 0.48f), CircleShape).padding(6.dp),
+                )
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text("RESUME · ${timestamp(video.lastPositionMs)}", color = p.accent,
+                    fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                Text(video.title, color = p.textPrimary, fontSize = if (wide) 20.sp else 16.sp,
+                    fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(source, color = p.textMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
-        if (video.isHdrCandidate) Text(
-            "HDR?",
-            Modifier
-                .align(Alignment.BottomEnd)
-                .padding(bottom = if (progress > 0.02f) 3.dp else 0.dp)
-                .background(p.accent)
-                .padding(horizontal = 3.dp),
-            color = p.onAccent,
-            fontSize = 9.sp,
-            fontWeight = FontWeight.Bold,
-        )
-        if (progress > 0.02f) {
-            Box(
-                Modifier
-                    .align(Alignment.BottomStart)
-                    .fillMaxWidth()
-                    .height(3.dp)
-                    .background(Color.Black.copy(alpha = 0.5f)),
-            ) {
-                Box(
-                    Modifier
-                        .fillMaxHeight()
-                        .fillMaxWidth(progress)
-                        .background(p.accent),
-                )
+        if (video.durationMs > 0) {
+            Box(Modifier.fillMaxWidth().height(4.dp).clip(CircleShape).background(p.border)) {
+                Box(Modifier.fillMaxHeight().fillMaxWidth(EpisodeOrdering.watchProgressFraction(video))
+                    .background(p.accent, CircleShape))
             }
         }
     }
 }
 
+@Composable
+private fun BoxScope.PosterThumbnail(
+    video: VideoItem,
+    bytes: ByteArray?,
+    vm: LibraryViewModel,
+    showPlaceholder: Boolean = true,
+) {
+    LaunchedEffect(vm, video.id) { vm.requestThumbnail(video) }
+    val bitmap by produceState<ImageBitmap?>(null, video.id, bytes) {
+        value = null
+        value = bytes?.let {
+            withContext(Dispatchers.Default) {
+                BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap()
+            }
+        }
+    }
+    val image = bitmap
+    if (image != null) {
+        Image(image, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+    } else if (showPlaceholder) {
+        Icon(Icons.Default.Movie, null, tint = RcTheme.palette.textMuted.copy(alpha = 0.55f),
+            modifier = Modifier.align(Alignment.Center).size(30.dp))
+    }
+}
+
 private fun timestamp(ms: Long): String {
     val seconds = ms / 1000
+    if (seconds < 3600) return String.format(Locale.ROOT, "%02d:%02d", seconds / 60, seconds % 60)
     return String.format(Locale.ROOT, "%02d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60)
 }

@@ -81,6 +81,7 @@ class PlayerViewModelTest {
         var appliedEq: Pair<EqPreset, List<Int>>? = null
         var appliedAudioDelayMs: Int? = null
         var appliedSubtitleDelayMs: Int? = null
+        var appliedHdrPreference: HdrModePreference? = null
         private fun update(change: PlaybackState.() -> PlaybackState) {
             stateFlow.value = stateFlow.value.change()
         }
@@ -129,7 +130,9 @@ class PlayerViewModelTest {
             appliedSubtitleDelayMs = delayMs
             update { copy(subtitleDelayMs = delayMs) }
         }
-        override fun setHdrPreference(preference: HdrModePreference) = error("unused")
+        override fun setHdrPreference(preference: HdrModePreference) {
+            appliedHdrPreference = preference
+        }
         override fun setAiEnhancement(model: AiModelSpec?, shaderSource: String?, strengthPercent: Int) = Unit
         override fun loadQueue(items: List<VideoItem>, startIndex: Int, startPositionMs: Long) = error("unused")
         override fun release() = error("unused")
@@ -177,6 +180,17 @@ class PlayerViewModelTest {
         assertTrue(store.settingsFlow.first().sharpenEnabled)
         assertEquals(72, store.settingsFlow.first().sharpnessPercent)
         assertTrue(store.settingsFlow.first().upscaleEnabled)
+    }
+
+    @Test fun playerHdrModeSelectionPersistsEvenWhenLegacyTrackLockIsOff() = runTest {
+        memorySettings.settingsFlow.value = memorySettings.settingsFlow.value.copy(sdrAlwaysOn = false)
+        val vm = player()
+
+        vm.setHdrPreference(HdrModePreference.HDR_REMASTER)
+        runCurrent()
+
+        assertEquals(HdrModePreference.HDR_REMASTER, engine.appliedHdrPreference)
+        assertEquals(HdrModePreference.HDR_REMASTER, store.settingsFlow.first().defaultHdrPreference)
     }
 
     @Test fun midStreamDisconnectAndMissingLocalFileAllowRetryAndSkip() = runTest {

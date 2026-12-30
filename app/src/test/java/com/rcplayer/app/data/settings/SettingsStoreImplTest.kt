@@ -40,7 +40,7 @@ class SettingsStoreImplTest {
                 themeId = RcThemeId.OLED_BLACK,
                 uiStyle = RcUiStyle.CYBER_HUD,
                 orientationPreference = OrientationPreference.LANDSCAPE,
-                defaultHdrPreference = HdrModePreference.HDR_PASSTHROUGH,
+                defaultHdrPreference = HdrModePreference.AUTO,
                 sdrAlwaysOn = false,
                 aiAlwaysOn = false,
                 vividEnabled = true,
@@ -54,6 +54,34 @@ class SettingsStoreImplTest {
             ),
             SettingsStoreImpl(persistence).settingsFlow.first(),
         )
+    }
+
+    @Test fun legacyHdrPreferenceValuesAreNormalizedOnRead() = runTest {
+        store.setDefaultHdrPreference(HdrModePreference.SDR_TONE_MAP)
+        assertEquals(
+            HdrModePreference.HDR_REMASTER,
+            SettingsStoreImpl(persistence).settingsFlow.first().defaultHdrPreference,
+        )
+        store.setDefaultHdrPreference(HdrModePreference.HDR_PASSTHROUGH)
+        assertEquals(
+            HdrModePreference.AUTO,
+            SettingsStoreImpl(persistence).settingsFlow.first().defaultHdrPreference,
+        )
+    }
+
+    @Test fun clearActiveModelOnlyClearsMatchingId() = runTest {
+        store.setActiveAiModelId("model-a")
+        store.clearActiveAiModelIf("model-b")
+        assertEquals("model-a", store.settingsFlow.first().activeAiModelId)
+        store.clearActiveAiModelIf("model-a")
+        assertEquals(null, store.settingsFlow.first().activeAiModelId)
+    }
+
+    @Test fun hdrRemasterStrengthPersistsAndClamps() = runTest {
+        store.setHdrRemasterStrengthPercent(140)
+        assertEquals(100, SettingsStoreImpl(persistence).settingsFlow.first().hdrRemasterStrengthPercent)
+        store.setHdrRemasterStrengthPercent(-5)
+        assertEquals(0, SettingsStoreImpl(persistence).settingsFlow.first().hdrRemasterStrengthPercent)
     }
 
     @Test fun positionsAreUpdatedPerVideo() = runTest {

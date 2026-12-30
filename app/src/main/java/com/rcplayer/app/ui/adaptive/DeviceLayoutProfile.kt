@@ -13,7 +13,7 @@ enum class DeviceFormFactor(
 ) {
     COMPACT_PHONE(
         displayName = "Compact Phone / Fold Cover",
-        exampleDevices = "Galaxy Z Fold Cover · Z Flip Cover · Compact Phones",
+        exampleDevices = "Galaxy Z Fold 7/8 Cover · Z Flip Cover · Compact Phones",
     ),
     TALL_FLAGSHIP(
         displayName = "Ultra Tall Flagship",
@@ -21,11 +21,11 @@ enum class DeviceFormFactor(
     ),
     FOLDABLE_UNFOLDED(
         displayName = "Foldable Inner Display",
-        exampleDevices = "Samsung Galaxy Z Fold Unfolded (~6:5 / Square-Wide)",
+        exampleDevices = "Samsung Galaxy Z Fold 7 / Fold 8 Unfolded (~6:5 / Square-Wide)",
     ),
     TABLET_MEDIUM(
         displayName = "Android Tablet (3:2 & 16:10)",
-        exampleDevices = "Xiaomi Pad 7 / Pad 8 · OnePlus Pad Go · Redmi Pad · Realme Pad",
+        exampleDevices = "Xiaomi Pad 7 / Pad 8 · OnePlus Pad / Pad 2 / Pad Go · Redmi Pad · Realme Pad",
     ),
     TABLET_LARGE(
         displayName = "Large Android Tablet",
@@ -70,13 +70,13 @@ object DeviceLayoutClassifier {
     val supportedDeviceCatalog: List<Pair<String, String>> = listOf(
         "Samsung Galaxy S26 Ultra" to "19.5:9 Ultra Tall · Cutout-safe edge-to-edge · 21:9 Cinema fit",
         "Nothing Phone (2) / (2a)" to "20:9 Tall Flagship · Symmetric punch-hole HUD padding",
-        "Samsung Galaxy Z Fold" to "22:9 Cover + 6:5 Unfolded Split-Pane & Navigation Rail",
+        "Samsung Galaxy Z Fold 7 / Fold 8" to "22:9 Cover + 6:5 Unfolded Split-Pane & Centered Navigation Rail",
         "Samsung Galaxy Z Flip" to "22:9 Tall Cinema Aspect · Compact Portrait & Fullscreen HUD",
-        "Xiaomi Pad 7 / Pad 8" to "3:2 Tablet Ratio · 3-Column Grid · 360dp Queue Drawer",
+        "Xiaomi Pad 7 / Pad 8" to "3:2 Tablet Ratio · 3-Column Grid · 350dp Queue Drawer",
         "Redmi Pad / Pad Pro" to "16:10 Tablet Ratio · Adaptive Navigation Rail & Multi-Column",
         "Realme Pad / Pad 2" to "5:3 / 16:10 Tablet · Scaled Icons & Wide Player Controls",
         "Lenovo Tab / Legion Tab" to "16:10 Tablet & Gaming Slate · High-Density Multi-Column",
-        "OnePlus Pad / Pad Go" to "7:5 ReadFit Tablet · Balanced Split Layout & Wide Controls",
+        "OnePlus Pad / Pad 2 / Pad Go" to "7:5 ReadFit Tablet · Balanced Split Layout & Wide Controls",
         "Samsung Galaxy Tab Series" to "16:10 Tablet & Ultra 14.6\" · 3-4 Column Adaptive Grid",
     )
 

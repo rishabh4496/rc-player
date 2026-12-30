@@ -21,9 +21,17 @@ class MpvMultiPassGlEffect(
     private val strengthProvider: () -> Float,
     private val onRuntimeError: (String) -> Unit = {},
     private val splitProvider: () -> Float = { 0f },
+    internal val onFirstFrameDrawn: (() -> Unit)? = null,
 ) : GlEffect {
     override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram =
-        MpvMultiPassShaderProgram(useHdr, parsedShader, strengthProvider, splitProvider, onRuntimeError)
+        MpvMultiPassShaderProgram(
+            useHdr = useHdr,
+            shader = parsedShader,
+            strengthProvider = strengthProvider,
+            splitProvider = splitProvider,
+            onRuntimeError = onRuntimeError,
+            onFirstFrameDrawn = onFirstFrameDrawn,
+        )
 }
 
 // Keep a texture live through the draw that last samples it, including in-place named updates.
@@ -67,6 +75,7 @@ internal class MpvMultiPassShaderProgram(
     private val strengthProvider: () -> Float,
     private val splitProvider: () -> Float,
     private val onRuntimeError: (String) -> Unit,
+    private val onFirstFrameDrawn: (() -> Unit)? = null,
 ) : BaseGlShaderProgram(useHdr, 1) {
     private val luma = shader.hookTarget == AiHookTarget.LUMA
     private val programs = mutableListOf<GlProgramHandle>()
@@ -81,7 +90,7 @@ internal class MpvMultiPassShaderProgram(
     private var lumaTarget: GlTexture? = null
     private var neural = emptyList<GlProgramHandle>()
     private var destinations = emptyList<GlTexture>()
-    private var halfFloat = true
+    private var firstFrameNotified = false
 
     private inline fun <T> checked(block: () -> T): T = try {
         block()
@@ -93,12 +102,15 @@ internal class MpvMultiPassShaderProgram(
     override fun configure(inputWidth: Int, inputHeight: Int): Size = checked {
         val savedFbo = integer(GL_FRAMEBUFFER_BINDING)
         val savedActiveTex = integer(GL_ACTIVE_TEXTURE)
+        // allocate() binds on unit 0, so save that unit's binding, not the active one's.
+        glActiveTexture(GL_TEXTURE0)
         val savedTexBinding = integer(GL_TEXTURE_BINDING_2D)
         try {
             clearTargets()
             input = Size(inputWidth, inputHeight)
-            val (width, height) = MpvShaderParser.computeOutputDimensions(
-                inputWidth, inputHeight, shader.outputScaleFactor,
+            MpvShaderParser.estimateIntermediateAllocationBytes(inputWidth, inputHeight, shader)
+            val (width, height) = MpvShaderParser.computeOutputDimensionsForScales(
+                inputWidth, inputHeight, shader.outputWidthScale, shader.outputHeightScale,
             )
             output = Size(width, height)
             if (programs.isEmpty()) {
@@ -112,10 +124,10 @@ internal class MpvMultiPassShaderProgram(
             destinations = shader.targetSlots().mapIndexed { index, slot ->
                 val pass = shader.passes[index]
                 pool.getOrPut(slot) {
-                    allocate(
-                        if (pass.widthScale == 2) width else inputWidth,
-                        if (pass.heightScale == 2) height else inputHeight,
+                    val dimensions = MpvShaderParser.computeOutputDimensionsForScales(
+                        inputWidth, inputHeight, pass.widthScale, pass.heightScale,
                     )
+                    allocate(dimensions.first, dimensions.second)
                 }
             }
             GlUtil.checkGlError()
@@ -125,57 +137,64 @@ internal class MpvMultiPassShaderProgram(
             throw error
         } finally {
             glBindFramebuffer(GL_FRAMEBUFFER, savedFbo)
-            glActiveTexture(savedActiveTex)
+            glActiveTexture(GL_TEXTURE0)
             glBindTexture(GL_TEXTURE_2D, savedTexBinding)
+            glActiveTexture(savedActiveTex)
         }
     }
 
-    override fun drawFrame(inputTexId: Int, presentationTimeUs: Long) = checked {
-        val savedFbo = integer(GL_FRAMEBUFFER_BINDING)
-        val savedViewport = IntArray(4).also { glGetIntegerv(GL_VIEWPORT, it, 0) }
-        val savedActiveTex = integer(GL_ACTIVE_TEXTURE)
-        val original = GlTexture(inputTexId, input.width, input.height)
-        val destination = GlTexture(0, output.width, output.height, savedFbo)
-        var maxUsedUnits = 2
-        glBindVertexArray(vao[0])
-        try {
-            textures.clear()
-            textures["MAIN"] = original
-            prePass?.let { program ->
-                val target = checkNotNull(lumaTarget)
-                draw(program, target) { bind("uOrig", 0, original) }
-                textures["LUMA"] = target
-            }
-            for (pass in shader.passes) {
-                val target = destinations[pass.index]
-                if (pass.binds.size > maxUsedUnits) maxUsedUnits = pass.binds.size
-                // Unbind texture units before switching FBO target to avoid driver feedback warnings.
-                unbindTextureUnits(maxUsedUnits)
-                draw(neural[pass.index], target) {
-                    pass.binds.forEachIndexed { unit, name ->
-                        val source = checkNotNull(textures[name]) { "Missing $name in pass ${pass.index}" }
-                        check(source.id != target.id) { "Texture feedback in ${pass.description}" }
-                        bind("u_$name", unit, source, dimensions = true)
-                    }
+    override fun drawFrame(inputTexId: Int, presentationTimeUs: Long) {
+        checked {
+            val savedFbo = integer(GL_FRAMEBUFFER_BINDING)
+            val savedViewport = IntArray(4).also { glGetIntegerv(GL_VIEWPORT, it, 0) }
+            val savedActiveTex = integer(GL_ACTIVE_TEXTURE)
+            val original = GlTexture(inputTexId, input.width, input.height)
+            val destination = GlTexture(0, output.width, output.height, savedFbo)
+            var maxUsedUnits = 2
+            glBindVertexArray(vao[0])
+            try {
+                textures.clear()
+                textures["MAIN"] = original
+                prePass?.let { program ->
+                    val target = checkNotNull(lumaTarget)
+                    draw(program, target) { bind("uOrig", 0, original) }
+                    textures["LUMA"] = target
                 }
-                textures[pass.saveAs] = target
+                for (pass in shader.passes) {
+                    val target = destinations[pass.index]
+                    if (pass.binds.size > maxUsedUnits) maxUsedUnits = pass.binds.size
+                    // Unbind texture units before switching FBO target to avoid driver feedback warnings.
+                    unbindTextureUnits(maxUsedUnits)
+                    draw(neural[pass.index], target) {
+                        pass.binds.forEachIndexed { unit, name ->
+                            val source = checkNotNull(textures[name]) { "Missing $name in pass ${pass.index}" }
+                            check(source.id != target.id) { "Texture feedback in ${pass.description}" }
+                            bind("u_$name", unit, source, dimensions = true)
+                        }
+                    }
+                    textures[pass.saveAs] = target
+                }
+                unbindTextureUnits(maxUsedUnits)
+                draw(blend, destination) {
+                    bind("uOrig", 0, original)
+                    bind(if (luma) "uEnhancedLuma" else "uEnhancedMain", 1, textures.getValue(shader.hookTarget.name))
+                    glUniform1f(location("uStrength"), strengthProvider().coerceIn(0f, 1f))
+                    glUniform1f(location("uSplit"), splitProvider().let { if (it.isFinite()) it.coerceIn(0f, 1f) else 0f })
+                    glUniform1f(location("uOutputWidth"), output.width.toFloat())
+                }
+                GlUtil.checkGlError()
+            } finally {
+                unbindTextureUnits(maxUsedUnits)
+                glBindFramebuffer(GL_FRAMEBUFFER, savedFbo)
+                glViewport(savedViewport[0], savedViewport[1], savedViewport[2], savedViewport[3])
+                glBindVertexArray(0)
+                glActiveTexture(savedActiveTex)
+                glUseProgram(0)
             }
-            unbindTextureUnits(maxUsedUnits)
-            draw(blend, destination) {
-                bind("uOrig", 0, original)
-                bind(if (luma) "uEnhancedLuma" else "uEnhancedMain", 1, textures.getValue(shader.hookTarget.name))
-                glUniform1f(location("uStrength"), strengthProvider().coerceIn(0f, 1f))
-                glUniform1f(location("uSplit"), splitProvider().let { if (it.isFinite()) it.coerceIn(0f, 1f) else 0f })
-                glUniform1f(location("uOutputWidth"), output.width.toFloat())
-            }
-            GlUtil.checkGlError()
-        } finally {
-            unbindTextureUnits(maxUsedUnits)
-            glBindFramebuffer(GL_FRAMEBUFFER, savedFbo)
-            glViewport(savedViewport[0], savedViewport[1], savedViewport[2], savedViewport[3])
-            glBindVertexArray(0)
-            glActiveTexture(savedActiveTex)
-            glUseProgram(0)
+        }
+        if (!firstFrameNotified) {
+            firstFrameNotified = true
+            onFirstFrameDrawn?.invoke()
         }
     }
 
@@ -222,9 +241,10 @@ internal class MpvMultiPassShaderProgram(
             }
             return ok && glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE
         }
-        if (halfFloat && tryAttach(GL_RGBA16F, GL_HALF_FLOAT)) return target
-        halfFloat = false
-        check(tryAttach(GL_RGBA8, GL_UNSIGNED_BYTE)) { "Incomplete GPU framebuffer ${width}x$height" }
+        check(tryAttach(GL_RGBA16F, GL_HALF_FLOAT)) {
+            "RGBA16F color-renderable targets are unavailable for ${width}x$height; " +
+                "neural shader processing requires float intermediates to preserve signed values"
+        }
         GlUtil.checkGlError()
         return target
     }

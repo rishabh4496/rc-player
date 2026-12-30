@@ -21,6 +21,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -51,8 +53,9 @@ class PictureLabViewModel(
     private val aiModelManager: AiModelManager = EmptyAiModelManager,
 ) {
     private val downloadsStartedHere = mutableSetOf<String>()
+    private val activeAiModelMutation = Mutex()
     private val device = hdrCapabilityChecker.inspectDeviceCapabilities()
-    private val modes = listOf(HdrModePreference.AUTO, HdrModePreference.SDR_TONE_MAP)
+    private val modes = listOf(HdrModePreference.AUTO, HdrModePreference.HDR_REMASTER)
     private val summary = if (device.supportsAnyHdr) {
         "Supported · " + device.effectiveSupportedHdrFormats.joinToString { it.label }
     } else {
@@ -72,17 +75,17 @@ class PictureLabViewModel(
         settingsStore.savedSharesFlow,
         aiModelManager.modelsFlow,
     ) { settings, shares, models ->
-        val activeInstalled = if (settings.aiAlwaysOn) {
+        val selectedInstalled = if (settings.aiAlwaysOn) {
             settings.activeAiModelId?.let { id ->
                 models.firstOrNull { it.spec.id == id && it.isInstalled }
             }
         } else {
             null
         }
-        val activeId = activeInstalled?.spec?.id
+        val selectedId = selectedInstalled?.spec?.id
         val badge = when {
             !settings.aiAlwaysOn -> "AI · ALWAYS OFF"
-            activeInstalled != null -> "AI · ${activeInstalled.spec.shortName} · ${settings.aiStrengthPercent}%"
+            selectedInstalled != null -> "AI · ${selectedInstalled.spec.shortName} · READY · ${settings.aiStrengthPercent}%"
             else -> "AI · OFF"
         }
         initial.copy(
@@ -90,9 +93,10 @@ class PictureLabViewModel(
             savedSharesCount = shares.size,
             aiState = AiEnhancementUiState(
                 models = models,
-                activeModelId = activeId,
+                activeModelId = selectedId,
                 strengthPercent = settings.aiStrengthPercent,
-                isProcessingActive = activeInstalled != null,
+                // Settings/PictureLab has no playback engine observation, so never claim live GPU processing.
+                isProcessingActive = false,
                 statusBadge = badge,
             ),
         )
@@ -104,19 +108,27 @@ class PictureLabViewModel(
                 val finished = downloadsStartedHere.filter { id ->
                     models.any { it.spec.id == id && it.isInstalled }
                 }
-                for (id in finished) {
-                    downloadsStartedHere.remove(id)
-                    val settings = uiState.value.settings
-                    val activeModelInstalled = settings.activeAiModelId?.let { activeId ->
-                        models.any { it.spec.id == activeId && it.isInstalled }
-                    } == true
+                if (finished.isNotEmpty()) {
+                    downloadsStartedHere.removeAll(finished.toSet())
+                    val activateId = finished.last()
                     if (shouldAutoActivateDownloadedModel(
                             downloadStartedHere = true,
                             downloadFinishedInstalled = true,
-                            hasActiveModel = activeModelInstalled,
                         )
                     ) {
-                        settingsStore.setActiveAiModelId(id)
+                        activeAiModelMutation.withLock {
+                            // Deletion and selection share this lock. Recheck after acquiring it so
+                            // a completed download that was deleted while waiting cannot be revived.
+                            val stillInstalled = aiModelManager.modelsFlow.value.any {
+                                it.spec.id == activateId && it.isInstalled
+                            }
+                            if (stillInstalled) {
+                                // The user explicitly downloaded this shader pack, so make it the
+                                // active one and guarantee the master switch is on.
+                                settingsStore.setAiAlwaysOn(true)
+                                settingsStore.setActiveAiModelId(activateId)
+                            }
+                        }
                     }
                 }
                 downloadsStartedHere.removeAll { id ->
@@ -171,6 +183,10 @@ class PictureLabViewModel(
         if (pref in modes) scope.launch { settingsStore.setDefaultHdrPreference(pref) }
     }
 
+    fun setHdrRemasterStrength(percent: Int) {
+        scope.launch { settingsStore.setHdrRemasterStrengthPercent(percent.coerceIn(0, 100)) }
+    }
+
     fun setSmbPrefetchEnabled(enabled: Boolean) {
         scope.launch { settingsStore.setSmbPrefetchEnabled(enabled) }
     }
@@ -189,12 +205,20 @@ class PictureLabViewModel(
 
     fun selectAiModel(modelId: String?) {
         if (modelId == null) {
-            scope.launch { settingsStore.setActiveAiModelId(null) }
+            scope.launch {
+                activeAiModelMutation.withLock { settingsStore.setActiveAiModelId(null) }
+            }
             return
         }
-        val status = aiModelManager.modelsFlow.value.firstOrNull { it.spec.id == modelId }
-        if (status?.isInstalled == true) {
-            scope.launch { settingsStore.setActiveAiModelId(modelId) }
+        scope.launch {
+            activeAiModelMutation.withLock {
+                val status = aiModelManager.modelsFlow.value.firstOrNull { it.spec.id == modelId }
+                if (status?.isInstalled == true) {
+                    // Selecting a shader pack always guarantees the master switch is on.
+                    settingsStore.setAiAlwaysOn(true)
+                    settingsStore.setActiveAiModelId(modelId)
+                }
+            }
         }
     }
 
@@ -219,10 +243,12 @@ class PictureLabViewModel(
     }
 
     fun deleteAiModel(modelId: String) {
-        downloadsStartedHere.remove(modelId)
-        aiModelManager.deleteModel(modelId)
-        if (uiState.value.settings.activeAiModelId == modelId) {
-            scope.launch { settingsStore.setActiveAiModelId(null) }
+        scope.launch {
+            activeAiModelMutation.withLock {
+                downloadsStartedHere.remove(modelId)
+                aiModelManager.deleteModel(modelId)
+                settingsStore.clearActiveAiModelIf(modelId)
+            }
         }
     }
 }
@@ -230,5 +256,4 @@ class PictureLabViewModel(
 internal fun shouldAutoActivateDownloadedModel(
     downloadStartedHere: Boolean,
     downloadFinishedInstalled: Boolean,
-    hasActiveModel: Boolean,
-): Boolean = downloadStartedHere && downloadFinishedInstalled && !hasActiveModel
+): Boolean = downloadStartedHere && downloadFinishedInstalled

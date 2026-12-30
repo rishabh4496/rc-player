@@ -1,7 +1,6 @@
 package com.rcplayer.app.player.ai
 
 import com.rcplayer.app.core.model.AiHookTarget
-import kotlin.math.roundToInt
 
 data class MpvShaderPass(
     val index: Int,
@@ -20,6 +19,8 @@ data class ParsedMpvShader(
     val hookTarget: AiHookTarget,
     val outputScaleFactor: Int,
     val passes: List<MpvShaderPass>,
+    val outputWidthScale: Int = outputScaleFactor,
+    val outputHeightScale: Int = outputScaleFactor,
 )
 
 object MpvShaderParser {
@@ -68,7 +69,13 @@ object MpvShaderParser {
             available.add(pass.saveAs)
         }
         val output = passes.lastOrNull { it.saveAs == target.name } ?: passes.last()
-        return ParsedMpvShader(target, maxOf(output.widthScale, output.heightScale), passes)
+        return ParsedMpvShader(
+            target,
+            maxOf(output.widthScale, output.heightScale),
+            passes,
+            output.widthScale,
+            output.heightScale,
+        )
     }
 
     private fun fragmentSource(binds: Set<String>, hook: String, alias: Boolean, body: String) = buildString {
@@ -103,10 +110,67 @@ object MpvShaderParser {
         scaleFactor: Int,
         maxWidth: Int = 3840,
         maxHeight: Int = 2160,
+    ): Pair<Int, Int> = computeOutputDimensionsForScales(
+        inputWidth, inputHeight, scaleFactor, scaleFactor, maxWidth, maxHeight,
+    )
+
+    fun computeOutputDimensionsForScales(
+        inputWidth: Int,
+        inputHeight: Int,
+        widthScale: Int,
+        heightScale: Int,
+        maxWidth: Int = 3840,
+        maxHeight: Int = 2160,
     ): Pair<Int, Int> {
-        require(inputWidth > 0 && inputHeight > 0 && scaleFactor > 0 && maxWidth >= 2 && maxHeight >= 2)
-        val scale = minOf(scaleFactor.toDouble(), maxWidth.toDouble() / inputWidth, maxHeight.toDouble() / inputHeight)
-        fun even(size: Int, limit: Int) = (size * scale / 2).roundToInt().coerceIn(1, limit / 2) * 2
-        return even(inputWidth, maxWidth) to even(inputHeight, maxHeight)
+        require(inputWidth > 0 && inputHeight > 0) { "Input dimensions must be positive" }
+        require(widthScale in 1..2 && heightScale in 1..2) { "Only exact 1x or 2x neural scaling is supported" }
+        require(maxWidth > 0 && maxHeight > 0) { "Output limits must be positive" }
+
+        val width = inputWidth.toLong() * widthScale
+        val height = inputHeight.toLong() * heightScale
+        val maxLongEdge = maxOf(maxWidth, maxHeight).toLong()
+        val maxShortEdge = minOf(maxWidth, maxHeight).toLong()
+        require(maxOf(width, height) <= maxLongEdge && minOf(width, height) <= maxShortEdge) {
+            "Exact ${widthScale}x-by-${heightScale}x neural output requires ${width}x${height}, " +
+                "exceeding the supported ${maxWidth}x${maxHeight} limit"
+        }
+        return width.toInt() to height.toInt()
+    }
+
+    const val MAX_INTERMEDIATE_TARGET_BYTES = 256L * 1024L * 1024L
+
+    /** Estimates every distinct render target in the pass lifetime plan, plus the optional luma target. */
+    fun estimateIntermediateAllocationBytes(
+        inputWidth: Int,
+        inputHeight: Int,
+        shader: ParsedMpvShader,
+        maxBytes: Long = MAX_INTERMEDIATE_TARGET_BYTES,
+    ): Long {
+        require(maxBytes > 0) { "Intermediate allocation limit must be positive" }
+        require(shader.passes.isNotEmpty()) { "Shader has no passes" }
+
+        val slotSizes = mutableMapOf<Int, Pair<Int, Int>>()
+        val slots = shader.targetSlots()
+        shader.passes.forEachIndexed { index, pass ->
+            val dimensions = computeOutputDimensionsForScales(
+                inputWidth, inputHeight, pass.widthScale, pass.heightScale,
+            )
+            slotSizes.putIfAbsent(slots[index], dimensions)
+        }
+
+        fun rgba16fBytes(width: Int, height: Int): Long =
+            Math.multiplyExact(Math.multiplyExact(width.toLong(), height.toLong()), 8L)
+
+        var bytes = slotSizes.values.fold(0L) { total, (width, height) ->
+            Math.addExact(total, rgba16fBytes(width, height))
+        }
+        if (shader.hookTarget == AiHookTarget.LUMA) {
+            bytes = Math.addExact(bytes, rgba16fBytes(inputWidth, inputHeight))
+        }
+        require(bytes <= maxBytes) {
+            "Neural shader intermediates require ${bytes / (1024 * 1024)} MiB, " +
+                "exceeding the ${maxBytes / (1024 * 1024)} MiB allocation limit"
+        }
+        return bytes
     }
 }

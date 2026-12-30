@@ -1,6 +1,10 @@
 package com.rcplayer.app.ui.components
 
 import android.graphics.BitmapFactory
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -51,6 +55,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
@@ -191,8 +196,23 @@ fun RcBottomNavBar(
     onSelect: (RcDestination) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    RcGlassCard(modifier.fillMaxWidth()) {
-        Row(Modifier.fillMaxWidth().selectableGroup().padding(4.dp)) {
+    val p = RcTheme.palette
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(24.dp),
+        color = p.cardElevated.copy(alpha = 0.94f),
+        contentColor = p.textPrimary,
+        border = BorderStroke(1.dp, p.border.copy(alpha = 0.85f)),
+        shadowElevation = 6.dp,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .selectableGroup()
+                .padding(horizontal = 6.dp, vertical = 5.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             RcDestination.entries.forEach { item ->
                 RcNavItem(item, selected == item, onSelect, Modifier.weight(1f))
             }
@@ -206,10 +226,23 @@ fun RcNavRail(
     onSelect: (RcDestination) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    RcGlassCard(modifier.width(88.dp).fillMaxHeight()) {
+    val p = RcTheme.palette
+    Surface(
+        modifier = modifier.width(88.dp).fillMaxHeight(),
+        shape = RoundedCornerShape(24.dp),
+        color = p.cardElevated.copy(alpha = 0.94f),
+        contentColor = p.textPrimary,
+        border = BorderStroke(1.dp, p.border.copy(alpha = 0.85f)),
+        shadowElevation = 6.dp,
+    ) {
         Column(
-            Modifier.fillMaxHeight().selectableGroup().verticalScroll(rememberScrollState()).padding(4.dp),
-            verticalArrangement = Arrangement.Center,
+            modifier = Modifier
+                .fillMaxHeight()
+                .selectableGroup()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 6.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             RcDestination.entries.forEach { item ->
                 RcNavItem(item, selected == item, onSelect, Modifier.fillMaxWidth())
@@ -226,18 +259,51 @@ private fun RcNavItem(
     modifier: Modifier,
 ) {
     val p = RcTheme.palette
-    val tint = if (selected) p.accent else p.textMuted
+    val pillShape = RoundedCornerShape(18.dp)
+    val pillColor by animateColorAsState(
+        targetValue = if (selected) p.accent.copy(alpha = 0.16f) else Color.Transparent,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "nav item pill color",
+    )
+    val pillBorderColor by animateColorAsState(
+        targetValue = if (selected) p.accent.copy(alpha = 0.48f) else Color.Transparent,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "nav item border color",
+    )
+    val tint by animateColorAsState(
+        targetValue = if (selected) p.accent else p.textMuted,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "nav item tint",
+    )
+    val scale by animateFloatAsState(
+        targetValue = if (selected) 1.04f else 1f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
+        label = "nav item scale",
+    )
     Column(
-        modifier.clip(RoundedCornerShape(12.dp))
-            .rcFocusableRing(cornerRadius = 12.dp, addFocusable = false)
+        modifier
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(pillShape)
+            .background(pillColor, pillShape)
+            .border(1.dp, pillBorderColor, pillShape)
+            .rcFocusableRing(cornerRadius = 18.dp, addFocusable = false)
             .selectable(selected, role = Role.Tab, onClick = { onSelect(item) })
-            .heightIn(min = 56.dp).padding(vertical = 6.dp),
+            .heightIn(min = 56.dp)
+            .padding(horizontal = 4.dp, vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically),
     ) {
         Icon(item.icon, contentDescription = null, tint = tint)
-        Text(item.label, color = tint, style = MaterialTheme.typography.labelSmall,
+        Text(
+            item.label,
+            color = tint,
+            style = MaterialTheme.typography.labelSmall,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-            maxLines = 1, overflow = TextOverflow.Ellipsis)
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }

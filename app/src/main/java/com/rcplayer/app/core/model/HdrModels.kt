@@ -10,8 +10,27 @@ enum class HdrFormat(val label: String) {
 
 enum class HdrModePreference(val label: String) {
     AUTO("Auto"),
+
+    /**
+     * Legacy persisted value from older builds; resolved as [AUTO].
+     */
     HDR_PASSTHROUGH("Auto"),
-    SDR_TONE_MAP("SDR Tone-Map"),
+
+    /** Requests real-time SDR-to-HLG decoder output when supported, with an SDR GPU fallback. */
+    HDR_REMASTER("HDR Remaster"),
+
+    /**
+     * Legacy persisted value from older builds; resolved as [HDR_REMASTER] so existing users
+     * who picked "SDR Tone-Map" now get the SDR remaster on SDR video and untouched HDR.
+     */
+    SDR_TONE_MAP("HDR Remaster");
+
+    /** Maps persisted legacy enum names onto the two current modes. */
+    fun normalized(): HdrModePreference = when (this) {
+        HDR_PASSTHROUGH -> AUTO
+        SDR_TONE_MAP -> HDR_REMASTER
+        else -> this
+    }
 }
 
 data class DeviceHdrCapabilities(
@@ -33,12 +52,14 @@ data class HdrUiState(
     val statusBadge: String,
     val deviceSupportsHdr: Boolean,
     val supportedFormats: Set<HdrFormat> = emptySet(),
+    /** True when the remaster is rendering as confirmed HLG or through the SDR fallback shader. */
+    val remasterActive: Boolean = false,
 ) {
     companion object {
         fun sdrFallback(): HdrUiState = HdrUiState(
             activeFormat = HdrFormat.SDR,
             selectedPreference = HdrModePreference.AUTO,
-            availablePreferences = listOf(HdrModePreference.AUTO, HdrModePreference.SDR_TONE_MAP),
+            availablePreferences = listOf(HdrModePreference.AUTO, HdrModePreference.HDR_REMASTER),
             statusBadge = "SDR VIDEO",
             deviceSupportsHdr = false,
             supportedFormats = emptySet(),

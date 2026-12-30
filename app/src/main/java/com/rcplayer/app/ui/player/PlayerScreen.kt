@@ -52,7 +52,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.window.Popup
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -64,6 +63,8 @@ import androidx.media3.ui.PlayerView
 import com.rcplayer.app.core.contracts.RcTheme
 import com.rcplayer.app.core.model.*
 import com.rcplayer.app.ui.adaptive.rememberDeviceLayoutProfile
+import com.rcplayer.app.ui.components.cinema.CinemaSeekBar
+import com.rcplayer.app.ui.components.toolbar.PlayerTool
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -75,7 +76,10 @@ import kotlin.math.roundToInt
 private enum class Picker(val title: String) {
     SPEED("Playback speed"), SUBS("Subtitles"), AUDIO("Audio"), DECODER("Decoder mode"), HDR("HDR output"),
     PICTURE("Picture enhancements"), AI("AI Enhancement"),
-    SLEEP("Sleep timer"), LOOP("Repeat & A-B loop"), STATS("Media info / stream stats"),
+    SLEEP("Sleep timer"), LOOP("Repeat & A-B loop"), STATS("Media info / stream stats");
+
+    val tabLabel: String
+        get() = if (this == AI || this == HDR) name else name.lowercase(Locale.ROOT).replaceFirstChar { it.uppercase() }
 }
 
 @Composable
@@ -94,21 +98,56 @@ fun PlayerScreen(
     val wide = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     val p = RcTheme.palette
     var picker by remember { mutableStateOf<Picker?>(null) }
-    val showPicker: (Picker) -> Unit = { picker = it }
-    BackHandler(enabled = picker != null || state.isQueueDrawerOpen || state.isControlsLocked) {
+    var perksOpen by remember(wide) { mutableStateOf(false) }
+    val showPicker: (Picker) -> Unit = {
+        perksOpen = false
+        picker = it
+    }
+    val closePicker = { picker = null }
+    val panel: @Composable (Picker, Modifier) -> Unit = { selected, panelModifier ->
+        LivePanel(selected, state, viewModel, onOpenSettingsLab, onPickExternalSubtitle,
+            showPicker, closePicker, panelModifier)
+    }
+    BackHandler(enabled = picker != null || perksOpen || state.isQueueDrawerOpen || state.isControlsLocked) {
         when {
-            picker != null -> picker = null
+            picker != null -> closePicker()
+            perksOpen -> perksOpen = false
             state.isQueueDrawerOpen -> viewModel.toggleQueueDrawer()
             state.isControlsLocked -> viewModel.toggleControlsLock()
         }
     }
     if (wide) {
-        Landscape(state, viewModel, exoPlayer, onBack, onRequestToggleOrientation, onOpenSettingsLab,
-            picker != null, showPicker, modifier, onEnterPip)
+        Landscape(state, viewModel, exoPlayer, onBack, onRequestToggleOrientation,
+            picker, showPicker, closePicker, panel, perksOpen, { perksOpen = it }, modifier, onEnterPip)
     } else {
         LaunchedEffect(viewModel) {
             if (state.isControlsLocked) viewModel.toggleControlsLock()
             if (state.isQueueDrawerOpen) viewModel.toggleQueueDrawer()
+        }
+        val sideBySide = layout.useSideBySidePlayerInPortrait
+        val selected = picker
+        val controls: @Composable () -> Unit = {
+            Title(state.playback, Modifier.padding(top = 14.dp))
+            Timeline(state, viewModel, exoPlayer)
+            Transport(state, viewModel)
+            if (selected == null) {
+                Tools(state, viewModel, showPicker, false, perksOpen) { perksOpen = it }
+            }
+        }
+        val upNext: @Composable (Modifier) -> Unit = { pane ->
+            if (selected != null) {
+                panel(selected, pane)
+            } else {
+                val list = rememberLazyListState()
+                LaunchedEffect(perksOpen) {
+                    if (perksOpen && !sideBySide) list.scrollToItem(0)
+                }
+                LazyColumn(pane, state = list) {
+                    if (!sideBySide) item { controls() }
+                    item { QueueHeading("Up Next", state.queue.items.size) }
+                    queueRows(state, viewModel, upcomingFirst = true)
+                }
+            }
         }
         Column(modifier.fillMaxSize().background(Brush.verticalGradient(listOf(p.canvasStart, p.canvasEnd)))
             .safeDrawingPadding()) {
@@ -118,58 +157,32 @@ fun PlayerScreen(
                 onEnterPip?.let { Action(Icons.Default.PictureInPictureAlt, "Picture in picture", it) }
                 Action(Icons.Default.Fullscreen, "Landscape", onRequestToggleOrientation)
             }
-            if (layout.useSideBySidePlayerInPortrait) {
-                // Unfolded foldables & portrait tablets: side-by-side video/controls + Up Next queue
-                Row(
-                    Modifier.fillMaxWidth().weight(1f).padding(horizontal = layout.contentHorizontalPadding),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
-                ) {
-                    Column(Modifier.weight(0.62f).fillMaxHeight().verticalScroll(rememberScrollState())) {
-                        Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(14.dp)).background(Color.Black)) {
-                            PlayerVideoSurface(exoPlayer, state, viewModel, wide = false, locked = state.isControlsLocked,
-                                drawer = state.isQueueDrawerOpen, onSingleTap = viewModel::togglePlayPause)
-                            Row(Modifier.padding(10.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Pill(state.playback.hdrUiState.statusBadge)
-                                if (state.playback.activeAiModelId != null) Pill(state.playback.aiStatusBadge)
-                                state.playback.currentItem?.let { Pill(source(it)) }
-                            }
-                            Status(state, viewModel)
+            val padding = layout.contentHorizontalPadding
+            Row(Modifier.fillMaxWidth().weight(1f).padding(horizontal = if (sideBySide) padding else 0.dp),
+                horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                Column(Modifier.weight(if (sideBySide) 0.62f else 1f).fillMaxHeight()) {
+                    Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f)
+                        .clip(RoundedCornerShape(if (sideBySide) 14.dp else 0.dp)).background(Color.Black)
+                        .videoEdgeSwipe(selected == null && !perksOpen && !state.isControlsLocked) { perksOpen = true }) {
+                        PlayerVideoSurface(exoPlayer, state, viewModel, wide = false, locked = state.isControlsLocked,
+                            drawer = state.isQueueDrawerOpen, onSingleTap = viewModel::togglePlayPause)
+                        Row(Modifier.padding(10.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Pill(state.playback.hdrUiState.statusBadge)
+                            if (state.playback.activeAiModelId != null) Pill(state.playback.aiStatusBadge)
+                            state.playback.currentItem?.let { Pill(source(it)) }
                         }
-                        Title(state.playback, Modifier.padding(top = 14.dp))
-                        Timeline(state, viewModel)
-                        Transport(state, viewModel)
-                        Tools(state, viewModel, showPicker, false)
+                        Status(state, viewModel)
                     }
-                    LazyColumn(Modifier.weight(0.38f).fillMaxHeight()) {
-                        item { QueueHeading("Up Next", state.queue.items.size) }
-                        queueRows(state, viewModel, upcomingFirst = true)
+                    if (sideBySide) {
+                        Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) { controls() }
+                    } else {
+                        upNext(Modifier.fillMaxWidth().weight(1f).padding(horizontal = padding))
                     }
                 }
-            } else {
-                Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(Color.Black)) {
-                    PlayerVideoSurface(exoPlayer, state, viewModel, wide = false, locked = state.isControlsLocked,
-                        drawer = state.isQueueDrawerOpen, onSingleTap = viewModel::togglePlayPause)
-                    Row(Modifier.padding(10.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Pill(state.playback.hdrUiState.statusBadge)
-                        if (state.playback.activeAiModelId != null) Pill(state.playback.aiStatusBadge)
-                        state.playback.currentItem?.let { Pill(source(it)) }
-                    }
-                    Status(state, viewModel)
-                }
-                LazyColumn(Modifier.fillMaxWidth().weight(1f).padding(horizontal = layout.contentHorizontalPadding)) {
-                    item {
-                        Title(state.playback, Modifier.padding(top = 14.dp))
-                        Timeline(state, viewModel)
-                        Transport(state, viewModel)
-                        Tools(state, viewModel, showPicker, false)
-                        QueueHeading("Up Next", state.queue.items.size)
-                    }
-                    queueRows(state, viewModel, upcomingFirst = true)
-                }
+                if (sideBySide) upNext(Modifier.weight(0.38f).fillMaxHeight())
             }
         }
     }
-    picker?.let { SelectionDialog(it, state, viewModel, onOpenSettingsLab, onPickExternalSubtitle) { picker = null } }
 }
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
@@ -238,6 +251,7 @@ private fun PlayerVideoSurface(
     locked: Boolean,
     drawer: Boolean,
     onSingleTap: () -> Unit,
+    panelOpen: Boolean = false,
 ) {
     val p = RcTheme.palette
     val enabled = !locked && !drawer
@@ -366,6 +380,7 @@ private fun PlayerVideoSurface(
                                 break
                             } else if (!pinchStarted) {
                                 val change = pressed.single()
+                                if (change.isConsumed && axis == 0) break
                                 drag += change.position - change.previousPosition
                                 if (axis == 0 && drag.getDistance() > viewConfiguration.touchSlop) {
                                     axis = if (abs(drag.x) > abs(drag.y)) 1 else 2
@@ -403,9 +418,11 @@ private fun PlayerVideoSurface(
             divider = state.playback.comparisonDivider.takeIf {
                 state.playback.enhancementsBlockedReason == null &&
                     (state.playback.vividEnabled || state.playback.sharpenEnabled ||
-                        state.playback.upscaleEnabled || state.playback.activeAiModelId != null)
+                        state.playback.upscaleEnabled || state.playback.hdrUiState.remasterActive ||
+                        state.playback.activeAiModelId != null)
             } ?: 0f,
             onDividerChange = vm::setComparisonDivider,
+            panelOpen = panelOpen,
         )
 
         if (state.isSpeedBoosted) {
@@ -468,13 +485,19 @@ private fun PlayerVideoSurface(
 }
 
 @Composable
-private fun ComparisonOverlay(divider: Float, onDividerChange: (Float) -> Unit) {
+private fun ComparisonOverlay(divider: Float, onDividerChange: (Float) -> Unit, panelOpen: Boolean) {
     if (divider <= 0f) return
     val p = RcTheme.palette
+    val panelWidth = if (panelOpen) rememberDeviceLayoutProfile().landscapeQueueDrawerWidth else 0.dp
     val currentDivider = rememberUpdatedState(divider)
     val currentOnChange = rememberUpdatedState(onDividerChange)
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val widthPx = with(androidx.compose.ui.platform.LocalDensity.current) { maxWidth.toPx() }
+        // Keep the actual split and its drag handle together on the exposed part of the video.
+        val limit = if (panelOpen) ((maxWidth - panelWidth - 28.dp) / maxWidth).coerceIn(.02f, .98f) else .98f
+        LaunchedEffect(limit, divider > limit) {
+            if (panelOpen && divider > limit) currentOnChange.value(limit)
+        }
         Text(
             "ORIGINAL",
             Modifier.align(Alignment.TopStart).padding(start = 10.dp, top = 46.dp)
@@ -496,11 +519,11 @@ private fun ComparisonOverlay(divider: Float, onDividerChange: (Float) -> Unit) 
                 .offset(x = maxWidth * divider - 28.dp)
                 .width(56.dp)
                 .fillMaxHeight()
-                .pointerInput(widthPx) {
+                .pointerInput(widthPx, limit) {
                     detectDragGestures { change, dragAmount ->
                         change.consume()
                         currentOnChange.value(
-                            (currentDivider.value + dragAmount.x / widthPx.coerceAtLeast(1f)).coerceIn(0.02f, 0.98f),
+                            (currentDivider.value + dragAmount.x / widthPx.coerceAtLeast(1f)).coerceIn(0.02f, limit),
                         )
                     }
                 },
@@ -562,9 +585,12 @@ private fun Landscape(
     exo: ExoPlayer?,
     back: () -> Unit,
     rotate: () -> Unit,
-    lab: () -> Unit,
-    picking: Boolean,
+    picker: Picker?,
     pick: (Picker) -> Unit,
+    closePicker: () -> Unit,
+    panel: @Composable (Picker, Modifier) -> Unit,
+    perksOpen: Boolean,
+    setPerksOpen: (Boolean) -> Unit,
     modifier: Modifier,
     onEnterPip: (() -> Unit)?,
 ) {
@@ -572,21 +598,26 @@ private fun Landscape(
     val p = RcTheme.palette
     val playback = state.playback
     var visible by remember { mutableStateOf(true) }
+    val picking = picker != null
+    val changeTray: (Boolean) -> Unit = {
+        visible = true
+        setPerksOpen(it)
+    }
     var interaction by remember { mutableIntStateOf(0) }
     val hiddenControlsFocusRequester = remember { FocusRequester() }
     val playFocusRequester = remember { FocusRequester() }
     val locked = state.isControlsLocked
     val drawer = state.isQueueDrawerOpen
     val canHide = playback.isPlaying && playback.errorMessage == null && !locked &&
-        !drawer && !picking && state.scrubPositionMs == null
+        !drawer && !picking && !perksOpen && state.scrubPositionMs == null
     LaunchedEffect(visible, canHide, interaction) {
         if (visible && canHide) {
             delay(3500)
             visible = false
         }
     }
-    LaunchedEffect(visible, locked, drawer, picking, playback.errorMessage) {
-        if (visible && !locked && !drawer && !picking && playback.errorMessage == null) {
+    LaunchedEffect(visible, locked, drawer, picking, perksOpen, playback.errorMessage) {
+        if (visible && !locked && !drawer && !picking && !perksOpen && playback.errorMessage == null) {
             playFocusRequester.requestFocus()
         } else if (!visible) {
             hiddenControlsFocusRequester.requestFocus()
@@ -623,12 +654,14 @@ private fun Landscape(
             true
         }
         .focusable(enabled = !visible)
-    Box(modifier.fillMaxSize().background(Color.Black).then(hiddenControlsKeys).pointerInput(Unit) {
-        awaitEachGesture {
-            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-            interaction++
-        }
-    }) {
+    Box(modifier.fillMaxSize().background(Color.Black).then(hiddenControlsKeys)
+        .videoEdgeSwipe(!locked && !drawer && !picking && !perksOpen) { changeTray(true) }
+        .pointerInput(Unit) {
+            awaitEachGesture {
+                awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                interaction++
+            }
+        }) {
         PlayerVideoSurface(
             exoPlayer = exo,
             state = state,
@@ -636,16 +669,24 @@ private fun Landscape(
             wide = true,
             locked = locked,
             drawer = drawer,
-            onSingleTap = { if (drawer) vm.toggleQueueDrawer() else if (!locked) visible = !visible },
+            panelOpen = picking,
+            onSingleTap = {
+                when {
+                    picking -> closePicker()
+                    perksOpen -> changeTray(false)
+                    drawer -> vm.toggleQueueDrawer()
+                    !locked -> visible = !visible
+                }
+            },
         )
         if (locked) {
             Box(Modifier.align(Alignment.TopEnd).displayCutoutPadding().padding(8.dp)
                 .background(p.card.copy(alpha = .7f), RoundedCornerShape(24.dp))) {
                 Action(Icons.Default.LockOpen, "Unlock controls", vm::toggleControlsLock)
             }
-        } else if (visible) {
+        } else if (visible && !picking) {
             Column(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(
-                p.canvasEnd.copy(alpha = .9f), Color.Transparent, p.canvasEnd.copy(alpha = .95f),
+                Color.Black.copy(alpha = .72f), Color.Transparent, Color.Black.copy(alpha = .84f),
             ))).displayCutoutPadding().padding(horizontal = 12.dp, vertical = 6.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                     Action(Icons.AutoMirrored.Filled.ArrowBack, "Back", back)
@@ -654,15 +695,23 @@ private fun Landscape(
                     if (playback.activeAiModelId != null) Pill(playback.aiStatusBadge)
                     if (playback.isNextPrefetched) Pill("PREFETCHED NEXT")
                     onEnterPip?.let { Action(Icons.Default.PictureInPictureAlt, "Picture in picture", it) }
-                    Action(Icons.Default.Lock, "Lock controls", vm::toggleControlsLock)
+                    Action(Icons.Default.Lock, "Lock controls", { changeTray(false); vm.toggleControlsLock() })
                     Action(Icons.Default.FullscreenExit, "Portrait", rotate)
                 }
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     if (playback.errorMessage == null) Transport(state, vm, playFocusRequester)
                 }
-                Timeline(state, vm)
-                Tools(state, vm, pick, true)
+                Timeline(state, vm, exo)
+                Tools(state, vm, pick, true, perksOpen, changeTray)
             }
+        }
+        // Retain the outgoing content until the slide-out finishes.
+        var lastPicker by remember { mutableStateOf(picker) }
+        if (picker != null) SideEffect { lastPicker = picker }
+        AnimatedVisibility(picking, Modifier.align(Alignment.CenterEnd),
+            enter = slideInHorizontally { it }, exit = slideOutHorizontally { it }) {
+            val width = rememberDeviceLayoutProfile().landscapeQueueDrawerWidth
+            (picker ?: lastPicker)?.let { panel(it, Modifier.width(width).fillMaxHeight()) }
         }
         Status(state, vm, showBuffering = !(visible && !locked))
         if (drawer) {
@@ -739,13 +788,33 @@ private fun Action(icon: ImageVector, label: String, click: () -> Unit, enabled:
 @Composable
 private fun Transport(state: PlayerUiState, vm: PlayerViewModel, playFocusRequester: FocusRequester? = null) {
     val p = RcTheme.palette
+    val landscape = playFocusRequester != null
     val buttonSize = rememberDeviceLayoutProfile().playerControlButtonSize
+    @Composable
+    fun Secondary(icon: ImageVector, label: String, click: () -> Unit, enabled: Boolean = true) {
+        if (landscape) {
+            FilledIconButton(
+                onClick = click,
+                enabled = enabled,
+                modifier = Modifier.size(48.dp),
+                colors = IconButtonDefaults.filledIconButtonColors(
+                    containerColor = Color.Black.copy(alpha = .42f),
+                    contentColor = Color.White,
+                    disabledContainerColor = Color.Black.copy(alpha = .24f),
+                    disabledContentColor = Color.White.copy(alpha = .4f),
+                ),
+            ) { Icon(icon, label) }
+        } else {
+            Action(icon, label, click, enabled)
+        }
+    }
     Row(Modifier.widthIn(max = 440.dp).fillMaxWidth().heightIn(min = 60.dp).focusGroup(),
         horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-        Action(Icons.Default.Replay10, "Back 10 seconds", { vm.seekBy(-10000) })
-        Action(Icons.Default.SkipPrevious, "Previous", vm::playPrevious, state.queue.hasPrevious)
+        Secondary(Icons.Default.Replay10, "Back 10 seconds", { vm.seekBy(-10000) })
+        Secondary(Icons.Default.SkipPrevious, "Previous", vm::playPrevious, state.queue.hasPrevious)
         val playButtonModifier = if (playFocusRequester == null) Modifier.size(buttonSize)
-            else Modifier.size(buttonSize).focusRequester(playFocusRequester)
+            else Modifier.size(buttonSize.coerceAtLeast(72.dp)).focusRequester(playFocusRequester)
+                .border(2.dp, Color.White.copy(alpha = .32f), androidx.compose.foundation.shape.CircleShape)
         FilledIconButton(onClick = vm::togglePlayPause, modifier = playButtonModifier,
             colors = IconButtonDefaults.filledIconButtonColors(containerColor = p.accent, contentColor = p.onAccent)) {
             when {
@@ -758,14 +827,9 @@ private fun Transport(state: PlayerUiState, vm: PlayerViewModel, playFocusReques
                 else -> Icon(Icons.Default.PlayArrow, "Play", Modifier.size(32.dp))
             }
         }
-        Action(Icons.Default.SkipNext, "Next", vm::playNext, state.queue.hasNext)
-        Action(Icons.Default.Forward10, "Forward 10 seconds", { vm.seekBy(10000) })
+        Secondary(Icons.Default.SkipNext, "Next", vm::playNext, state.queue.hasNext)
+        Secondary(Icons.Default.Forward10, "Forward 10 seconds", { vm.seekBy(10000) })
     }
-}
-
-private fun timestamp(ms: Long): String {
-    val seconds = ms.coerceAtLeast(0) / 1000
-    return String.format(Locale.ROOT, "%02d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60)
 }
 
 private fun shortTimestamp(ms: Long): String {
@@ -801,100 +865,82 @@ private fun Frame(bytes: ByteArray?, modifier: Modifier) {
 }
 
 @Composable
-private fun Timeline(state: PlayerUiState, vm: PlayerViewModel) {
+private fun Timeline(state: PlayerUiState, vm: PlayerViewModel, exoPlayer: ExoPlayer?) {
     val p = RcTheme.palette
-    val duration = state.playback.durationMs.coerceAtLeast(0)
-    val current = state.scrubPositionMs ?: state.playback.positionMs
-    var target by remember(state.playback.currentItem?.id) { mutableStateOf<Long?>(null) }
+    val playback = state.playback
+    val start = playback.abLoopStartMs
+    val end = playback.abLoopEndMs
     DisposableEffect(vm) { onDispose { vm.cancelScrub() } }
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(timestamp(current), color = p.textMuted, fontSize = 11.sp)
-        BoxWithConstraints(Modifier.weight(1f)) {
-            val fraction = (current.toFloat() / duration.coerceAtLeast(1)).coerceIn(0f, 1f)
-            Slider(
-                value = fraction,
-                enabled = duration > 0,
-                onValueChange = {
-                    val ms = (duration * it.toDouble()).toLong()
-                    target = ms
-                    vm.onScrubPreview(ms)
-                },
-                onValueChangeFinished = {
-                    target?.let(vm::onScrubFinished)
-                    target = null
-                },
-                colors = SliderDefaults.colors(thumbColor = p.accent, activeTrackColor = p.accent, inactiveTrackColor = p.border),
+    CinemaSeekBar(
+        positionMs = playback.positionMs,
+        durationMs = playback.durationMs,
+        bufferedPositionMs = (exoPlayer?.bufferedPosition ?: 0L).coerceAtLeast(0L),
+        loopRange = if (start != null && end != null && end > start) start..end else null,
+        onSeekPreview = vm::onScrubPreview,
+        onSeek = vm::onScrubFinished,
+        onSeekCancel = vm::cancelScrub,
+    ) { target ->
+        Column(
+            Modifier.background(p.card, RoundedCornerShape(10.dp)).padding(5.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            if (state.scrubPreviewEnabled) Frame(state.scrubPreviewBytes, Modifier.size(120.dp, 68.dp))
+            Text(
+                "${shortTimestamp(target)}  (${signedDelta(target - playback.positionMs)})",
+                color = p.textPrimary,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 12.sp,
             )
-            if (state.scrubPreviewEnabled && state.scrubPositionMs != null) {
-                Box(Modifier.offset(x = maxWidth * fraction).size(1.dp)) {
-                    Popup(alignment = Alignment.BottomCenter) {
-                        Column(Modifier.background(p.card, RoundedCornerShape(10.dp)).padding(5.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally) {
-                            Frame(state.scrubPreviewBytes, Modifier.size(112.dp, 63.dp))
-                            Text(timestamp(current), color = p.textPrimary, fontSize = 11.sp)
-                        }
-                    }
-                }
-            }
         }
-        Text(timestamp(duration), color = p.textMuted, fontSize = 11.sp)
     }
 }
 
 @Composable
-private fun AiChipButton(badge: String, active: Boolean, open: () -> Unit) {
-    val p = RcTheme.palette
-    val fg = if (active) p.success else p.accent
-    Row(
-        Modifier
-            .clip(RoundedCornerShape(10.dp))
-            .background(if (active) p.success.copy(alpha = 0.16f) else p.cardElevated)
-            .border(1.dp, if (active) p.success.copy(alpha = 0.5f) else p.border, RoundedCornerShape(10.dp))
-            .clickable(onClick = open)
-            .padding(horizontal = 9.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(badge, color = fg, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-    }
-}
-
-@Composable
-private fun Tool(label: String, icon: ImageVector, wide: Boolean, click: () -> Unit) {
-    val p = RcTheme.palette
-    Column(Modifier.clip(RoundedCornerShape(10.dp)).background(p.cardElevated.copy(alpha = .9f))
-        .clickable(onClick = click).widthIn(min = 46.dp).heightIn(min = 38.dp).padding(5.dp),
-        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-        if (!wide) Icon(icon, null, Modifier.size(18.dp), tint = p.accent)
-        Text(label, color = p.textPrimary, fontSize = 11.sp, lineHeight = 15.sp)
-    }
-}
-
-@Composable
-private fun Tools(state: PlayerUiState, vm: PlayerViewModel, pick: (Picker) -> Unit, wide: Boolean) {
+private fun Tools(
+    state: PlayerUiState,
+    vm: PlayerViewModel,
+    pick: (Picker) -> Unit,
+    wide: Boolean,
+    perksOpen: Boolean,
+    setPerksOpen: (Boolean) -> Unit,
+) {
     val playback = state.playback
     val sleepLabel = when {
         state.sleepTimerEndOfVideo -> "End video"
         state.sleepTimerRemainingSec != null -> "zz ${shortTimestamp(state.sleepTimerRemainingSec * 1_000L)}"
         else -> "Sleep"
     }
-    Row(Modifier.fillMaxWidth().padding(vertical = 5.dp).focusGroup(), verticalAlignment = Alignment.CenterVertically) {
-        Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            Tool(playback.resizeMode.label, Icons.Default.AspectRatio, wide, vm::cycleResizeMode)
-            Tool(if (wide) "${playback.speed}×" else "Speed", Icons.Default.Speed, wide) { pick(Picker.SPEED) }
-            Tool("Subs", Icons.Default.Subtitles, wide) { pick(Picker.SUBS) }
-            Tool("Audio", Icons.Default.Audiotrack, wide) { pick(Picker.AUDIO) }
-            Tool(playback.activeDecoderLabel, Icons.Default.Memory, wide) { pick(Picker.DECODER) }
-            Tool("HDR", Icons.Default.HdrOn, wide) { pick(Picker.HDR) }
-            Tool("Picture", Icons.Default.Tune, wide) { pick(Picker.PICTURE) }
-            AiChipButton(playback.aiStatusBadge, playback.activeAiModelId != null) { pick(Picker.AI) }
-            Tool(sleepLabel, Icons.Default.Bedtime, wide) { pick(Picker.SLEEP) }
-            Tool("Loop", Icons.Default.Repeat, wide) { pick(Picker.LOOP) }
-            Tool("Stats", Icons.Default.Info, wide) { pick(Picker.STATS) }
-        }
-        if (wide) {
-            Spacer(Modifier.width(6.dp))
-            Tool("Queue", Icons.Default.Queue, true, vm::toggleQueueDrawer)
+    val aiActive = playback.activeAiModelId != null
+    val customSpeed = playback.speed != 1f
+    val tools = buildList {
+        add(PlayerTool("picture", "Picture", Icons.Default.Tune,
+            playback.vividEnabled || playback.sharpenEnabled || playback.upscaleEnabled))
+        add(PlayerTool("hdr", if (playback.hdrUiState.remasterActive) "HDR Remaster" else "HDR", Icons.Default.HdrOn,
+            playback.hdrUiState.selectedPreference != HdrModePreference.AUTO))
+        add(PlayerTool("ai", if (aiActive) "AI On" else "AI", Icons.Default.AutoAwesome, aiActive))
+        add(PlayerTool("speed", if (customSpeed) "${playback.speed}×" else "Speed", Icons.Default.Speed, customSpeed))
+        add(PlayerTool("subs", "Subs", Icons.Default.Subtitles,
+            playback.subtitleTracks.any { it.selected } || playback.externalSubtitleUri != null))
+        add(PlayerTool("audio", "Audio", Icons.Default.Audiotrack,
+            playback.eqPreset != EqPreset.FLAT || playback.audioDelayMs != 0))
+        add(PlayerTool("resize", playback.resizeMode.label, Icons.Default.AspectRatio, playback.resizeMode != ResizeMode.FIT))
+        if (wide) add(PlayerTool("queue", "Queue", Icons.Default.Queue, state.isQueueDrawerOpen))
+        add(PlayerTool("decoder", playback.activeDecoderLabel, Icons.Default.Memory, playback.decoderMode != DecoderMode.AUTO))
+        add(PlayerTool("sleep", sleepLabel, Icons.Default.Bedtime,
+            state.sleepTimerEndOfVideo || state.sleepTimerRemainingSec != null))
+        add(PlayerTool("loop", "Loop", Icons.Default.Repeat,
+            playback.repeatMode != RepeatMode.OFF || playback.abLoopStartMs != null))
+        add(PlayerTool("stats", "Stats", Icons.Default.Info))
+    }
+    PerksTray(perksOpen, setPerksOpen, tools) { id ->
+        when (id) {
+            "resize" -> vm.cycleResizeMode()
+            "queue" -> {
+                setPerksOpen(false)
+                vm.toggleQueueDrawer()
+            }
+            else -> pick(Picker.valueOf(id.uppercase(Locale.ROOT)))
         }
     }
 }
@@ -945,37 +991,110 @@ private fun LazyListScope.queueRows(state: PlayerUiState, vm: PlayerViewModel, u
 }
 
 @Composable
-private fun SelectionDialog(
+private fun LivePanel(
     picker: Picker,
     state: PlayerUiState,
     vm: PlayerViewModel,
     onOpenSettingsLab: () -> Unit,
     onPickExternalSubtitle: (() -> Unit)?,
+    pick: (Picker) -> Unit,
     close: () -> Unit,
+    modifier: Modifier,
 ) {
     val playback = state.playback
     val p = RcTheme.palette
     var subtitleQuery by remember(playback.currentItem?.id) { mutableStateOf(playback.currentItem?.title.orEmpty()) }
-    AlertDialog(
-        onDismissRequest = close,
-        containerColor = p.card,
-        title = { Text(picker.title, color = p.textPrimary) },
-        confirmButton = { TextButton(onClick = close) { Text("Close", color = p.accent) } },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
+    PanelFrame(picker.title, close, modifier) {
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Picker.entries.forEach { option ->
+                FilterChip(
+                    selected = picker == option,
+                    onClick = { pick(option) },
+                    label = { Text(option.tabLabel) },
+                )
+            }
+        }
+        key(picker) {
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
                 when (picker) {
                     Picker.SPEED -> PlayerViewModel.speeds.forEach { speed ->
-                        Option("$speed×", playback.speed == speed, close) { vm.setSpeed(speed) }
+                        Option("$speed×", playback.speed == speed) { vm.setSpeed(speed) }
                     }
-                    Picker.HDR -> playback.hdrUiState.availablePreferences.forEach { pref ->
-                        Option(pref.label, playback.hdrUiState.selectedPreference == pref, close) {
-                            vm.setHdrPreference(pref)
+                    Picker.HDR -> {
+                        playback.hdrUiState.availablePreferences.forEach { pref ->
+                            Option(pref.label, playback.hdrUiState.selectedPreference == pref) {
+                                vm.setHdrPreference(pref)
+                            }
+                        }
+                        when {
+                            shouldShowHdrRemasterStrengthControl(playback.hdrUiState) -> {
+                                val remasterUnavailable = shouldWarnHdrRemasterUnavailable(playback.hdrUiState)
+                                if (remasterUnavailable) {
+                                    val outputSummary = when {
+                                        playback.hdrUiState.statusBadge.contains("UNCONFIRMED", ignoreCase = true) ||
+                                            playback.hdrUiState.statusBadge.contains("WAITING", ignoreCase = true) ->
+                                            "This HDR source's output is unconfirmed."
+                                        playback.hdrUiState.activeFormat == HdrFormat.SDR ->
+                                            "This HDR source decoded to SDR."
+                                        else -> "This track is ${playback.hdrUiState.activeFormat.label}."
+                                    }
+                                    Text(
+                                        "$outputSummary HDR Remaster stays off for HDR sources; it only processes SDR source tracks.",
+                                        color = p.textMuted,
+                                        fontSize = 11.5.sp,
+                                        modifier = Modifier.padding(top = 6.dp),
+                                    )
+                                }
+                                if (!remasterUnavailable || state.hdrRemasterStrengthPercent == 0) {
+                                    Text(
+                                        hdrRemasterStatusCopy(
+                                            playback.hdrUiState.remasterActive,
+                                            state.hdrRemasterStrengthPercent,
+                                            playback.hdrUiState.activeFormat,
+                                        ),
+                                        color = p.textMuted,
+                                        fontSize = 11.5.sp,
+                                        modifier = Modifier.padding(top = 6.dp),
+                                    )
+                                }
+                                var hdrRemasterStrength by remember(state.hdrRemasterStrengthPercent) {
+                                    mutableFloatStateOf(state.hdrRemasterStrengthPercent.toFloat())
+                                }
+                                Text(
+                                    "Remaster strength · ${hdrRemasterStrength.roundToInt()}%",
+                                    color = p.textPrimary,
+                                    fontSize = 12.sp,
+                                    modifier = Modifier.padding(top = 8.dp),
+                                )
+                                Slider(
+                                    value = hdrRemasterStrength,
+                                    onValueChange = { hdrRemasterStrength = it },
+                                    onValueChangeFinished = {
+                                        vm.setHdrRemasterStrength(hdrRemasterStrength.roundToInt())
+                                    },
+                                    valueRange = 0f..100f,
+                                    colors = SliderDefaults.colors(
+                                        thumbColor = p.accent,
+                                        activeTrackColor = p.accent,
+                                        inactiveTrackColor = p.border,
+                                    ),
+                                )
+                            }
+                            else -> {
+                                Text(
+                                    "Auto passes supported HDR tracks through untouched and falls back to SDR only when the display/decoder cannot present the format.",
+                                    color = p.textMuted,
+                                    fontSize = 11.5.sp,
+                                    modifier = Modifier.padding(top = 6.dp),
+                                )
+                            }
                         }
                     }
                     Picker.AUDIO -> {
                         if (playback.audioTracks.isEmpty()) Text("No audio tracks", color = p.textMuted)
                         playback.audioTracks.forEach { track ->
-                            Option(track.label, track.selected, close) { vm.selectAudioTrack(track) }
+                            Option(track.label, track.selected) { vm.selectAudioTrack(track) }
                         }
                         if (playback.spatialAudioSupported) {
                             Pill(if (playback.spatialAudioActive) "SPATIAL ACTIVE" else "SPATIAL READY")
@@ -1040,7 +1159,7 @@ private fun SelectionDialog(
                         }
                     }
                     Picker.DECODER -> DecoderMode.entries.forEach { mode ->
-                        Option(mode.label, playback.decoderMode == mode, close) { vm.setDecoderMode(mode) }
+                        Option(mode.label, playback.decoderMode == mode) { vm.setDecoderMode(mode) }
                     }
                     Picker.PICTURE -> {
                         EnhancementToggle("Vivid enhancement", playback.vividEnabled, vm::setVividEnabled)
@@ -1057,7 +1176,8 @@ private fun SelectionDialog(
                         EnhancementToggle("Upscale", playback.upscaleEnabled, vm::setUpscaleEnabled)
                         Text("Upscale renders at a higher output resolution when the device supports it.", color = p.textMuted, fontSize = 11.sp)
                         val comparisonAvailable = playback.vividEnabled || playback.sharpenEnabled ||
-                            playback.upscaleEnabled || playback.activeAiModelId != null
+                            playback.upscaleEnabled || playback.hdrUiState.remasterActive ||
+                            playback.activeAiModelId != null
                         EnhancementToggle(
                             "Before / after split",
                             playback.comparisonDivider > 0f,
@@ -1072,9 +1192,9 @@ private fun SelectionDialog(
                         }
                     }
                     Picker.SUBS -> {
-                        Option("Off", playback.subtitleTracks.none { it.selected }, close) { vm.selectSubtitleTrack(null) }
+                        Option("Off", playback.subtitleTracks.none { it.selected }) { vm.selectSubtitleTrack(null) }
                         playback.subtitleTracks.forEach { track ->
-                            Option(track.label, track.selected, close) { vm.selectSubtitleTrack(track) }
+                            Option(track.label, track.selected) { vm.selectSubtitleTrack(track) }
                         }
                         Text("Subtitle size", Modifier.padding(top = 12.dp), p.textPrimary, fontSize = 12.sp)
                         Row(
@@ -1191,12 +1311,12 @@ private fun SelectionDialog(
                         playback.enhancementsBlockedReason?.let {
                             Text(it, color = p.accent, fontSize = 11.sp, modifier = Modifier.padding(bottom = 6.dp))
                         }
-                        Option("Off (Native Video)", state.activeAiModelId == null, close) {
+                        Option("Off (Native Video)", state.activeAiModelId == null) {
                             vm.selectAiModel(null)
                         }
                         if (state.installedAiModels.isEmpty()) {
                             Text(
-                                "No AI models downloaded yet. Download models in Settings to enable real-time GPU enhancement.",
+                                "No GPU neural shader packs downloaded yet. These are small GLSL shader files (KB-sized because the CNN weights live inside the code), not MB model weights. Download one in Settings to run real-time GPU enhancement on SDR video.",
                                 color = p.textMuted,
                                 fontSize = 12.sp,
                                 modifier = Modifier.padding(vertical = 8.dp),
@@ -1204,11 +1324,16 @@ private fun SelectionDialog(
                         } else {
                             state.installedAiModels.forEach { installed ->
                                 Option(
-                                    "${installed.spec.displayName} (${installed.spec.scaleFactor}×)",
+                                    "${installed.spec.displayName} · GPU shader (${installed.spec.scaleFactor}×)",
                                     state.activeAiModelId == installed.spec.id,
-                                    close,
                                 ) { vm.selectAiModel(installed.spec.id) }
                             }
+                            Text(
+                                "Runs the downloaded neural shader live on SDR video. Use Before / after split in Picture to compare.",
+                                color = p.textMuted,
+                                fontSize = 11.sp,
+                                modifier = Modifier.padding(top = 4.dp),
+                            )
                             if (state.activeAiModelId != null) {
                                 Text(
                                     "Strength · ${state.aiStrengthPercent}%",
@@ -1242,15 +1367,15 @@ private fun SelectionDialog(
                         }
                     }
                     Picker.SLEEP -> {
-                        Option("Off", state.sleepTimerRemainingSec == null && !state.sleepTimerEndOfVideo, close) {
+                        Option("Off", state.sleepTimerRemainingSec == null && !state.sleepTimerEndOfVideo) {
                             vm.setSleepTimerMinutes(null)
                         }
                         listOf(15, 30, 45, 60).forEach { minutes ->
-                            Option("$minutes min", state.sleepTimerRemainingSec == minutes * 60, close) {
+                            Option("$minutes min", state.sleepTimerRemainingSec == minutes * 60) {
                                 vm.setSleepTimerMinutes(minutes)
                             }
                         }
-                        Option("End of Video", state.sleepTimerEndOfVideo, close, vm::setSleepTimerEndOfVideo)
+                        Option("End of Video", state.sleepTimerEndOfVideo, vm::setSleepTimerEndOfVideo)
                         state.sleepTimerRemainingSec?.let { remaining ->
                             Text("zz ${shortTimestamp(remaining * 1_000L)} remaining", color = p.accent,
                                 modifier = Modifier.padding(start = 10.dp, top = 4.dp))
@@ -1258,7 +1383,7 @@ private fun SelectionDialog(
                     }
                     Picker.LOOP -> {
                         RepeatMode.entries.forEach { mode ->
-                            Option(mode.label, playback.repeatMode == mode, close) { vm.setRepeatMode(mode) }
+                            Option(mode.label, playback.repeatMode == mode) { vm.setRepeatMode(mode) }
                         }
                         Spacer(Modifier.height(8.dp))
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1272,8 +1397,8 @@ private fun SelectionDialog(
                                 Text("Clear", color = p.accent)
                             }
                         }
-                        StatRow("A", playback.abLoopStartMs?.let(::timestamp) ?: "—")
-                        StatRow("B", playback.abLoopEndMs?.let(::timestamp) ?: "—")
+                        StatRow("A", playback.abLoopStartMs?.let(::shortTimestamp) ?: "—")
+                        StatRow("B", playback.abLoopEndMs?.let(::shortTimestamp) ?: "—")
                     }
                     Picker.STATS -> {
                         val stats = playback.mediaStats
@@ -1298,8 +1423,8 @@ private fun SelectionDialog(
                     }
                 }
             }
-        },
-    )
+        }
+    }
 }
 
 @Composable
@@ -1330,12 +1455,34 @@ private fun StatRow(label: String, value: String) {
     }
 }
 
+internal fun shouldWarnHdrRemasterUnavailable(hdrUiState: HdrUiState): Boolean =
+    !(hdrUiState.activeFormat == HdrFormat.HLG &&
+        hdrUiState.statusBadge.contains("SDR TO HLG", ignoreCase = true)) &&
+        (hdrUiState.activeFormat != HdrFormat.SDR ||
+            hdrUiState.statusBadge.contains("OUTPUT", ignoreCase = true) ||
+            hdrUiState.statusBadge.contains("CONVERSION", ignoreCase = true))
+
+internal fun shouldShowHdrRemasterStrengthControl(hdrUiState: HdrUiState): Boolean =
+    hdrUiState.selectedPreference == HdrModePreference.HDR_REMASTER
+
+internal fun hdrRemasterStatusCopy(
+    remasterActive: Boolean,
+    strengthPercent: Int,
+    outputFormat: HdrFormat = HdrFormat.SDR,
+): String = when {
+    remasterActive && outputFormat == HdrFormat.HLG ->
+        "Real-time SDR → HLG output is active. The decoder reports HLG frames for the HLG-capable display."
+    strengthPercent <= 0 -> "HDR Remaster is selected at 0% strength; no remaster is applied."
+    remasterActive ->
+        "SDR → HDR-style look active: inverse tone mapping, highlight expansion, local contrast and wide-chroma color. Output is still SDR (not a 10-bit PQ/HLG HDR signal)."
+    else -> "HDR Remaster is selected, but no remaster is currently applied."
+}
+
 @Composable
-private fun Option(label: String, selected: Boolean, close: () -> Unit, choose: () -> Unit) {
+private fun Option(label: String, selected: Boolean, choose: () -> Unit) {
     val p = RcTheme.palette
     Row(Modifier.fillMaxWidth().selectable(selected, role = Role.RadioButton) {
         choose()
-        close()
     }.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
         RadioButton(selected, null, colors = RadioButtonDefaults.colors(p.accent, p.textMuted))
         Text(label, Modifier.padding(start = 12.dp), p.textPrimary)

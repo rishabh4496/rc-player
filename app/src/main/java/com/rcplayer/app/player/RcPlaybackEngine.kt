@@ -16,6 +16,7 @@ import androidx.media3.common.PlaybackException.*
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
+import androidx.media3.common.VideoFrameProcessingException
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
@@ -37,6 +38,7 @@ import com.rcplayer.app.core.model.DecoderMode
 import com.rcplayer.app.core.model.EqPreset
 import com.rcplayer.app.core.model.HdrFormat
 import com.rcplayer.app.core.model.HdrModePreference
+import com.rcplayer.app.core.model.HdrUiState
 import com.rcplayer.app.core.model.PlaybackState
 import com.rcplayer.app.core.model.MediaStatsInfo
 import com.rcplayer.app.core.model.RepeatMode
@@ -47,6 +49,7 @@ import com.rcplayer.app.core.model.VideoItem
 import com.rcplayer.app.player.ai.EnhanceEffect
 import com.rcplayer.app.player.ai.MpvMultiPassGlEffect
 import com.rcplayer.app.player.ai.MpvShaderParser
+import com.rcplayer.app.player.ai.ParsedMpvShader
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
@@ -167,6 +170,202 @@ fun repeatModeToPlayerMode(mode: RepeatMode): Int = when (mode) {
     RepeatMode.ALL -> Player.REPEAT_MODE_ALL
 }
 
+internal class VideoEffectGenerationState {
+    var currentGeneration: Long = 0L
+        private set
+
+    var appliedPlan: VideoEffectPlan = VideoEffectPlan()
+        private set
+
+    var firstFrameDrawn: Boolean = false
+        private set
+
+    private var blockedFailedPlan: VideoEffectPlan? = null
+
+    fun isCurrentGeneration(generation: Long): Boolean = generation == currentGeneration
+
+    fun isBlockedFailedPlan(plan: VideoEffectPlan): Boolean =
+        plan.hasEffects && blockedFailedPlan == plan
+
+    fun clearFailedPlan() {
+        blockedFailedPlan = null
+    }
+
+    fun beginRebuild(plan: VideoEffectPlan): Long {
+        currentGeneration += 1L
+        appliedPlan = plan
+        firstFrameDrawn = false
+        if (blockedFailedPlan != plan) {
+            blockedFailedPlan = null
+        }
+        return currentGeneration
+    }
+
+    fun onApplyFailed(generation: Long, failedPlan: VideoEffectPlan): Boolean {
+        if (generation != currentGeneration) return false
+        currentGeneration += 1L
+        appliedPlan = VideoEffectPlan()
+        firstFrameDrawn = false
+        blockedFailedPlan = failedPlan.takeIf { it.hasEffects }
+        return true
+    }
+
+    fun onFirstFrameDrawn(generation: Long, videoFormat: HdrFormat): Boolean {
+        if (generation != currentGeneration) return false
+        if (!appliedPlan.hasEffects || videoFormat != HdrFormat.SDR) return false
+        if (firstFrameDrawn) return false
+        firstFrameDrawn = true
+        return true
+    }
+
+    fun onAiRuntimeError(generation: Long): VideoEffectPlan? {
+        if (generation != currentGeneration || appliedPlan.aiModelId == null) return null
+        val failedPlan = appliedPlan
+        currentGeneration += 1L
+        firstFrameDrawn = false
+        return failedPlan
+    }
+
+    fun onEnhanceRuntimeError(generation: Long): VideoEffectPlan? {
+        if (generation != currentGeneration || !appliedPlan.attachEnhance) return null
+        val failedPlan = appliedPlan
+        currentGeneration += 1L
+        appliedPlan = VideoEffectPlan()
+        firstFrameDrawn = false
+        blockedFailedPlan = failedPlan.takeIf { it.hasEffects }
+        return failedPlan
+    }
+
+    fun resetFirstFrameConfirmation(): Boolean {
+        if (!firstFrameDrawn) return false
+        firstFrameDrawn = false
+        return true
+    }
+
+    fun invalidate() {
+        currentGeneration += 1L
+        appliedPlan = VideoEffectPlan()
+        firstFrameDrawn = false
+        blockedFailedPlan = null
+    }
+
+    fun isAiActive(videoFormat: HdrFormat, requestedAiModelId: String?): Boolean =
+        videoFormat == HdrFormat.SDR &&
+            requestedAiModelId != null &&
+            appliedPlan.aiModelId == requestedAiModelId &&
+            firstFrameDrawn
+
+    fun isRemasterActive(videoFormat: HdrFormat, remasterStrength: Float): Boolean =
+        videoFormat == HdrFormat.SDR &&
+            appliedPlan.remaster &&
+            firstFrameDrawn &&
+            remasterStrength > 0f
+
+    fun applyToHdrUiState(
+        resolved: HdrUiState,
+        videoFormat: HdrFormat,
+        remasterStrength: Float,
+    ): HdrUiState {
+        if (videoFormat != HdrFormat.SDR) {
+            return resolved.copy(remasterActive = false)
+        }
+        val generatedHlgOutput = resolved.activeFormat == HdrFormat.HLG &&
+            resolved.statusBadge.contains("SDR TO HLG", ignoreCase = true) && resolved.remasterActive
+        val sdrShaderRemasterActive = resolved.activeFormat == HdrFormat.SDR &&
+            resolved.remasterActive && isRemasterActive(videoFormat, remasterStrength)
+        val remasterActive = generatedHlgOutput || sdrShaderRemasterActive
+        return resolved.copy(
+            remasterActive = remasterActive,
+            statusBadge = when {
+                generatedHlgOutput -> resolved.statusBadge
+                sdrShaderRemasterActive -> "SDR · HDR REMASTER"
+                else -> "SDR VIDEO"
+            },
+        )
+    }
+}
+
+internal data class ActiveVideoTrackIdentity(
+    val mediaItemIndex: Int,
+    val mediaId: String?,
+    val groupIndex: Int,
+    val trackIndex: Int,
+    val format: Format,
+)
+
+internal fun shouldResetDecodedHdrOutput(
+    previousVideoTrack: ActiveVideoTrackIdentity?,
+    currentVideoTrack: ActiveVideoTrackIdentity?,
+    previousVideoFormat: HdrFormat = HdrFormat.SDR,
+    currentVideoFormat: HdrFormat = HdrFormat.SDR,
+): Boolean = when {
+    currentVideoTrack == null -> true
+    previousVideoTrack == null -> previousVideoFormat != currentVideoFormat
+    else -> previousVideoTrack != currentVideoTrack
+}
+
+internal fun shouldReloadPlaybackForVideoEffects(
+    hasQueue: Boolean,
+    playbackState: Int,
+    forceRecover: Boolean,
+): Boolean = hasQueue && (playbackState != Player.STATE_IDLE || forceRecover)
+
+@OptIn(UnstableApi::class)
+internal fun isVideoEffectPlaybackError(error: PlaybackException?): Boolean {
+    if (error == null) return false
+    return error.errorCode == ERROR_CODE_VIDEO_FRAME_PROCESSOR_INIT_FAILED ||
+        error.errorCode == ERROR_CODE_VIDEO_FRAME_PROCESSING_FAILED ||
+        generateSequence<Throwable>(error) { it.cause }.any { it is VideoFrameProcessingException }
+}
+
+@OptIn(UnstableApi::class)
+internal fun buildVideoEffectChain(
+    plan: VideoEffectPlan,
+    aiModel: AiModelSpec?,
+    parsedAiShader: ParsedMpvShader?,
+    aiStrengthProvider: () -> Float,
+    sharpnessProvider: () -> Float,
+    vividProvider: () -> Float,
+    splitProvider: () -> Float,
+    remasterProvider: () -> Float,
+    onAiRuntimeError: (String) -> Unit,
+    onEnhanceRuntimeError: (String) -> Unit,
+    onFinalEffectFirstFrameDrawn: () -> Unit,
+): List<androidx.media3.common.Effect> {
+    val activeAiModel = aiModel.takeIf { plan.aiModelId != null && parsedAiShader != null }
+    val activeAiShader = parsedAiShader.takeIf { activeAiModel != null }
+    val attachAi = activeAiModel != null && activeAiShader != null
+    val aiIsFinalEffect = attachAi && !plan.attachEnhance
+
+    return buildList {
+        if (attachAi) {
+            add(
+                MpvMultiPassGlEffect(
+                    modelSpec = checkNotNull(activeAiModel),
+                    parsedShader = checkNotNull(activeAiShader),
+                    strengthProvider = aiStrengthProvider,
+                    onRuntimeError = onAiRuntimeError,
+                    splitProvider = splitProvider,
+                    onFirstFrameDrawn = if (aiIsFinalEffect) onFinalEffectFirstFrameDrawn else null,
+                ),
+            )
+        }
+        if (plan.attachEnhance) {
+            add(
+                EnhanceEffect(
+                    upscale = plan.upscale,
+                    sharpness = sharpnessProvider,
+                    vivid = vividProvider,
+                    split = splitProvider,
+                    remaster = { if (plan.remaster) remasterProvider() else 0f },
+                    onRuntimeError = onEnhanceRuntimeError,
+                    onFirstFrameDrawn = onFinalEffectFirstFrameDrawn,
+                ),
+            )
+        }
+    }
+}
+
 @OptIn(UnstableApi::class)
 class RcPlaybackEngine(
     context: Context,
@@ -178,13 +377,14 @@ class RcPlaybackEngine(
     private val device = hdrChecker.inspectDeviceCapabilities()
     private val resolver = HdrModeResolver()
     private var preference = HdrModePreference.AUTO
-    private val hdrPreference = AtomicReference(HdrModePreference.AUTO)
+    private val hdrRemasterAmount = AtomicReference(0.75f)
     private val decodedHdrOutput = AtomicReference<HdrFormat?>(null)
     private var videoFormat = HdrFormat.SDR
+    private var activeVideoTrack: ActiveVideoTrackIdentity? = null
+    private var lastErrorWasVideoEffect = false
     private var queue = emptyList<VideoItem>()
-    private var activeAiToken: Any? = null
     private var requestedAiModel: AiModelSpec? = null
-    private var aiEffect: MpvMultiPassGlEffect? = null
+    private var parsedAiShader: ParsedMpvShader? = null
     private var aiErrorMessage: String? = null
     private val appContext = context.applicationContext
     private val audioEffects = AudioEffectsController(appContext)
@@ -202,7 +402,7 @@ class RcPlaybackEngine(
     private var sharpenEnabled = false
     private var sharpnessPercent = 70
     private var upscaleEnabled = false
-    private var appliedEffectSignature = VideoEffectPlan()
+    private val effectState = VideoEffectGenerationState()
     private val state = MutableStateFlow(
         PlaybackState(
             hdrUiState = resolver.resolve(device, videoFormat, preference, Build.VERSION.SDK_INT),
@@ -215,11 +415,17 @@ class RcPlaybackEngine(
         override fun getCodecAdapterFactory(): MediaCodecAdapter.Factory = HdrMediaCodecAdapterFactory(
             delegate = super.getCodecAdapterFactory(),
             device = device,
-            preferenceProvider = hdrPreference::get,
             apiLevel = Build.VERSION.SDK_INT,
-        ) { source, output ->
+            preferenceProvider = { preference },
+        ) { source, output, requestHlg ->
             runOnPlayerThread {
-                if (source == videoFormat && decodedHdrOutput.get() != output) {
+                val requestStillMatches = source != HdrFormat.SDR || requestHlg == resolver.shouldRequestSdrToHlg(
+                    device = device,
+                    trackFormat = source,
+                    requested = preference,
+                    apiLevel = Build.VERSION.SDK_INT,
+                )
+                if (source == videoFormat && requestStillMatches && decodedHdrOutput.get() != output) {
                     decodedHdrOutput.set(output)
                     refreshHdrUiState()
                     updateMediaStats()
@@ -309,6 +515,11 @@ class RcPlaybackEngine(
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                val isVideoEffectError = isVideoEffectPlaybackError(error)
+                lastErrorWasVideoEffect = isVideoEffectError
+                if (isVideoEffectError && effectState.resetFirstFrameConfirmation()) {
+                    updateEnhancementState(videoFormat != HdrFormat.SDR)
+                }
                 state.update {
                     it.copy(errorMessage = formatPlaybackError(error.errorCode, error.cause?.message, error))
                 }
@@ -378,12 +589,13 @@ class RcPlaybackEngine(
             audioChannels = audio?.channelCount?.takeIf { it > 0 } ?: 0,
             audioSampleRateHz = audio?.sampleRate?.takeIf { it > 0 } ?: 0,
             colorSpace = video?.let { format ->
-                when (decodedHdrOutput.get() ?: format.hdrFormat()) {
+                when (decodedHdrOutput.get() ?: format.hdrFormat().takeIf { it == HdrFormat.SDR }) {
                     HdrFormat.SDR -> "SDR"
                     HdrFormat.HDR10 -> "PQ HDR10"
                     HdrFormat.HDR10_PLUS -> "PQ HDR10"
                     HdrFormat.HLG -> "HLG"
                     HdrFormat.DOLBY_VISION -> "Dolby Vision"
+                    null -> "HDR source · output unconfirmed"
                 }
             },
         )
@@ -396,12 +608,26 @@ class RcPlaybackEngine(
     private fun updateTracks(tracks: Tracks) {
         val audio = mutableListOf<TrackOption>()
         val subtitles = mutableListOf<TrackOption>()
-        videoFormat = HdrFormat.SDR
+        val previousVideoFormat = videoFormat
+        val previousVideoTrack = activeVideoTrack
+        var nextVideoFormat = HdrFormat.SDR
+        var nextVideoTrack: ActiveVideoTrackIdentity? = null
+        val mediaItemIndex = exoPlayer.currentMediaItemIndex
+        val mediaId = exoPlayer.currentMediaItem?.mediaId
         tracks.groups.forEachIndexed { groupIndex, group ->
             for (index in 0 until group.length) {
                 val format = group.getTrackFormat(index)
                 val selected = group.isTrackSelected(index)
-                if (group.type == C.TRACK_TYPE_VIDEO && selected) videoFormat = format.hdrFormat()
+                if (group.type == C.TRACK_TYPE_VIDEO && selected) {
+                    nextVideoFormat = format.hdrFormat()
+                    nextVideoTrack = ActiveVideoTrackIdentity(
+                        mediaItemIndex = mediaItemIndex,
+                        mediaId = mediaId,
+                        groupIndex = groupIndex,
+                        trackIndex = index,
+                        format = format,
+                    )
+                }
                 val options = when (group.type) {
                     C.TRACK_TYPE_AUDIO -> audio
                     C.TRACK_TYPE_TEXT -> subtitles
@@ -415,19 +641,32 @@ class RcPlaybackEngine(
                 )
             }
         }
-        decodedHdrOutput.set(null)
+        videoFormat = nextVideoFormat
+        activeVideoTrack = nextVideoTrack
+        if (shouldResetDecodedHdrOutput(previousVideoTrack, nextVideoTrack, previousVideoFormat, nextVideoFormat)) {
+            decodedHdrOutput.set(null)
+        }
         state.update { it.copy(audioTracks = audio, subtitleTracks = subtitles) }
         refreshHdrUiState()
     }
 
-    private fun refreshHdrUiState() {
-        val hdrUiState = resolver.resolve(
+    private fun resolveEffectiveHdrUiState(): HdrUiState {
+        val resolved = resolver.resolve(
             device = device,
             trackFormat = videoFormat,
             requested = preference,
             apiLevel = Build.VERSION.SDK_INT,
             decodedOutputFormat = decodedHdrOutput.get(),
         )
+        return effectState.applyToHdrUiState(
+            resolved = resolved,
+            videoFormat = videoFormat,
+            remasterStrength = hdrRemasterAmount.get(),
+        )
+    }
+
+    private fun refreshHdrUiState() {
+        val hdrUiState = resolveEffectiveHdrUiState()
         state.update { it.copy(hdrUiState = hdrUiState) }
     }
 
@@ -440,8 +679,15 @@ class RcPlaybackEngine(
 
     override fun loadQueue(items: List<VideoItem>, startIndex: Int, startPositionMs: Long) = runOnPlayerThread {
         queue = items.toList()
+        activeVideoTrack = null
+        decodedHdrOutput.set(null)
+        lastErrorWasVideoEffect = false
+        effectState.clearFailedPlan()
         state.update { it.copy(errorMessage = null) }
         if (queue.isEmpty()) {
+            if (effectState.resetFirstFrameConfirmation()) {
+                updateEnhancementState(videoFormat != HdrFormat.SDR)
+            }
             exoPlayer.stop()
             exoPlayer.clearMediaItems()
             syncState()
@@ -474,6 +720,7 @@ class RcPlaybackEngine(
 
     override fun selectQueueIndex(index: Int) = runOnPlayerThread {
         if (index !in queue.indices) return@runOnPlayerThread
+        lastErrorWasVideoEffect = false
         state.update { it.copy(errorMessage = null) }
         exoPlayer.seekToDefaultPosition(index)
         if (exoPlayer.playbackState == Player.STATE_IDLE) exoPlayer.prepare()
@@ -482,7 +729,10 @@ class RcPlaybackEngine(
 
     override fun retryCurrent() = runOnPlayerThread {
         if (queue.isEmpty()) return@runOnPlayerThread
+        lastErrorWasVideoEffect = false
+        effectState.clearFailedPlan()
         state.update { it.copy(errorMessage = null) }
+        updateVideoEffects()
         exoPlayer.prepare()
         exoPlayer.play()
     }
@@ -585,17 +835,29 @@ class RcPlaybackEngine(
     }
 
     override fun setHdrPreference(preference: HdrModePreference) = runOnPlayerThread {
-        val effective = if (preference == HdrModePreference.HDR_PASSTHROUGH) {
-            HdrModePreference.AUTO
-        } else {
-            preference
+        val effective = resolver.normalizePreference(preference)
+        if (this.preference == effective) {
+            refreshHdrUiState()
+            return@runOnPlayerThread
         }
-        if (this.preference == effective) return@runOnPlayerThread
         this.preference = effective
-        hdrPreference.set(effective)
         decodedHdrOutput.set(null)
-        refreshHdrUiState()
-        if (videoFormat != HdrFormat.SDR) restartCurrentPlayback()
+        if (videoFormat == HdrFormat.SDR) {
+            renderersFactory.hlgOutputRenderer?.let { renderer ->
+                exoPlayer.createMessage(renderer)
+                    .setType(HlgOutputMediaCodecVideoRenderer.MESSAGE_RECONFIGURE_COLOR_TRANSFER)
+                    .send()
+            }
+        }
+        effectState.clearFailedPlan()
+        // SDR tracks switch the HDR-remaster GPU effect on/off immediately.
+        // HDR tracks are never modified by this preference (VideoEffectPolicy blocks them).
+        updateVideoEffects()
+    }
+
+    override fun setHdrRemasterStrength(percent: Int) = runOnPlayerThread {
+        hdrRemasterAmount.set(percent.coerceIn(0, 100) / 100f)
+        updateVideoEffects()
     }
 
     override fun setAiEnhancement(model: AiModelSpec?, shaderSource: String?, strengthPercent: Int) = runOnPlayerThread {
@@ -603,51 +865,35 @@ class RcPlaybackEngine(
         aiErrorMessage = null
         if (model == null) {
             requestedAiModel = null
-            aiEffect = null
-            activeAiToken = null
+            parsedAiShader = null
+            effectState.clearFailedPlan()
             updateVideoEffects()
             return@runOnPlayerThread
         }
         if (shaderSource.isNullOrBlank()) {
             requestedAiModel = null
-            aiEffect = null
-            activeAiToken = null
+            parsedAiShader = null
             aiErrorMessage = "Installed shader file for ${model.shortName} could not be read."
+            effectState.clearFailedPlan()
             updateVideoEffects()
             return@runOnPlayerThread
         }
-        if (requestedAiModel?.id == model.id && aiEffect != null) {
+        if (requestedAiModel?.id == model.id && parsedAiShader != null) {
             updateVideoEffects()
             return@runOnPlayerThread
         }
 
         val parsed = runCatching { MpvShaderParser.parse(shaderSource) }.getOrElse { err ->
             requestedAiModel = null
-            aiEffect = null
-            activeAiToken = null
+            parsedAiShader = null
             aiErrorMessage = "Shader parse error: ${err.message ?: err.javaClass.simpleName}"
+            effectState.clearFailedPlan()
             updateVideoEffects()
             return@runOnPlayerThread
         }
-        val token = Any()
         requestedAiModel = model
-        activeAiToken = token
-        aiEffect = MpvMultiPassGlEffect(
-            modelSpec = model,
-            parsedShader = parsed,
-            strengthProvider = { aiStrength.get() },
-            splitProvider = { comparisonDivider.get() },
-            onRuntimeError = { message ->
-                runOnPlayerThread {
-                    if (activeAiToken !== token) return@runOnPlayerThread
-                    requestedAiModel = null
-                    aiEffect = null
-                    activeAiToken = null
-                    aiErrorMessage = message
-                    updateVideoEffects()
-                }
-            },
-        )
+        parsedAiShader = parsed
+        effectState.clearFailedPlan()
         updateVideoEffects()
     }
 
@@ -657,12 +903,18 @@ class RcPlaybackEngine(
         sharpnessPercent: Int,
         upscaleEnabled: Boolean,
     ) = runOnPlayerThread {
+        val topologyChanged = this.vividEnabled != vividEnabled ||
+            this.sharpenEnabled != sharpenEnabled ||
+            this.upscaleEnabled != upscaleEnabled
         this.vividEnabled = vividEnabled
         this.sharpenEnabled = sharpenEnabled
         this.sharpnessPercent = sharpnessPercent.coerceIn(0, 100)
         this.upscaleEnabled = upscaleEnabled
         vividAmount.set(if (vividEnabled) VIVID_AMOUNT else 0f)
         sharpnessAmount.set(if (sharpenEnabled) this.sharpnessPercent / 100f else 0f)
+        if (topologyChanged) {
+            effectState.clearFailedPlan()
+        }
         updateVideoEffects()
     }
 
@@ -671,53 +923,107 @@ class RcPlaybackEngine(
         updateVideoEffects()
     }
 
-    private fun updateVideoEffects() {
+    private fun handleEffectFirstFrameDrawn(generation: Long) {
+        if (effectState.onFirstFrameDrawn(generation, videoFormat)) {
+            if (effectState.appliedPlan.aiModelId != null) {
+                aiErrorMessage = null
+            }
+            updateEnhancementState(videoFormat != HdrFormat.SDR)
+        }
+    }
+
+    private fun handleAiEffectRuntimeError(generation: Long, message: String) {
+        effectState.onAiRuntimeError(generation) ?: return
+        requestedAiModel = null
+        parsedAiShader = null
+        aiErrorMessage = message
+        updateVideoEffects(forceRecover = true)
+    }
+
+    private fun handleEnhanceEffectRuntimeError(generation: Long, message: String) {
+        val failedPlan = effectState.onEnhanceRuntimeError(generation) ?: return
+        if (failedPlan.aiModelId != null) {
+            aiErrorMessage = message
+        }
+        val hadVideoEffectError = lastErrorWasVideoEffect || isVideoEffectPlaybackError(exoPlayer.playerError)
+        if (applyVideoEffectsSafely(emptyList(), forceRecover = true) && hadVideoEffectError) {
+            clearTransientVideoEffectError()
+        }
+        updateEnhancementState(videoFormat != HdrFormat.SDR)
+    }
+
+    private fun clearTransientVideoEffectError() {
+        lastErrorWasVideoEffect = false
+        state.update { it.copy(errorMessage = null) }
+    }
+
+    private fun updateVideoEffects(forceRecover: Boolean = false) {
         val hdrBlocked = videoFormat != HdrFormat.SDR
-        val plan = VideoEffectPolicy.resolve(
+        val activeModel = requestedAiModel?.takeIf { parsedAiShader != null }
+        val resolvedPlan = VideoEffectPolicy.resolve(
             videoFormat = videoFormat,
-            aiModelId = aiEffect?.modelSpec?.id,
+            aiModelId = activeModel?.id,
             vividEnabled = vividEnabled,
             sharpenEnabled = sharpenEnabled,
             upscaleEnabled = upscaleEnabled,
             comparisonDivider = comparisonDivider.get(),
+            hdrRemasterEnabled = videoFormat == HdrFormat.SDR && preference == HdrModePreference.HDR_REMASTER,
         )
-        val activeAi = aiEffect.takeIf { plan.aiModelId != null }
-        if (!VideoEffectPolicy.needsRebuild(appliedEffectSignature, plan)) {
+        val plan = if (effectState.isBlockedFailedPlan(resolvedPlan)) {
+            if (!forceRecover) {
+                updateEnhancementState(hdrBlocked)
+                return
+            }
+            VideoEffectPlan()
+        } else {
+            resolvedPlan
+        }
+        if (!forceRecover && !VideoEffectPolicy.needsRebuild(effectState.appliedPlan, plan)) {
             updateEnhancementState(hdrBlocked)
             return
         }
 
-        val effects = buildList<androidx.media3.common.Effect> {
-            if (activeAi != null) add(activeAi)
-            if (plan.attachEnhance) {
-                add(
-                    EnhanceEffect(
-                        upscale = plan.upscale,
-                        sharpness = { sharpnessAmount.get() },
-                        vivid = { vividAmount.get() },
-                        split = { comparisonDivider.get() },
-                    ),
-                )
+        val generation = effectState.beginRebuild(plan)
+        val effects = buildVideoEffectChain(
+            plan = plan,
+            aiModel = activeModel,
+            parsedAiShader = parsedAiShader,
+            aiStrengthProvider = { aiStrength.get() },
+            sharpnessProvider = { sharpnessAmount.get() },
+            vividProvider = { vividAmount.get() },
+            splitProvider = { comparisonDivider.get() },
+            remasterProvider = { hdrRemasterAmount.get() },
+            onAiRuntimeError = { message ->
+                runOnPlayerThread { handleAiEffectRuntimeError(generation, message) }
+            },
+            onEnhanceRuntimeError = { message ->
+                runOnPlayerThread { handleEnhanceEffectRuntimeError(generation, message) }
+            },
+            onFinalEffectFirstFrameDrawn = {
+                runOnPlayerThread { handleEffectFirstFrameDrawn(generation) }
+            },
+        )
+        val hadVideoEffectError = lastErrorWasVideoEffect || isVideoEffectPlaybackError(exoPlayer.playerError)
+        if (applyVideoEffectsSafely(effects, forceRecover = forceRecover)) {
+            if (forceRecover && hadVideoEffectError) {
+                clearTransientVideoEffectError()
             }
-        }
-        if (applyVideoEffectsSafely(effects)) {
-            appliedEffectSignature = plan
         } else {
-            appliedEffectSignature = VideoEffectPlan()
+            effectState.onApplyFailed(generation, plan)
             requestedAiModel = null
-            aiEffect = null
-            activeAiToken = null
+            parsedAiShader = null
             aiErrorMessage = "GPU video effects are unavailable on this device."
         }
         updateEnhancementState(hdrBlocked)
     }
 
     private fun updateEnhancementState(hdrBlocked: Boolean) {
+        val hdrUiState = resolveEffectiveHdrUiState()
         val model = requestedAiModel
-        val active = model != null && aiEffect != null && !hdrBlocked &&
-            appliedEffectSignature.aiModelId == model.id
+        val active = effectState.isAiActive(videoFormat, model?.id)
         state.update {
             it.copy(
+                hdrUiState = hdrUiState,
                 activeAiModelId = model?.id.takeIf { active },
                 aiStatusBadge = when {
                     hdrBlocked && model != null -> "AI · HDR VIDEO"
@@ -731,7 +1037,7 @@ class RcPlaybackEngine(
                 upscaleEnabled = upscaleEnabled,
                 comparisonDivider = comparisonDivider.get(),
                 enhancementsBlockedReason = if (hdrBlocked) {
-                    "Vivid, Sharpen, Upscale and AI are disabled on HDR source video to keep its decoder output untouched."
+                    "This track is HDR: Vivid, Sharpen, Upscale, AI and SDR→HDR Remaster stay off so the HDR source is untouched."
                 } else {
                     null
                 },
@@ -749,14 +1055,21 @@ class RcPlaybackEngine(
         exoPlayer.prepare()
         exoPlayer.playWhenReady = shouldPlay
     }
-    private fun applyVideoEffectsSafely(effects: List<androidx.media3.common.Effect>): Boolean {
-        val wasLoaded = queue.isNotEmpty() && exoPlayer.playbackState != Player.STATE_IDLE
+    private fun applyVideoEffectsSafely(
+        effects: List<androidx.media3.common.Effect>,
+        forceRecover: Boolean = false,
+    ): Boolean {
+        val shouldReload = shouldReloadPlaybackForVideoEffects(
+            hasQueue = queue.isNotEmpty(),
+            playbackState = exoPlayer.playbackState,
+            forceRecover = forceRecover,
+        )
         val resumeIndex = exoPlayer.currentMediaItemIndex
         val resumePos = exoPlayer.currentPosition.coerceAtLeast(0L)
         val shouldPlay = exoPlayer.playWhenReady
         return try {
             exoPlayer.setVideoEffects(effects)
-            if (wasLoaded && resumeIndex in queue.indices) {
+            if (shouldReload && resumeIndex in queue.indices) {
                 exoPlayer.stop()
                 exoPlayer.seekTo(resumeIndex, resumePos)
                 exoPlayer.prepare()
@@ -766,7 +1079,8 @@ class RcPlaybackEngine(
         } catch (_: Exception) {
             runCatching {
                 exoPlayer.setVideoEffects(emptyList())
-                if (wasLoaded && resumeIndex in queue.indices) {
+                if (shouldReload && resumeIndex in queue.indices) {
+                    exoPlayer.stop()
                     exoPlayer.seekTo(resumeIndex, resumePos)
                     exoPlayer.prepare()
                     exoPlayer.playWhenReady = shouldPlay
@@ -778,7 +1092,7 @@ class RcPlaybackEngine(
 
     override fun release() = runOnPlayerThread {
         released = true
-        activeAiToken = null
+        effectState.invalidate()
         handler.removeCallbacks(progress)
         audioEffects.release()
         exoPlayer.release()

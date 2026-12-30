@@ -1,0 +1,87 @@
+@file:OptIn(androidx.media3.common.util.UnstableApi::class)
+
+package com.rcplayer.app.player
+
+import android.media.MediaFormat
+import androidx.annotation.OptIn
+import androidx.media3.common.C
+import androidx.media3.common.ColorInfo
+import androidx.media3.common.Format
+import androidx.media3.exoplayer.DecoderReuseEvaluation
+import androidx.media3.exoplayer.FormatHolder
+import androidx.media3.exoplayer.video.MediaCodecVideoRenderer
+
+/** MediaCodec renderer that forwards confirmed decoder-side SDR-to-HLG metadata into Media3. */
+internal class HlgOutputMediaCodecVideoRenderer(
+    builder: MediaCodecVideoRenderer.Builder,
+) : MediaCodecVideoRenderer(builder) {
+    override fun onInputFormatChanged(formatHolder: FormatHolder): DecoderReuseEvaluation? {
+        formatHolder.format = formatHolder.format?.withMedia3CompatibleSdrColorInfo()
+        return super.onInputFormatChanged(formatHolder)
+    }
+
+    override fun handleMessage(messageType: Int, message: Any?) {
+        if (messageType == MESSAGE_RECONFIGURE_COLOR_TRANSFER) {
+            // The output transfer request is only read when MediaCodec is configured.
+            releaseCodec()
+            return
+        }
+        super.handleMessage(messageType, message)
+    }
+
+    override fun onOutputFormatChanged(format: Format, mediaFormat: MediaFormat?) {
+        val outputFormat = mediaFormat?.let(format::withConfirmedHlgOutput) ?: format
+        super.onOutputFormatChanged(outputFormat.withMedia3CompatibleSdrColorInfo(), mediaFormat)
+    }
+
+    companion object {
+        const val MESSAGE_RECONFIGURE_COLOR_TRANSFER = 10_401
+    }
+}
+
+/**
+ * Media3 otherwise keeps the extractor's SDR color info after MediaCodec reports an HLG output.
+ * Re-label only when the decoder confirms HLG and the input is an SDR track. Unknown output stays
+ * unchanged so unsupported or misbehaving codecs keep the safe SDR fallback.
+ */
+internal fun Format.withConfirmedHlgOutput(output: MediaFormat): Format {
+    return withConfirmedHlgTransfer(
+        outputTransfer = output.integerOrNull(MediaFormat.KEY_COLOR_TRANSFER),
+        outputRange = output.integerOrNull(MediaFormat.KEY_COLOR_RANGE),
+    )
+}
+
+internal fun Format.withConfirmedHlgTransfer(outputTransfer: Int?, outputRange: Int?): Format {
+    val inputTransfer = colorInfo?.colorTransfer
+    val sourceIsSdr = sampleMimeType != androidx.media3.common.MimeTypes.VIDEO_DOLBY_VISION &&
+        inputTransfer != C.COLOR_TRANSFER_ST2084 &&
+        inputTransfer != C.COLOR_TRANSFER_HLG
+    if (!sourceIsSdr || outputTransfer != MediaFormat.COLOR_TRANSFER_HLG) {
+        return this
+    }
+
+    val range = when (outputRange) {
+        MediaFormat.COLOR_RANGE_FULL -> C.COLOR_RANGE_FULL
+        MediaFormat.COLOR_RANGE_LIMITED -> C.COLOR_RANGE_LIMITED
+        else -> colorInfo?.colorRange
+            ?.takeIf { it == C.COLOR_RANGE_FULL || it == C.COLOR_RANGE_LIMITED }
+            ?: C.COLOR_RANGE_LIMITED
+    }
+    val hlgColorInfo = ColorInfo.Builder()
+        .setColorSpace(C.COLOR_SPACE_BT2020)
+        .setColorRange(range)
+        .setColorTransfer(C.COLOR_TRANSFER_HLG)
+        .build()
+    return buildUpon().setColorInfo(hlgColorInfo).build()
+}
+
+/** Media3's external effect sampler accepts SDR and linear output transfers, but not sRGB. */
+internal fun Format.withMedia3CompatibleSdrColorInfo(): Format {
+    val info = colorInfo ?: return this
+    if (ColorInfo.isTransferHdr(info) || info.colorTransfer != C.COLOR_TRANSFER_SRGB) return this
+    return buildUpon()
+        .setColorInfo(info.buildUpon().setColorTransfer(C.COLOR_TRANSFER_SDR).build())
+        .build()
+}
+
+private fun MediaFormat.integerOrNull(key: String): Int? = runCatching { getInteger(key) }.getOrNull()
