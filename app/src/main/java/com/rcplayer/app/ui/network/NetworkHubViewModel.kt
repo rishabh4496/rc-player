@@ -10,6 +10,8 @@ import kotlinx.coroutines.flow.update
 
 data class NetworkHubUiState(
     val savedProfiles: List<NetworkHostProfile> = emptyList(),
+    val favoriteFolders: List<FavoriteFolderBookmark> = emptyList(),
+    val isActiveFolderFavorited: Boolean = false,
     val discoveredHosts: List<DiscoveredHost> = emptyList(),
     val isScanning: Boolean = false,
     val localShareState: LocalShareServerState = LocalShareServerState(),
@@ -53,10 +55,32 @@ class NetworkHubViewModel(
     init {
         scope.launch {
             profileStore.profilesFlow.collect { profiles ->
-                state.update { it.copy(savedProfiles = profiles) }
+                state.update { current ->
+                    val byId = profiles.associateBy { it.id }
+                    var changed = false
+                    val updatedTabs = current.tabs.map { tab ->
+                        val latest = byId[tab.profile.id]
+                        if (latest != null && latest.isFavorite != tab.profile.isFavorite) {
+                            changed = true
+                            tab.copy(profile = tab.profile.copy(isFavorite = latest.isFavorite))
+                        } else tab
+                    }
+                    if (changed) current.copy(savedProfiles = profiles).withTabs(updatedTabs, current.activeTabId)
+                    else current.copy(savedProfiles = profiles)
+                }
                 val hosts = state.value.discoveredHosts
                 if (hosts.isNotEmpty() && profiles.isNotEmpty()) {
                     reconcileDiscoveredHosts(hosts, profiles)
+                }
+            }
+        }
+        scope.launch {
+            profileStore.favoriteFoldersFlow.collect { folders ->
+                state.update { current ->
+                    current.copy(
+                        favoriteFolders = folders,
+                        isActiveFolderFavorited = isFolderFavorited(current.activeProfile, current.currentPath, folders),
+                    )
                 }
             }
         }
@@ -161,6 +185,7 @@ class NetworkHubViewModel(
             hostname = profile.hostname,
             macAddress = profile.macAddress,
             lastActiveHost = profile.lastActiveHost,
+            isFavorite = profile.isFavorite,
         ) == profile
         scope.launch {
             try {
@@ -419,6 +444,110 @@ class NetworkHubViewModel(
 
     fun dismissTabStatusNotice(tabId: String) {
         updateTab(tabId) { it.copy(statusNotice = null) }
+    }
+
+    fun toggleFavoriteHost(profileId: String) {
+        val current = findProfile(profileId) ?: return
+        val previousFavorite = current.isFavorite
+        val toggled = !previousFavorite
+        updateTabsForProfile(profileId) { tab ->
+            tab.copy(profile = tab.profile.copy(isFavorite = toggled))
+        }
+        scope.launch {
+            try {
+                profileStore.toggleFavoriteHost(profileId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                ensureActive()
+                updateTabsForProfile(profileId) { tab ->
+                    tab.copy(profile = tab.profile.copy(isFavorite = previousFavorite))
+                }
+                state.update { it.copy(errorMessage = "Could not update favorite: ${e.message}") }
+            }
+        }
+    }
+
+    fun pinCurrentFolderAsFavorite() {
+        val tab = activeTab() ?: return
+        val path = tab.currentPath
+        if (path.isBlank()) return
+        val bookmarkId = "${tab.profile.id}:$path"
+        if (state.value.favoriteFolders.any { it.id == bookmarkId }) {
+            deleteFavoriteFolder(bookmarkId)
+            return
+        }
+        val folderName = tab.breadcrumbs.lastOrNull()?.takeIf { it.isNotBlank() }
+            ?: path.substringAfterLast('/').ifBlank { tab.profile.displayName }
+        val bookmark = FavoriteFolderBookmark(
+            id = bookmarkId,
+            hostId = tab.profile.id,
+            hostDisplayName = tab.profile.displayName,
+            folderName = folderName,
+            fullPath = path,
+        )
+        scope.launch {
+            try {
+                profileStore.saveFavoriteFolder(bookmark)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                ensureActive()
+                state.update { it.copy(errorMessage = "Could not pin folder: ${e.message}") }
+            }
+        }
+    }
+
+    fun isCurrentFolderFavorited(): Boolean {
+        val tab = activeTab() ?: return false
+        return isFolderFavorited(tab.profile, tab.currentPath, state.value.favoriteFolders)
+    }
+
+    fun deleteFavoriteFolder(bookmarkId: String) {
+        scope.launch {
+            try {
+                profileStore.deleteFavoriteFolder(bookmarkId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                ensureActive()
+                state.update { it.copy(errorMessage = "Could not remove favorite folder: ${e.message}") }
+            }
+        }
+    }
+
+    fun openFavoriteFolder(bookmark: FavoriteFolderBookmark) {
+        val profile = state.value.savedProfiles.find { it.id == bookmark.hostId }
+            ?: state.value.tabs.firstOrNull { it.profile.id == bookmark.hostId }?.profile
+            ?: return
+        val trail = if (bookmark.fullPath.isBlank()) {
+            emptyList()
+        } else {
+            listOf(
+                NetworkEntry(
+                    id = "fav-${bookmark.id}",
+                    name = bookmark.folderName,
+                    fullPath = bookmark.fullPath,
+                    isDirectory = true,
+                )
+            )
+        }
+        val existing = state.value.tabs.firstOrNull { it.profile.id == profile.id }
+        val tabId = if (existing != null) {
+            switchTab(existing.tabId)
+            existing.tabId
+        } else {
+            val newTabId = "tab-${profile.id}-${UUID.randomUUID()}"
+            val newTab = NetworkTabState(
+                tabId = newTabId,
+                profile = profile,
+                activeEndpointHost = profile.host,
+            )
+            tabTrails[newTabId] = trail
+            state.update { current -> current.withTabs(current.tabs + newTab, newTabId) }
+            newTabId
+        }
+        browse(tabId, profile, trail, forceRefresh = false)
     }
 
     fun openFolder(entry: NetworkEntry) {
@@ -715,6 +844,16 @@ class NetworkHubViewModel(
     private fun normalizeHostname(raw: String?): String? =
         raw?.trim()?.trimEnd('.')?.lowercase()?.takeIf { it.isNotEmpty() }
 
+    private fun isFolderFavorited(
+        profile: NetworkHostProfile?,
+        currentPath: String,
+        favoriteFolders: List<FavoriteFolderBookmark>,
+    ): Boolean {
+        if (profile == null || currentPath.isBlank()) return false
+        val bookmarkId = "${profile.id}:$currentPath"
+        return favoriteFolders.any { it.id == bookmarkId }
+    }
+
     private fun NetworkHubUiState.withTabs(
         tabs: List<NetworkTabState>,
         activeTabId: String?,
@@ -735,6 +874,7 @@ class NetworkHubViewModel(
             searchQuery = active?.searchQuery.orEmpty(),
             isLoading = active?.isLoading ?: false,
             isConnected = active?.isConnected ?: false,
+            isActiveFolderFavorited = isFolderFavorited(active?.profile, active?.currentPath.orEmpty(), favoriteFolders),
             errorMessage = active?.errorMessage ?: fallbackError,
         )
     }

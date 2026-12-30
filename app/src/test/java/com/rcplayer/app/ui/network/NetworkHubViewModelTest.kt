@@ -297,14 +297,178 @@ class NetworkHubViewModelTest {
         assertNull(services.get("dup", ""))
     }
 
+    @Test fun toggleFavoriteHostPersistsAndUpdatesOpenTabsImmediately() = runBlocking {
+        services.saveProfile(profile)
+        services.put("nas", "", listOf(folder))
+        vm.selectProfile(profile)
+        assertFalse(state.savedProfiles.single().isFavorite)
+        assertFalse(state.activeProfile!!.isFavorite)
+        assertFalse(state.tabs.single().profile.isFavorite)
+
+        vm.toggleFavoriteHost("nas")
+        assertTrue(state.savedProfiles.single().isFavorite)
+        assertTrue(state.activeProfile!!.isFavorite)
+        assertTrue(state.tabs.single().profile.isFavorite)
+
+        vm.toggleFavoriteHost("nas")
+        assertFalse(state.savedProfiles.single().isFavorite)
+        assertFalse(state.activeProfile!!.isFavorite)
+        assertFalse(state.tabs.single().profile.isFavorite)
+    }
+
+    @Test fun toggleFavoriteHostRevertsOpenTabIfStoreThrows() = runBlocking {
+        services.saveProfile(profile)
+        services.put("nas", "", listOf(folder))
+        vm.selectProfile(profile)
+        services.failFavoriteOps = IllegalStateException("Disk full")
+
+        vm.toggleFavoriteHost("nas")
+        assertFalse(state.tabs.single().profile.isFavorite)
+        assertFalse(state.activeProfile!!.isFavorite)
+        assertTrue(state.errorMessage.orEmpty().contains("Disk full"))
+    }
+
+    @Test fun pinCurrentFolderAsFavoriteTogglesBookmarkAndActiveState() = runBlocking {
+        services.saveProfile(profile)
+        services.put("nas", "", listOf(folder))
+        services.put("nas", "opaque:17", listOf(first))
+        vm.selectProfile(profile)
+
+        // Root path cannot be pinned
+        assertFalse(vm.isCurrentFolderFavorited())
+        assertFalse(state.isActiveFolderFavorited)
+        vm.pinCurrentFolderAsFavorite()
+        assertTrue(state.favoriteFolders.isEmpty())
+
+        // Open nested folder and pin
+        vm.openFolder(folder)
+        assertEquals("opaque:17", state.currentPath)
+        assertFalse(vm.isCurrentFolderFavorited())
+        assertFalse(state.isActiveFolderFavorited)
+
+        vm.pinCurrentFolderAsFavorite()
+        assertEquals(1, state.favoriteFolders.size)
+        val bookmark = state.favoriteFolders.single()
+        assertEquals("nas:opaque:17", bookmark.id)
+        assertEquals("nas", bookmark.hostId)
+        assertEquals("NAS", bookmark.hostDisplayName)
+        assertEquals("Films", bookmark.folderName)
+        assertEquals("opaque:17", bookmark.fullPath)
+        assertTrue(vm.isCurrentFolderFavorited())
+        assertTrue(state.isActiveFolderFavorited)
+
+        // Navigating back to root clears active favorited flag while keeping bookmark
+        vm.navigateUp()
+        assertFalse(vm.isCurrentFolderFavorited())
+        assertFalse(state.isActiveFolderFavorited)
+        assertEquals(1, state.favoriteFolders.size)
+
+        // Navigating back to folder restores active favorited flag
+        vm.openFolder(folder)
+        assertTrue(vm.isCurrentFolderFavorited())
+        assertTrue(state.isActiveFolderFavorited)
+
+        // Pinning again unpins it
+        vm.pinCurrentFolderAsFavorite()
+        assertTrue(state.favoriteFolders.isEmpty())
+        assertFalse(vm.isCurrentFolderFavorited())
+        assertFalse(state.isActiveFolderFavorited)
+    }
+
+    @Test fun deleteFavoriteFolderRemovesBookmarkAndClearsActiveState() = runBlocking {
+        services.saveProfile(profile)
+        services.put("nas", "", listOf(folder))
+        services.put("nas", "opaque:17", listOf(first))
+        vm.selectProfile(profile)
+        vm.openFolder(folder)
+        vm.pinCurrentFolderAsFavorite()
+        assertTrue(state.isActiveFolderFavorited)
+
+        vm.deleteFavoriteFolder("nas:opaque:17")
+        assertTrue(state.favoriteFolders.isEmpty())
+        assertFalse(state.isActiveFolderFavorited)
+        assertFalse(vm.isCurrentFolderFavorited())
+    }
+
+    @Test fun openFavoriteFolderOpensHostAtBookmarkedPathUsingCacheFirst() = runBlocking {
+        services.saveProfile(profile)
+        services.put("nas", "", listOf(folder))
+        services.put("nas", "opaque:17", listOf(first, second))
+        val bookmark = FavoriteFolderBookmark(
+            id = "nas:opaque:17",
+            hostId = "nas",
+            hostDisplayName = "NAS",
+            folderName = "Films",
+            fullPath = "opaque:17",
+        )
+        services.saveFavoriteFolder(bookmark)
+
+        vm.openFavoriteFolder(bookmark)
+
+        assertEquals("nas", state.activeProfile?.id)
+        assertEquals("opaque:17", state.currentPath)
+        assertEquals(listOf("NAS", "Films"), state.breadcrumbs)
+        assertEquals(listOf(first, second), state.entries)
+        assertTrue(state.isFromCache)
+        assertFalse(state.isLoading)
+        assertTrue(state.isActiveFolderFavorited)
+        assertTrue(services.calls.isEmpty())
+
+        // Navigating up from bookmarked folder returns to root
+        vm.navigateUp()
+        assertEquals("", state.currentPath)
+        assertEquals(listOf(folder), state.entries)
+    }
+
+    @Test fun openFavoriteFolderReusesExistingTabAndSwitchesToBookmarkedPath() = runBlocking {
+        val otherFolder = NetworkEntry("b", "Series", "opaque:99", true)
+        services.saveProfile(profile)
+        services.put("nas", "", listOf(folder, otherFolder))
+        services.put("nas", "opaque:99", listOf(second))
+        vm.selectProfile(profile)
+        val initialTabId = state.activeTabId!!
+        val bookmark = FavoriteFolderBookmark(
+            id = "nas:opaque:99",
+            hostId = "nas",
+            hostDisplayName = "NAS",
+            folderName = "Series",
+            fullPath = "opaque:99",
+        )
+
+        vm.openFavoriteFolder(bookmark)
+
+        assertEquals(1, state.tabs.size)
+        assertEquals(initialTabId, state.activeTabId)
+        assertEquals("opaque:99", state.currentPath)
+        assertEquals(listOf("NAS", "Series"), state.breadcrumbs)
+        assertEquals(listOf(second), state.entries)
+        assertTrue(state.isFromCache)
+    }
+
     private class Services : NetworkProfileStore, NetworkDirectoryCache, NetworkBrowserRepository,
         NetworkDiscoveryService, LocalShareServer, HostEndpointResolver {
         override val profilesFlow = MutableStateFlow(emptyList<NetworkHostProfile>())
+        override val favoriteFoldersFlow = MutableStateFlow(emptyList<FavoriteFolderBookmark>())
+        var failFavoriteOps: Exception? = null
         override suspend fun saveProfile(profile: NetworkHostProfile) {
             profilesFlow.value = profilesFlow.value.filterNot { it.id == profile.id } + profile
         }
         override suspend fun deleteProfile(profileId: String) {
             profilesFlow.value = profilesFlow.value.filterNot { it.id == profileId }
+        }
+        override suspend fun toggleFavoriteHost(profileId: String) {
+            failFavoriteOps?.let { throw it }
+            profilesFlow.value = profilesFlow.value.map {
+                if (it.id == profileId) it.copy(isFavorite = !it.isFavorite) else it
+            }
+        }
+        override suspend fun saveFavoriteFolder(bookmark: FavoriteFolderBookmark) {
+            failFavoriteOps?.let { throw it }
+            favoriteFoldersFlow.value = favoriteFoldersFlow.value.filterNot { it.id == bookmark.id } + bookmark
+        }
+        override suspend fun deleteFavoriteFolder(bookmarkId: String) {
+            failFavoriteOps?.let { throw it }
+            favoriteFoldersFlow.value = favoriteFoldersFlow.value.filterNot { it.id == bookmarkId }
         }
 
         private val cache = mutableMapOf<Pair<String, String>, CachedDirectoryListing>()
