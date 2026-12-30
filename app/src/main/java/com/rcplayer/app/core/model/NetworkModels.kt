@@ -33,6 +33,7 @@ data class NetworkHostProfile(
     val hostname: String? = null,
     val macAddress: String? = null,
     val lastActiveHost: String? = null,
+    val isFavorite: Boolean = false,
 ) {
     fun allCandidateHosts(): List<String> = buildList {
         lastActiveHost?.trim()?.takeIf { it.isNotEmpty() }?.let(::add)
@@ -199,6 +200,14 @@ data class CachedDirectoryListing(
     val path: String,
     val entries: List<NetworkEntry>,
     val updatedAtEpochMs: Long,
+)
+
+data class FavoriteFolderBookmark(
+    val id: String,
+    val hostId: String,
+    val hostDisplayName: String,
+    val folderName: String,
+    val fullPath: String,
 )
 
 data class LocalShareServerState(

@@ -11,9 +11,11 @@ import com.rcplayer.app.core.model.PlaybackState
 import com.rcplayer.app.core.model.PlayerSettings
 import com.rcplayer.app.core.model.RcThemeId
 import com.rcplayer.app.core.model.RcUiStyle
+import com.rcplayer.app.core.model.RepeatMode
 import com.rcplayer.app.core.model.ResizeMode
 import com.rcplayer.app.core.model.SmbEntry
 import com.rcplayer.app.core.model.SmbShareConfig
+import com.rcplayer.app.core.model.SubtitleSizePreset
 import com.rcplayer.app.core.model.TrackOption
 import com.rcplayer.app.core.model.VideoItem
 import kotlinx.coroutines.flow.Flow
@@ -35,6 +37,8 @@ interface SettingsStore {
     suspend fun setScrubPreviewEnabled(enabled: Boolean)
     suspend fun setActiveAiModelId(modelId: String?)
     suspend fun setAiStrengthPercent(percent: Int)
+    suspend fun setSubtitleSize(preset: SubtitleSizePreset) {}
+    suspend fun setBackgroundAudioEnabled(enabled: Boolean) {}
     suspend fun saveSmbShare(config: SmbShareConfig)
     suspend fun deleteSmbShare(shareId: String)
     suspend fun saveResumePosition(videoId: String, positionMs: Long)
@@ -83,6 +87,10 @@ interface PlaybackEngine {
     fun selectSubtitleTrack(option: TrackOption?)
     fun setHdrPreference(preference: HdrModePreference)
     fun setAiEnhancement(model: AiModelSpec?, shaderSource: String?, strengthPercent: Int)
+    fun setRepeatMode(mode: RepeatMode) {}
+    fun setAudioBoostDb(db: Int) {}
+    fun setAbLoop(startMs: Long?, endMs: Long?) {}
+    fun loadExternalSubtitle(uri: String, mimeType: String? = null) {}
     fun retryCurrent()
     fun release()
 }

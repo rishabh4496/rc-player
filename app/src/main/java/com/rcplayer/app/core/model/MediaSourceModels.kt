@@ -99,6 +99,31 @@ data class TrackOption(
     val selected: Boolean = false,
 )
 
+enum class RepeatMode(val label: String) {
+    OFF("Off"),
+    ONE("Repeat 1"),
+    ALL("Repeat All"),
+}
+
+enum class SubtitleSizePreset(val label: String, val textSizeSp: Float) {
+    SMALL("Small", 14f),
+    MEDIUM("Medium", 18f),
+    LARGE("Large", 22f),
+    EXTRA_LARGE("XL", 26f),
+}
+
+data class MediaStatsInfo(
+    val videoCodec: String? = null,
+    val width: Int = 0,
+    val height: Int = 0,
+    val frameRate: Float = 0f,
+    val videoBitrateKbps: Int = 0,
+    val audioCodec: String? = null,
+    val audioChannels: Int = 0,
+    val audioSampleRateHz: Int = 0,
+    val colorSpace: String? = null,
+)
+
 data class PlaybackState(
     val currentItem: VideoItem? = null,
     val isPlaying: Boolean = false,
@@ -115,4 +140,10 @@ data class PlaybackState(
     val activeAiModelId: String? = null,
     val aiStatusBadge: String = "AI · OFF",
     val aiErrorMessage: String? = null,
+    val repeatMode: RepeatMode = RepeatMode.OFF,
+    val audioBoostDb: Int = 0,
+    val abLoopStartMs: Long? = null,
+    val abLoopEndMs: Long? = null,
+    val mediaStats: MediaStatsInfo = MediaStatsInfo(),
+    val externalSubtitleUri: String? = null,
 )

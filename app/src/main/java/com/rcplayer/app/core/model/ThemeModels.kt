@@ -41,4 +41,6 @@ data class PlayerSettings(
     val scrubPreviewEnabled: Boolean = true,
     val activeAiModelId: String? = null,
     val aiStrengthPercent: Int = 80,
+    val subtitleSize: SubtitleSizePreset = SubtitleSizePreset.MEDIUM,
+    val backgroundAudioEnabled: Boolean = false,
 )

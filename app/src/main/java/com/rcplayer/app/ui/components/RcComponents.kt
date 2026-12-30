@@ -28,6 +28,7 @@ import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Lan
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -142,6 +143,7 @@ fun RcThumbnailFrame(
 
 enum class RcDestination(val label: String, val icon: ImageVector) {
     HOME("Home", Icons.Outlined.Home),
+    FAVORITES("Favorites", Icons.Outlined.StarOutline),
     LIBRARY("Network", Icons.Outlined.Lan),
     RECENT("Recent", Icons.Outlined.History),
     SETTINGS("Settings", Icons.Outlined.Settings),

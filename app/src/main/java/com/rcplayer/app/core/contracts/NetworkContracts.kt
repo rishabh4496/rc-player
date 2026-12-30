@@ -2,18 +2,25 @@ package com.rcplayer.app.core.contracts
 
 import com.rcplayer.app.core.model.CachedDirectoryListing
 import com.rcplayer.app.core.model.DiscoveredHost
+import com.rcplayer.app.core.model.FavoriteFolderBookmark
 import com.rcplayer.app.core.model.LocalShareServerState
 import com.rcplayer.app.core.model.NetworkEntry
 import com.rcplayer.app.core.model.NetworkHostProfile
 import com.rcplayer.app.core.model.VideoItem
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.emptyFlow
 
 interface NetworkProfileStore {
     val profilesFlow: Flow<List<NetworkHostProfile>>
+    val favoriteFoldersFlow: Flow<List<FavoriteFolderBookmark>>
+        get() = emptyFlow()
 
     suspend fun saveProfile(profile: NetworkHostProfile)
     suspend fun deleteProfile(profileId: String)
+    suspend fun toggleFavoriteHost(profileId: String) {}
+    suspend fun saveFavoriteFolder(bookmark: FavoriteFolderBookmark) {}
+    suspend fun deleteFavoriteFolder(bookmarkId: String) {}
 }
 
 interface NetworkDirectoryCache {

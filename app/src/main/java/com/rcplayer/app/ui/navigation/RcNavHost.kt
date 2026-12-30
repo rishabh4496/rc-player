@@ -106,6 +106,7 @@ fun RcNavHost(
                 modifier = contentModifier,
             )
 
+            RcDestination.FAVORITES,
             RcDestination.LIBRARY -> NetworkHubScreen(
                 viewModel = networkHubViewModel,
                 onOpenPlayer = openPlayer,
