@@ -47,6 +47,7 @@ import com.rcplayer.app.player.ai.MpvShaderParser
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 @OptIn(UnstableApi::class)
@@ -180,6 +181,8 @@ class RcPlaybackEngine(
     private var activeAiToken: Any? = null
     private val appContext = context.applicationContext
     private val audioEffects = AudioEffectsController(appContext)
+    private val audioDelayMs = AtomicInteger(0)
+    private val subtitleDelayMs = AtomicInteger(0)
     @Volatile
     private var decoderMode = DecoderMode.AUTO
     @Volatile
@@ -193,10 +196,10 @@ class RcPlaybackEngine(
     )
     override val stateFlow = state.asStateFlow()
 
-    private val renderersFactory = DefaultRenderersFactory(context)
-        .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
-        .setEnableDecoderFallback(true)
-        .setMediaCodecSelector(MediaCodecSelector { mimeType, requiresSecureDecoder, requiresTunneling ->
+    private val renderersFactory = AudioDelayRenderersFactory(context, audioDelayMs::get).apply {
+        setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+        setEnableDecoderFallback(true)
+        setMediaCodecSelector(MediaCodecSelector { mimeType, requiresSecureDecoder, requiresTunneling ->
             val decoders = MediaCodecUtil.getDecoderInfos(mimeType, requiresSecureDecoder, requiresTunneling)
             filterDecoderCandidates(
                 decoderMode,
@@ -207,6 +210,7 @@ class RcPlaybackEngine(
                 MediaCodecInfo::softwareOnly,
             )
         })
+    }
 
     val exoPlayer: ExoPlayer = ExoPlayer.Builder(context, renderersFactory)
         .setAudioAttributes(
@@ -220,7 +224,7 @@ class RcPlaybackEngine(
             DefaultMediaSourceFactory(
                 customMediaDataSourceFactory
                     ?: RoutingDataSourceFactory(smbDataSourceFactory, DefaultDataSource.Factory(context)),
-            ),
+            ).setSubtitleParserFactory(DelayAwareSubtitleParserFactory(subtitleDelayMs::get)),
         )
         .setLoadControl(
             DefaultLoadControl.Builder().setBufferDurationsMs(15_000, 45_000, 1_000, 2_000).build(),
@@ -479,13 +483,22 @@ class RcPlaybackEngine(
     }
 
     override fun setAudioDelayMs(delayMs: Int) = runOnPlayerThread {
-        // ExoPlayer exposes no audio-only timestamp offset; the sync value is available in state for UI controls.
-        state.update { it.copy(audioDelayMs = AudioEffectsController.clampDelayMs(delayMs)) }
+        val clamped = AudioEffectsController.clampDelayMs(delayMs)
+        audioDelayMs.set(clamped)
+        state.update { it.copy(audioDelayMs = clamped) }
     }
 
     override fun setSubtitleDelayMs(delayMs: Int) = runOnPlayerThread {
-        // Subtitle timing consumers can apply this shared offset through PlaybackState.
-        state.update { it.copy(subtitleDelayMs = AudioEffectsController.clampDelayMs(delayMs)) }
+        val clamped = AudioEffectsController.clampDelayMs(delayMs)
+        val changed = subtitleDelayMs.getAndSet(clamped) != clamped
+        state.update { it.copy(subtitleDelayMs = clamped) }
+        if (changed) {
+            val index = exoPlayer.currentMediaItemIndex
+            if (index in queue.indices && exoPlayer.currentMediaItem != null) {
+                // Repositioning refreshes cues already parsed ahead using the previous offset.
+                exoPlayer.seekTo(index, exoPlayer.currentPosition.coerceAtLeast(0L))
+            }
+        }
     }
 
     override fun setAbLoop(startMs: Long?, endMs: Long?) = runOnPlayerThread {

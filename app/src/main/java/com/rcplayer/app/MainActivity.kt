@@ -7,7 +7,9 @@ import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.os.Build
+import android.annotation.SuppressLint
 import android.os.Bundle
+import android.view.KeyEvent
 import android.util.Rational
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -36,6 +38,9 @@ import kotlinx.coroutines.flow.map
 
 class MainActivity : ComponentActivity() {
     private val container get() = (application as RcPlayerApplication).container
+    private val supportsPictureInPicture: Boolean
+        get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
 
     private var playerVisibleState by mutableStateOf(false)
     private var backgroundAudioAllowed = false
@@ -116,13 +121,33 @@ class MainActivity : ComponentActivity() {
                         shortcutTargetState = null
                         shortcutHostIdState = null
                     },
-                    onEnterPip = { enterPipMode() },
+                    onEnterPip = if (supportsPictureInPicture) ::enterPipMode else null,
                     onPickExternalSubtitle = {
                         pickSubtitleLauncher.launch(arrayOf("application/x-subrip", "text/vtt", "text/*", "*/*"))
                     },
                 )
             }
         }
+    }
+
+    // Handled here rather than in Compose: in touch mode nothing on the player has focus.
+    @SuppressLint("RestrictedApi") // lint false positive on Activity.dispatchKeyEvent
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (!playerVisibleState) return super.dispatchKeyEvent(event)
+        val engine = container.playbackEngine
+        val playing = engine.stateFlow.value.isPlaying
+        val action: () -> Unit = when (event.keyCode) {
+            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_HEADSETHOOK -> engine::playPause
+            KeyEvent.KEYCODE_MEDIA_PLAY -> { { if (!playing) engine.playPause() } }
+            KeyEvent.KEYCODE_MEDIA_PAUSE -> { { if (playing) engine.playPause() } }
+            KeyEvent.KEYCODE_MEDIA_REWIND -> { { engine.seekBy(-10_000) } }
+            KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> { { engine.seekBy(10_000) } }
+            KeyEvent.KEYCODE_MEDIA_PREVIOUS -> { { engine.previous() } }
+            KeyEvent.KEYCODE_MEDIA_NEXT -> { { engine.next() } }
+            else -> return super.dispatchKeyEvent(event)
+        }
+        if (event.action == KeyEvent.ACTION_UP) action()
+        return true
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -216,15 +241,13 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun updateAutoPipParams(autoEnter: Boolean) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-            packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
-        ) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && supportsPictureInPicture) {
             runCatching { setPictureInPictureParams(buildPipParams(autoEnter)) }
         }
     }
 
     private fun enterPipMode() {
-        if (packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
+        if (supportsPictureInPicture) {
             runCatching { enterPictureInPictureMode(buildPipParams(autoEnter = true)) }
         }
     }

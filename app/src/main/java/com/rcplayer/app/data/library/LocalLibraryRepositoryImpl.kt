@@ -3,6 +3,7 @@ package com.rcplayer.app.data.library
 import android.content.ContentResolver
 import android.content.ContentUris
 import android.content.Intent
+import android.content.SharedPreferences
 import android.net.Uri
 import android.provider.MediaStore.Video.Media
 import android.provider.OpenableColumns
@@ -37,21 +38,25 @@ internal fun mergeLibrary(
 class LocalLibraryRepositoryImpl(
     private val contentResolver: ContentResolver,
     private val settingsStore: SettingsStore,
+    private val preferences: SharedPreferences,
 ) : MediaLibraryRepository {
     private val local = MutableStateFlow<List<VideoItem>>(emptyList())
     private val recent = MutableStateFlow<List<VideoItem>>(emptyList())
+    private var recentLoaded = false
     private val imports = mutableMapOf<String, VideoItem>()
     private val mutex = Mutex()
     override val localVideosFlow = local.asStateFlow()
     override val recentVideosFlow = recent.asStateFlow()
 
     override suspend fun refreshLocalVideos() = withContext(Dispatchers.IO) {
+        restorePersistedImports()
         val scanned = try {
             queryVideos()
         } catch (_: SecurityException) {
             emptyList()
         }
         mutex.withLock {
+            loadRecent()
             local.value = mergeLibrary(
                 scanned, imports.values.toList(), recent.value, settingsStore.resumePositionsFlow.first(),
             )
@@ -91,6 +96,7 @@ class LocalLibraryRepositoryImpl(
     }
 
     override suspend fun importLocalUris(uris: List<Uri>) = withContext(Dispatchers.IO) {
+        restorePersistedImports()
         val added = uris.distinct().filter { it.scheme == ContentResolver.SCHEME_CONTENT }.mapNotNull { uri ->
             try {
                 contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -99,15 +105,14 @@ class LocalLibraryRepositoryImpl(
             }
             try {
                 readDocument(uri)
-            } catch (_: SecurityException) {
-                null
-            } catch (_: IllegalArgumentException) {
+            } catch (_: Exception) {
                 null
             }
         }
         mutex.withLock {
             val positions = settingsStore.resumePositionsFlow.first()
             added.associateByTo(imports) { it.id }
+            persistImportedUris()
             local.value = mergeLibrary(local.value, added, recent.value, positions)
             val byId = local.value.associateBy { it.id }
             added.map { byId.getValue(it.id) }
@@ -131,14 +136,79 @@ class LocalLibraryRepositoryImpl(
 
     override suspend fun recordPlayback(item: VideoItem, positionMs: Long) = withContext(Dispatchers.IO) {
         mutex.withLock {
+            loadRecent()
             val played = item.copy(lastPositionMs = positionMs.coerceAtLeast(0), lastPlayedEpochMs = System.currentTimeMillis())
             settingsStore.saveResumePosition(item.id, played.lastPositionMs)
             recent.value = (listOf(played) + recent.value.filterNot { it.id == item.id })
                 .sortedByDescending { it.lastPlayedEpochMs }
+            preferences.edit().putString(KEY_RECENT, LibraryPersistenceCodec.encodeVideoItems(recent.value)).apply()
             local.value = local.value.map {
                 if (it.id == item.id) it.copy(lastPositionMs = played.lastPositionMs, lastPlayedEpochMs = played.lastPlayedEpochMs)
                 else it
             }
         }
+    }
+
+    // Call under the mutex and off the main thread: first read of the preferences file blocks.
+    private fun loadRecent() {
+        if (recentLoaded) return
+        recent.value = LibraryPersistenceCodec.decodeVideoItems(preferences.getString(KEY_RECENT, null).orEmpty())
+        recentLoaded = true
+    }
+
+    private suspend fun restorePersistedImports() = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val savedUris = LibraryPersistenceCodec.decodeStringList(
+                preferences.getString(KEY_IMPORTED_URIS, null).orEmpty(),
+            ).distinct().filter { uri ->
+                runCatching { Uri.parse(uri).scheme == ContentResolver.SCHEME_CONTENT }.getOrDefault(false)
+            }
+            val permittedUris = try {
+                contentResolver.persistedUriPermissions
+                    .asSequence()
+                    .filter { it.isReadPermission }
+                    .map { it.uri.toString() }
+                    .toSet()
+            } catch (_: SecurityException) {
+                return@withLock
+            }
+            val restored = savedUris.asSequence()
+                .filter { it in permittedUris }
+                .mapNotNull { rawUri ->
+                    try {
+                        readDocument(Uri.parse(rawUri))
+                    } catch (_: Exception) {
+                        null
+                    }
+                }
+                .toList()
+            // Drop revoked grants only; a failed read (provider busy, card ejected) is retried next refresh.
+            val (kept, revoked) = savedUris.partition { it in permittedUris }
+            revoked.forEach(imports::remove)
+            restored.forEach { imports.putIfAbsent(it.id, it) }
+            preferences.edit()
+                .putString(KEY_IMPORTED_URIS, LibraryPersistenceCodec.encodeStringList(kept))
+                .apply()
+        }
+    }
+
+    private fun persistImportedUris() {
+        val permittedUris = try {
+            contentResolver.persistedUriPermissions
+                .asSequence()
+                .filter { it.isReadPermission }
+                .map { it.uri.toString() }
+                .toSet()
+        } catch (_: SecurityException) {
+            emptySet()
+        }
+        val previous = LibraryPersistenceCodec.decodeStringList(preferences.getString(KEY_IMPORTED_URIS, null).orEmpty())
+        val saved = (previous + imports.values.map { it.uri }).distinct().filter { it in permittedUris }
+        preferences.edit().putString(KEY_IMPORTED_URIS, LibraryPersistenceCodec.encodeStringList(saved)).apply()
+    }
+
+    private companion object {
+        const val KEY_RECENT = "recent_videos"
+        const val KEY_IMPORTED_URIS = "imported_uris"
     }
 }

@@ -371,7 +371,11 @@ private fun LazyGridScope.videoRows(
     items(videos, key = { it.id }) { video ->
         val p = RcTheme.palette
         val compactGrid = rememberDeviceLayoutProfile().gridColumns >= 2
-        MediaCard {
+        val play = {
+            viewModel.playVideo(video, videos)
+            onOpenPlayer()
+        }
+        MediaCard(Modifier.clickable(onClick = play)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Thumbnail(video, state.thumbnails[video.id], viewModel)
                 Column(Modifier.weight(1f).padding(start = 8.dp)) {
@@ -385,18 +389,12 @@ private fun LazyGridScope.videoRows(
                     }
                 }
                 if (!compactGrid) {
-                    PlaybackActions({
-                        viewModel.playVideo(video, videos)
-                        onOpenPlayer()
-                    }, { viewModel.enqueueVideo(video) })
+                    PlaybackActions(play, { viewModel.enqueueVideo(video) })
                 }
             }
             if (compactGrid) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    PlaybackActions({
-                        viewModel.playVideo(video, videos)
-                        onOpenPlayer()
-                    }, { viewModel.enqueueVideo(video) })
+                    PlaybackActions(play, { viewModel.enqueueVideo(video) })
                 }
             }
         }

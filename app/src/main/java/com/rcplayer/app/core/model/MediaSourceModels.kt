@@ -92,7 +92,7 @@ data class PlaybackQueue(
 
 enum class ResizeMode(val label: String) {
     FIT("Fit"),
-    FILL("Fill"),
+    FILL("Fill (crop)"),
     ZOOM("Zoom"),
     CINEMA_21_9("21:9"),
     STRETCH("Stretch"),
@@ -134,7 +134,7 @@ data class MediaStatsInfo(
 enum class DecoderMode(val label: String) {
     AUTO("Auto (HW+)"),
     HARDWARE("HW Only"),
-    SOFTWARE_FFMPEG("SW / FFmpeg"),
+    SOFTWARE_FFMPEG("Software"),
 }
 
 enum class EqPreset(val label: String, val bandLevelsMb: List<Int>) {
@@ -142,7 +142,7 @@ enum class EqPreset(val label: String, val bandLevelsMb: List<Int>) {
     CINEMA("Cinema", listOf(350, 150, 0, 200, 300)),
     VOICE("Voice", listOf(-200, 150, 450, 350, 100)),
     BASS("Bass", listOf(500, 300, 0, 50, 100)),
-    NIGHT("Night DRC", listOf(-150, 100, 300, 200, -100)),
+    NIGHT("Night EQ", listOf(-150, 100, 300, 200, -100)),
     CUSTOM("Custom", listOf(0, 0, 0, 0, 0)),
 }
 

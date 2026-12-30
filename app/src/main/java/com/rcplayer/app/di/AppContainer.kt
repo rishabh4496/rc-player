@@ -99,7 +99,11 @@ class AppContainer(appContext: Context) {
         defaultDataSourceFactory = DefaultDataSource.Factory(context),
     )
 
-    val mediaLibraryRepository = LocalLibraryRepositoryImpl(context.contentResolver, settingsStore)
+    val mediaLibraryRepository = LocalLibraryRepositoryImpl(
+        context.contentResolver,
+        settingsStore,
+        context.getSharedPreferences("rc_library", Context.MODE_PRIVATE),
+    )
     val thumbnailProvider = ThumbnailCacheManager(context)
     val hdrCapabilityChecker = AndroidHdrCapabilityChecker(context)
     val aiModelManager = AiModelManagerImpl(context, appScope)

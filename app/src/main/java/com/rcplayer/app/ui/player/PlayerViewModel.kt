@@ -180,8 +180,9 @@ class PlayerViewModel(
     }
 
     fun cycleResizeMode() {
-        val modes = ResizeMode.entries
-        playbackEngine.setResizeMode(modes[(playbackEngine.stateFlow.value.resizeMode.ordinal + 1) % modes.size])
+        // ZOOM renders like FILL; it stays for the pinch gesture but is skipped here.
+        val modes = ResizeMode.entries - ResizeMode.ZOOM
+        playbackEngine.setResizeMode(modes[(modes.indexOf(playbackEngine.stateFlow.value.resizeMode) + 1) % modes.size])
     }
 
     fun setResizeMode(mode: ResizeMode) = playbackEngine.setResizeMode(mode)

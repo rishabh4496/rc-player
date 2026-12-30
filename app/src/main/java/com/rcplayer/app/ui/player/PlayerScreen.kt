@@ -6,12 +6,14 @@ import android.media.AudioManager
 import android.graphics.BitmapFactory
 import android.provider.Settings
 import android.util.TypedValue
+import android.view.KeyEvent as AndroidKeyEvent
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.*
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -31,6 +33,12 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.KeyEvent
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -85,6 +93,13 @@ fun PlayerScreen(
     val p = RcTheme.palette
     var picker by remember { mutableStateOf<Picker?>(null) }
     val showPicker: (Picker) -> Unit = { picker = it }
+    BackHandler(enabled = picker != null || state.isQueueDrawerOpen || state.isControlsLocked) {
+        when {
+            picker != null -> picker = null
+            state.isQueueDrawerOpen -> viewModel.toggleQueueDrawer()
+            state.isControlsLocked -> viewModel.toggleControlsLock()
+        }
+    }
     if (wide) {
         Landscape(state, viewModel, exoPlayer, onBack, onRequestToggleOrientation, onOpenSettingsLab,
             picker != null, showPicker, modifier, onEnterPip)
@@ -158,38 +173,52 @@ fun PlayerScreen(
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
 private fun Video(exo: ExoPlayer?, mode: ResizeMode, subtitleStyle: SubtitleStyleConfig) {
-    AndroidView(
-        modifier = Modifier.fillMaxSize(),
-        factory = { context ->
-            // PlayerView's default surface_type is surface_view, required for HDR output.
-            PlayerView(context).apply { useController = false }
-        },
-        onRelease = { it.player = null },
-        update = { view ->
-            if (view.player !== exo) view.player = exo
-            view.resizeMode = when (mode) {
-                ResizeMode.FIT -> AspectRatioFrameLayout.RESIZE_MODE_FIT
-                ResizeMode.FILL -> AspectRatioFrameLayout.RESIZE_MODE_FILL
-                ResizeMode.ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                ResizeMode.CINEMA_21_9 -> AspectRatioFrameLayout.RESIZE_MODE_FIXED_WIDTH
-                ResizeMode.STRETCH -> AspectRatioFrameLayout.RESIZE_MODE_FILL
-            }
-            view.subtitleView?.apply {
-                setFixedTextSize(TypedValue.COMPLEX_UNIT_SP, subtitleStyle.sizePreset.textSizeSp)
-                setStyle(
-                    CaptionStyleCompat(
-                        subtitleStyle.textColorArgb.toInt(),
-                        PlatformColor.argb((subtitleStyle.backgroundOpacity * 255).roundToInt(), 0, 0, 0),
-                        PlatformColor.TRANSPARENT,
-                        if (subtitleStyle.edgeOutline) CaptionStyleCompat.EDGE_TYPE_OUTLINE else CaptionStyleCompat.EDGE_TYPE_NONE,
-                        subtitleStyle.textColorArgb.toInt(),
-                        null,
-                    ),
-                )
-                setBottomPaddingFraction(subtitleStyle.bottomPaddingFraction)
-            }
-        },
-    )
+    BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        val cinema = mode == ResizeMode.CINEMA_21_9
+        val cinemaRatio = 21f / 9f
+        val playerModifier = if (cinema) {
+            val width = cinema21_9PlayerWidth(maxWidth, maxHeight)
+            Modifier.width(width).aspectRatio(cinemaRatio)
+        } else {
+            Modifier.fillMaxSize()
+        }
+        AndroidView(
+            modifier = playerModifier,
+            factory = { context ->
+                // PlayerView's default surface_type is surface_view, required for HDR output.
+                PlayerView(context).apply { useController = false }
+            },
+            onRelease = { it.player = null },
+            update = { view ->
+                if (view.player !== exo) view.player = exo
+                view.resizeMode = playerViewResizeMode(mode)
+                view.subtitleView?.apply {
+                    setFixedTextSize(TypedValue.COMPLEX_UNIT_SP, subtitleStyle.sizePreset.textSizeSp)
+                    setStyle(
+                        CaptionStyleCompat(
+                            subtitleStyle.textColorArgb.toInt(),
+                            PlatformColor.argb((subtitleStyle.backgroundOpacity * 255).roundToInt(), 0, 0, 0),
+                            PlatformColor.TRANSPARENT,
+                            if (subtitleStyle.edgeOutline) CaptionStyleCompat.EDGE_TYPE_OUTLINE else CaptionStyleCompat.EDGE_TYPE_NONE,
+                            subtitleStyle.textColorArgb.toInt(),
+                            null,
+                        ),
+                    )
+                    setBottomPaddingFraction(subtitleStyle.bottomPaddingFraction)
+                }
+            },
+        )
+    }
+}
+
+internal fun cinema21_9PlayerWidth(maxWidth: androidx.compose.ui.unit.Dp, maxHeight: androidx.compose.ui.unit.Dp) =
+    minOf(maxWidth, maxHeight * (21f / 9f))
+
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+internal fun playerViewResizeMode(mode: ResizeMode): Int = when (mode) {
+    ResizeMode.FIT -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+    ResizeMode.FILL, ResizeMode.CINEMA_21_9, ResizeMode.ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+    ResizeMode.STRETCH -> AspectRatioFrameLayout.RESIZE_MODE_FILL
 }
 
 private data class GestureHint(
@@ -461,6 +490,8 @@ private fun Landscape(
     val playback = state.playback
     var visible by remember { mutableStateOf(true) }
     var interaction by remember { mutableIntStateOf(0) }
+    val hiddenControlsFocusRequester = remember { FocusRequester() }
+    val playFocusRequester = remember { FocusRequester() }
     val locked = state.isControlsLocked
     val drawer = state.isQueueDrawerOpen
     val canHide = playback.isPlaying && playback.errorMessage == null && !locked &&
@@ -471,10 +502,45 @@ private fun Landscape(
             visible = false
         }
     }
-    BackHandler(locked || drawer) {
-        if (drawer) vm.toggleQueueDrawer()
+    LaunchedEffect(visible, locked, drawer, picking, playback.errorMessage) {
+        if (visible && !locked && !drawer && !picking && playback.errorMessage == null) {
+            playFocusRequester.requestFocus()
+        } else if (!visible) {
+            hiddenControlsFocusRequester.requestFocus()
+        }
     }
-    Box(modifier.fillMaxSize().background(Color.Black).pointerInput(Unit) {
+    val hiddenControlsKeys = Modifier
+        .focusRequester(hiddenControlsFocusRequester)
+        .onPreviewKeyEvent { event ->
+            val keyCode = event.nativeKeyEvent.keyCode
+            val isDpadKey = keyCode in setOf(
+                AndroidKeyEvent.KEYCODE_DPAD_LEFT,
+                AndroidKeyEvent.KEYCODE_DPAD_RIGHT,
+                AndroidKeyEvent.KEYCODE_DPAD_UP,
+                AndroidKeyEvent.KEYCODE_DPAD_DOWN,
+                AndroidKeyEvent.KEYCODE_DPAD_CENTER,
+                AndroidKeyEvent.KEYCODE_ENTER,
+                AndroidKeyEvent.KEYCODE_NUMPAD_ENTER,
+            )
+            if (visible) {
+                if (isDpadKey && event.type == KeyEventType.KeyDown) interaction++
+                return@onPreviewKeyEvent false
+            }
+            if (!isDpadKey) return@onPreviewKeyEvent false
+            if (event.type == KeyEventType.KeyUp) {
+                when (keyCode) {
+                    AndroidKeyEvent.KEYCODE_DPAD_LEFT -> vm.seekBy(-10_000)
+                    AndroidKeyEvent.KEYCODE_DPAD_RIGHT -> vm.seekBy(10_000)
+                    AndroidKeyEvent.KEYCODE_DPAD_CENTER,
+                    AndroidKeyEvent.KEYCODE_ENTER,
+                    AndroidKeyEvent.KEYCODE_NUMPAD_ENTER -> vm.togglePlayPause()
+                }
+                visible = true
+            }
+            true
+        }
+        .focusable(enabled = !visible)
+    Box(modifier.fillMaxSize().background(Color.Black).then(hiddenControlsKeys).pointerInput(Unit) {
         awaitEachGesture {
             awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
             interaction++
@@ -509,7 +575,7 @@ private fun Landscape(
                     Action(Icons.Default.FullscreenExit, "Portrait", rotate)
                 }
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    if (playback.errorMessage == null) Transport(state, vm)
+                    if (playback.errorMessage == null) Transport(state, vm, playFocusRequester)
                 }
                 Timeline(state, vm)
                 Tools(state, vm, pick, true)
@@ -588,14 +654,16 @@ private fun Action(icon: ImageVector, label: String, click: () -> Unit, enabled:
 }
 
 @Composable
-private fun Transport(state: PlayerUiState, vm: PlayerViewModel) {
+private fun Transport(state: PlayerUiState, vm: PlayerViewModel, playFocusRequester: FocusRequester? = null) {
     val p = RcTheme.palette
     val buttonSize = rememberDeviceLayoutProfile().playerControlButtonSize
-    Row(Modifier.widthIn(max = 440.dp).fillMaxWidth().heightIn(min = 60.dp),
+    Row(Modifier.widthIn(max = 440.dp).fillMaxWidth().heightIn(min = 60.dp).focusGroup(),
         horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
         Action(Icons.Default.Replay10, "Back 10 seconds", { vm.seekBy(-10000) })
         Action(Icons.Default.SkipPrevious, "Previous", vm::playPrevious, state.queue.hasPrevious)
-        FilledIconButton(onClick = vm::togglePlayPause, modifier = Modifier.size(buttonSize),
+        val playButtonModifier = if (playFocusRequester == null) Modifier.size(buttonSize)
+            else Modifier.size(buttonSize).focusRequester(playFocusRequester)
+        FilledIconButton(onClick = vm::togglePlayPause, modifier = playButtonModifier,
             colors = IconButtonDefaults.filledIconButtonColors(containerColor = p.accent, contentColor = p.onAccent)) {
             when {
                 state.playback.isBuffering -> CircularProgressIndicator(
@@ -726,7 +794,7 @@ private fun Tools(state: PlayerUiState, vm: PlayerViewModel, pick: (Picker) -> U
         state.sleepTimerRemainingSec != null -> "zz ${shortTimestamp(state.sleepTimerRemainingSec * 1_000L)}"
         else -> "Sleep"
     }
-    Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 5.dp).focusGroup(), verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Tool(playback.resizeMode.label, Icons.Default.AspectRatio, wide, vm::cycleResizeMode)

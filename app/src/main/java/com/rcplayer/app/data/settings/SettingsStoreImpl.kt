@@ -67,11 +67,45 @@ class InMemorySettingsPersistence : SettingsPersistence {
 
 private val Context.playerData by preferencesDataStore("rc_player")
 
+/** Storage for SMB secrets. A null value in [write] removes the key. */
+private interface SecretVault {
+    fun getString(key: String): String?
+    fun write(puts: Map<String, String>, removes: List<String>): Boolean
+}
+
+private class PrefsSecretVault(private val prefs: SharedPreferences) : SecretVault {
+    override fun getString(key: String): String? = prefs.getString(key, null)
+
+    override fun write(puts: Map<String, String>, removes: List<String>): Boolean {
+        val editor = prefs.edit()
+        removes.forEach { editor.remove(it) }
+        puts.forEach { (key, value) -> editor.putString(key, value) }
+        return editor.commit()
+    }
+}
+
+/**
+ * Used only when the Keystore cannot open EncryptedSharedPreferences. Existing plaintext
+ * entries stay readable, but new writes live in memory for this session and never reach disk.
+ */
+private class SessionOnlySecretVault(private val legacy: SharedPreferences) : SecretVault {
+    private val overlay = HashMap<String, String?>() // a null value marks a removed key
+
+    @Synchronized override fun getString(key: String): String? =
+        if (overlay.containsKey(key)) overlay[key] else legacy.getString(key, null)
+
+    @Synchronized override fun write(puts: Map<String, String>, removes: List<String>): Boolean {
+        removes.forEach { overlay[it] = null }
+        overlay.putAll(puts)
+        return true
+    }
+}
+
 class DataStoreSettingsPersistence(context: Context) : SettingsPersistence {
     private val app = context.applicationContext
     override val data = app.playerData.data
 
-    private val secrets: SharedPreferences by lazy {
+    private val secrets: SecretVault by lazy {
         val fallback = app.getSharedPreferences("rc_smb_private", Context.MODE_PRIVATE)
         val encrypted = try {
             val key = MasterKey.Builder(app).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build()
@@ -85,7 +119,8 @@ class DataStoreSettingsPersistence(context: Context) : SettingsPersistence {
             if (app.getSharedPreferences("rc_smb_encrypted", Context.MODE_PRIVATE).all.isNotEmpty()) {
                 throw failure
             }
-            return@lazy fallback
+            // Never write new passwords to plaintext; keep them in memory for this session.
+            return@lazy SessionOnlySecretVault(fallback)
         }
         val pending = fallback.all
         if (pending.isNotEmpty()) {
@@ -94,7 +129,7 @@ class DataStoreSettingsPersistence(context: Context) : SettingsPersistence {
             check(editor.commit()) { "Failed to migrate SMB credentials" }
             check(fallback.edit().clear().commit()) { "Failed to clear migrated SMB credentials" }
         }
-        encrypted
+        PrefsSecretVault(encrypted)
     }
 
     override suspend fun edit(block: (MutablePreferences) -> Unit) {
@@ -102,20 +137,21 @@ class DataStoreSettingsPersistence(context: Context) : SettingsPersistence {
     }
 
     override fun credentials(key: String): SmbCredentials? {
-        val user = secrets.getString("user:$key", null) ?: return null
-        return SmbCredentials(user, secrets.getString("pass:$key", "").orEmpty(),
-            secrets.getString("domain:$key", "").orEmpty())
+        val user = secrets.getString("user:$key") ?: return null
+        return SmbCredentials(user, secrets.getString("pass:$key").orEmpty(),
+            secrets.getString("domain:$key").orEmpty())
     }
 
     override fun putCredentials(key: String, value: SmbCredentials?) {
-        val editor = secrets.edit()
-        if (value == null) {
-            editor.remove("user:$key").remove("pass:$key").remove("domain:$key")
+        val ok = if (value == null) {
+            secrets.write(emptyMap(), listOf("user:$key", "pass:$key", "domain:$key"))
         } else {
-            editor.putString("user:$key", value.username).putString("pass:$key", value.password)
-                .putString("domain:$key", value.domain)
+            secrets.write(
+                mapOf("user:$key" to value.username, "pass:$key" to value.password, "domain:$key" to value.domain),
+                emptyList(),
+            )
         }
-        check(editor.commit()) { "Failed to persist SMB credentials" }
+        check(ok) { "Failed to persist SMB credentials" }
     }
 }
 

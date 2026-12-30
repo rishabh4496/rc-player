@@ -62,21 +62,32 @@ class RcLocalShareServerImpl(
             session = active
             thread(name = "RC Player HTTP", isDaemon = true) { active.acceptClients() }
             val name = deviceName()
-            runCatching { advertise(name, socket.localPort) }
             state.value = LocalShareServerState(
                 isRunning = true, shareUrl = "http://${address.hostAddress}:${socket.localPort}",
                 deviceName = name, port = socket.localPort, sharedVideoCount = videos.size,
             )
+            // URL sharing is already live, so a discovery failure only adds a warning.
+            runCatching { advertise(name, socket.localPort) { reason -> discoveryFailed(active, reason) } }
+                .onFailure { discoveryFailed(active, it.message ?: it.javaClass.simpleName) }
         } catch (error: Exception) {
             stop()
             state.value = LocalShareServerState(errorMessage = error.message ?: "Could not start sharing")
         }
     }
 
-    private fun advertise(name: String, port: Int) {
-        val manager = app?.getSystemService(NsdManager::class.java) ?: return
+    @Synchronized private fun discoveryFailed(owner: Session, reason: String) {
+        if (session !== owner) return // late callback from a stopped or replaced session
+        state.value = state.value.copy(
+            errorMessage = "Sharing works at the URL above, but auto-discovery failed: $reason",
+        )
+    }
+
+    private fun advertise(name: String, port: Int, onFailure: (String) -> Unit) {
+        val context = app ?: return
+        val manager = context.getSystemService(NsdManager::class.java)
+            ?: return onFailure("this device has no network service discovery")
         val listener = object : NsdManager.RegistrationListener {
-            override fun onRegistrationFailed(info: NsdServiceInfo, code: Int) {}
+            override fun onRegistrationFailed(info: NsdServiceInfo, code: Int) = onFailure("NSD error $code")
             override fun onUnregistrationFailed(info: NsdServiceInfo, code: Int) {}
             override fun onServiceRegistered(info: NsdServiceInfo) {}
             override fun onServiceUnregistered(info: NsdServiceInfo) {}
