@@ -21,7 +21,7 @@ class SmbRepositoryImpl(
             adapter.listDirectory(config, relativePath).getOrThrow()
                 .filter { entry ->
                     if (entry.isDirectory) entry.name != "." && entry.name != ".."
-                    else entry.name.substringAfterLast('.', "").lowercase() in extensions
+                    else entry.name.substringAfterLast('.', missingDelimiterValue = "").lowercase() in extensions
                 }
                 .sortedWith(compareByDescending<SmbEntry> { it.isDirectory }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name })
         }

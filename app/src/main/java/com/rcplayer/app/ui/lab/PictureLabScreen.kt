@@ -21,6 +21,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -40,7 +41,7 @@ fun SettingsPictureLabScreen(
     val wide = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     Column(
         modifier.fillMaxSize().background(Brush.verticalGradient(listOf(p.canvasStart, p.canvasEnd)))
-            .safeDrawingPadding().padding(horizontal = 16.dp),
+            .padding(horizontal = 16.dp),
     ) {
         Row(Modifier.fillMaxWidth().heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically) {
             if (onBack != null) IconButton(onClick = onBack) {
@@ -107,9 +108,23 @@ private fun Options(state: SettingsLabUiState, vm: PictureLabViewModel, manage: 
             ) {
                 Box(Modifier.fillMaxWidth().height(34.dp).background(Brush.linearGradient(colors), shape),
                     contentAlignment = Alignment.Center) {
-                    if (selected) Icon(Icons.Default.Check, null, tint = Color.White)
+                    if (selected) {
+                        Box(
+                            Modifier.size(20.dp).clip(RoundedCornerShape(10.dp))
+                                .background(Color.Black.copy(alpha = 0.6f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Default.Check, null, tint = Color.White, modifier = Modifier.size(14.dp))
+                        }
+                    }
                 }
-                Text(theme.displayName, color = if (selected) p.accent else p.textPrimary, fontSize = 11.sp)
+                Text(
+                    theme.displayName,
+                    color = if (selected) p.accent else p.textPrimary,
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
     }

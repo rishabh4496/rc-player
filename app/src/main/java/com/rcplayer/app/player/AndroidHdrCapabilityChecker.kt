@@ -7,12 +7,15 @@ import android.media.MediaCodecList
 import android.os.Build
 import android.view.Display
 import android.view.Display.HdrCapabilities
+import androidx.annotation.OptIn
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.util.UnstableApi
 import com.rcplayer.app.core.contracts.HdrCapabilityChecker
 import com.rcplayer.app.core.model.DeviceHdrCapabilities
 import com.rcplayer.app.core.model.HdrFormat
 import com.rcplayer.app.core.model.HdrFormat.*
 
+@OptIn(UnstableApi::class)
 class AndroidHdrCapabilityChecker(private val context: Context) : HdrCapabilityChecker {
     @Suppress("DEPRECATION")
     override fun inspectDeviceCapabilities(): DeviceHdrCapabilities {
@@ -66,6 +69,7 @@ class AndroidHdrCapabilityChecker(private val context: Context) : HdrCapabilityC
 }
 
 // Profile numbers overlap across codecs. Plain 10-bit profiles carry HLG without HDR metadata.
+@OptIn(UnstableApi::class)
 internal fun decoderFormats(mime: String, profile: Int): Set<HdrFormat> {
     val tenBit = setOf(HLG)
     val staticHdr = setOf(HLG, HDR10)

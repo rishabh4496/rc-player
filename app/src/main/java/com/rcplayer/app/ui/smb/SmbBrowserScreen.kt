@@ -107,7 +107,7 @@ fun SmbBrowserScreen(
             }
             fullRow { MediaFilter(state.searchQuery, "Filter folders or videos", viewModel::updateSearchQuery) }
         }
-        if (state.isLoading) fullRow { LinearProgressIndicator(color = p.accent, trackColor = p.border) }
+        if (state.isLoading) fullRow { LinearProgressIndicator(Modifier.fillMaxWidth(), color = p.accent, trackColor = p.border) }
         state.errorMessage?.let { message ->
             fullRow {
                 MediaCard {
@@ -115,6 +115,17 @@ fun SmbBrowserScreen(
                         Text(message, Modifier.weight(1f), color = p.error)
                         TextButton(onClick = viewModel::retry) { Text("Retry", color = p.accent) }
                     }
+                }
+            }
+        }
+        if (active != null && state.entries.isEmpty() && !state.isLoading && state.errorMessage == null) {
+            fullRow {
+                MediaCard {
+                    Text(
+                        if (state.searchQuery.isNotBlank()) "No matching items" else "Empty folder",
+                        color = p.textMuted,
+                        fontSize = 13.sp,
+                    )
                 }
             }
         }
@@ -148,13 +159,13 @@ fun SmbBrowserScreen(
 @Composable
 private fun ShareDialog(existing: SmbShareConfig?, dismiss: () -> Unit, connect: (SmbShareConfig) -> Unit) {
     val p = RcTheme.palette
-    var name by remember { mutableStateOf(existing?.displayName.orEmpty()) }
-    var host by remember { mutableStateOf(existing?.host.orEmpty()) }
-    var share by remember { mutableStateOf(existing?.shareName.orEmpty()) }
-    var port by remember { mutableStateOf((existing?.port ?: 445).toString()) }
-    var username by remember { mutableStateOf(existing?.username.orEmpty()) }
-    var password by remember { mutableStateOf(existing?.password.orEmpty()) }
-    var domain by remember { mutableStateOf(existing?.domain.orEmpty()) }
+    var name by rememberSaveable(existing?.id) { mutableStateOf(existing?.displayName.orEmpty()) }
+    var host by rememberSaveable(existing?.id) { mutableStateOf(existing?.host.orEmpty()) }
+    var share by rememberSaveable(existing?.id) { mutableStateOf(existing?.shareName.orEmpty()) }
+    var port by rememberSaveable(existing?.id) { mutableStateOf((existing?.port ?: 445).toString()) }
+    var username by rememberSaveable(existing?.id) { mutableStateOf(existing?.username.orEmpty()) }
+    var password by rememberSaveable(existing?.id) { mutableStateOf(existing?.password.orEmpty()) }
+    var domain by rememberSaveable(existing?.id) { mutableStateOf(existing?.domain.orEmpty()) }
     val valid = name.isNotBlank() && host.isNotBlank() && share.isNotBlank() && (port.toIntOrNull() ?: 0) in 1..65535
     AlertDialog(
         onDismissRequest = dismiss,

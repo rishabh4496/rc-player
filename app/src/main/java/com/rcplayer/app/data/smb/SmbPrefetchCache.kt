@@ -15,6 +15,7 @@ class SmbPrefetchCache(
     private var totalBytes = 0L
 
     suspend fun prefetch(uri: String, openHandle: () -> SmbFileHandle): Boolean = withContext(Dispatchers.IO) {
+        if (synchronized(entries) { entries.containsKey(uri) }) return@withContext true
         val prefix = try {
             openHandle().use { handle ->
                 val length = handle.length

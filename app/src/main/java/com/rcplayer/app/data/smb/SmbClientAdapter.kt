@@ -21,6 +21,7 @@ import java.net.ConnectException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
 interface SmbFileHandle : Closeable {
     val length: Long
@@ -39,10 +40,16 @@ internal fun Throwable.asSmbFailure(): SmbOperationException {
         val error = when (cause) {
             is CancellationException -> throw cause
             is SmbOperationException -> return cause
-            is ConnectException, is SocketTimeoutException, is UnknownHostException -> SmbError.HostUnreachable
+            is ConnectException, is SocketTimeoutException, is UnknownHostException, is TimeoutException -> SmbError.HostUnreachable
             is SMBApiException -> when (cause.status) {
-                NtStatus.STATUS_LOGON_FAILURE, NtStatus.STATUS_ACCESS_DENIED -> SmbError.AuthFailed
-                NtStatus.STATUS_BAD_NETWORK_NAME, NtStatus.STATUS_OBJECT_NAME_NOT_FOUND -> SmbError.ShareNotFound
+                NtStatus.STATUS_LOGON_FAILURE,
+                NtStatus.STATUS_ACCESS_DENIED,
+                NtStatus.STATUS_ACCOUNT_DISABLED,
+                NtStatus.STATUS_LOGON_TYPE_NOT_GRANTED -> SmbError.AuthFailed
+                NtStatus.STATUS_BAD_NETWORK_NAME,
+                NtStatus.STATUS_OBJECT_NAME_NOT_FOUND,
+                NtStatus.STATUS_OBJECT_PATH_NOT_FOUND,
+                NtStatus.STATUS_NO_SUCH_FILE -> SmbError.ShareNotFound
                 else -> continue
             }
             is IOException -> {
@@ -115,13 +122,16 @@ class SmbjClientAdapter(
     override fun openFile(config: SmbShareConfig, relativePath: String): SmbFileHandle {
         // Each handle owns a client, which closes its connections, sessions and shares.
         val client = SMBClient(settings)
+        var openedFile: com.hierynomus.smbj.share.File? = null
         try {
             val file = client.share(config).openFile(
                 relativePath.replace('/', '\\'), setOf(AccessMask.GENERIC_READ), null,
                 SMB2ShareAccess.ALL, SMB2CreateDisposition.FILE_OPEN, null,
             )
+            openedFile = file
+            val fileLength = file.fileInformation.standardInformation.endOfFile
             return object : SmbFileHandle {
-                override val length = file.fileInformation.standardInformation.endOfFile
+                override val length = fileLength
 
                 override fun readAt(offset: Long, buffer: ByteArray, destOffset: Int, length: Int): Int =
                     try {
@@ -131,11 +141,16 @@ class SmbjClientAdapter(
                     }
 
                 override fun close() {
-                    client.use { file.close() }
+                    try {
+                        file.closeSilently()
+                    } finally {
+                        runCatching { client.close() }
+                    }
                 }
             }
         } catch (e: Exception) {
-            client.close()
+            runCatching { openedFile?.closeSilently() }
+            runCatching { client.close() }
             throw e.asSmbFailure()
         }
     }

@@ -213,7 +213,7 @@ private fun Landscape(
                 Tools(playback, vm, pick, lab, true)
             }
         }
-        Status(state, vm)
+        Status(state, vm, showBuffering = !(visible && !locked))
         if (drawer) {
             Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = .3f))
                 .pointerInput(Unit) { detectTapGestures { vm.toggleQueueDrawer() } })
@@ -235,7 +235,7 @@ private fun Landscape(
 }
 
 @Composable
-private fun BoxScope.Status(state: PlayerUiState, vm: PlayerViewModel) {
+private fun BoxScope.Status(state: PlayerUiState, vm: PlayerViewModel, showBuffering: Boolean = true) {
     val p = RcTheme.palette
     val error = state.playback.errorMessage
     if (error != null) {
@@ -250,7 +250,7 @@ private fun BoxScope.Status(state: PlayerUiState, vm: PlayerViewModel) {
                 }
             }
         }
-    } else if (state.playback.isBuffering) {
+    } else if (showBuffering && state.playback.isBuffering) {
         CircularProgressIndicator(Modifier.align(Alignment.Center).size(32.dp), color = p.accent)
     }
 }
@@ -293,8 +293,15 @@ private fun Transport(state: PlayerUiState, vm: PlayerViewModel) {
         Action(Icons.Default.SkipPrevious, "Previous", vm::playPrevious, state.queue.hasPrevious)
         FilledIconButton(onClick = vm::togglePlayPause, modifier = Modifier.size(56.dp),
             colors = IconButtonDefaults.filledIconButtonColors(containerColor = p.accent, contentColor = p.onAccent)) {
-            if (state.playback.isPlaying) Icon(Icons.Default.Pause, "Pause", Modifier.size(32.dp))
-            else Icon(Icons.Default.PlayArrow, "Play", Modifier.size(32.dp))
+            when {
+                state.playback.isBuffering -> CircularProgressIndicator(
+                    modifier = Modifier.size(26.dp),
+                    color = p.onAccent,
+                    strokeWidth = 2.5.dp,
+                )
+                state.playback.isPlaying -> Icon(Icons.Default.Pause, "Pause", Modifier.size(32.dp))
+                else -> Icon(Icons.Default.PlayArrow, "Play", Modifier.size(32.dp))
+            }
         }
         Action(Icons.Default.SkipNext, "Next", vm::playNext, state.queue.hasNext)
         Action(Icons.Default.Forward10, "Forward 10 seconds", { vm.seekBy(10000) })
@@ -309,9 +316,12 @@ private fun timestamp(ms: Long): String {
 @Composable
 private fun Frame(bytes: ByteArray?, modifier: Modifier) {
     val image by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, bytes) {
-        value = null
-        if (bytes != null) value = withContext(Dispatchers.Default) {
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+        if (bytes == null) {
+            value = null
+        } else {
+            value = withContext(Dispatchers.Default) {
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+            }
         }
     }
     Box(modifier.clip(RoundedCornerShape(6.dp)).background(RcTheme.palette.cardElevated),
@@ -412,8 +422,20 @@ private fun QueueHeading(title: String, count: Int, modifier: Modifier = Modifie
 
 private fun LazyListScope.queueRows(state: PlayerUiState, vm: PlayerViewModel, upcomingFirst: Boolean) {
     val queue = state.queue
-    val start = if (upcomingFirst) queue.currentIndex + 1 else 0
-    items(queue.items.size) { offset ->
+    if (queue.items.isEmpty()) {
+        item(key = "empty_queue") {
+            Text("Queue empty", color = RcTheme.palette.textMuted, fontSize = 13.sp)
+        }
+        return
+    }
+    val start = if (upcomingFirst) (queue.currentIndex + 1).coerceAtLeast(0) else 0
+    items(
+        count = queue.items.size,
+        key = { offset ->
+            val index = (start + offset) % queue.items.size
+            "${index}_${queue.items[index].id}"
+        },
+    ) { offset ->
         val index = (start + offset) % queue.items.size
         val item = queue.items[index]
         val p = RcTheme.palette

@@ -57,6 +57,7 @@ class SmbDataSource(
     }
 }
 
+@androidx.annotation.OptIn(UnstableApi::class)
 internal class SmbStream(
     private val shareResolver: (String) -> SmbShareConfig?,
     private val adapter: SmbClientAdapter,
@@ -78,7 +79,7 @@ internal class SmbStream(
         this.uri = uri
         this.position = position
         val size = cache?.cachedLength(uri) ?: file().length
-        if (position > size) throw DataSourceException(PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE)
+        if (position < 0 || position > size) throw DataSourceException(PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE)
         remaining = size - position
         // Media3 expects the requested length for bounded opens, even across EOF.
         if (length == C.LENGTH_UNSET.toLong()) remaining else length.also {
@@ -117,6 +118,6 @@ internal class SmbStream(
         handle = null
         opener = null
         remaining = 0
-        previous?.close()
+        runCatching { previous?.close() }
     }
 }

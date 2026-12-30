@@ -113,7 +113,7 @@ fun HomeLibraryScreen(
         if (searching) fullRow {
             MediaFilter(state.searchQuery, "Search videos", viewModel::onSearchQueryChange)
         }
-        if (state.isRefreshing) fullRow { LinearProgressIndicator(color = p.accent, trackColor = p.border) }
+        if (state.isRefreshing) fullRow { LinearProgressIndicator(Modifier.fillMaxWidth(), color = p.accent, trackColor = p.border) }
         if (!searching) {
             state.continueWatching?.let { video ->
                 fullRow {
@@ -149,7 +149,7 @@ fun HomeLibraryScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.height(IntrinsicSize.Min)) {
                     MediaCard(Modifier.weight(1f).fillMaxHeight().clickable(onClick = onPickLocalFiles)) {
                         VideoTitle("Device Storage")
-                        Text("${viewModel.localVideoCount} videos · Pick files", color = p.textMuted, fontSize = 12.sp)
+                        Text("${state.totalLocalVideoCount} videos · Pick files", color = p.textMuted, fontSize = 12.sp)
                     }
                     val share = state.savedShares.firstOrNull()
                     MediaCard(Modifier.weight(1f).fillMaxHeight().clickable { onOpenSmbBrowser(share) }, share != null) {
@@ -171,7 +171,19 @@ fun HomeLibraryScreen(
                 }
             }
         }
-        videoRows(state.localVideos, state, viewModel, onOpenPlayer, recent = false)
+        if (state.localVideos.isEmpty() && !state.isRefreshing) {
+            fullRow {
+                MediaCard(Modifier.clickable(onClick = onPickLocalFiles)) {
+                    Text(
+                        if (state.searchQuery.isNotBlank()) "No matching videos" else "No local videos · Tap + to pick files",
+                        color = p.textMuted,
+                        fontSize = 13.sp,
+                    )
+                }
+            }
+        } else {
+            videoRows(state.localVideos, state, viewModel, onOpenPlayer, recent = false)
+        }
     }
 }
 
@@ -197,7 +209,15 @@ fun RecentScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     MediaGrid(modifier) {
         fullRow { Text("Recent", color = RcTheme.palette.textPrimary, fontSize = 22.sp, fontWeight = FontWeight.Bold) }
-        videoRows(state.recentVideos, state, viewModel, onOpenPlayer, recent = true)
+        if (state.recentVideos.isEmpty()) {
+            fullRow {
+                MediaCard {
+                    Text("No recent videos", color = RcTheme.palette.textMuted, fontSize = 13.sp)
+                }
+            }
+        } else {
+            videoRows(state.recentVideos, state, viewModel, onOpenPlayer, recent = true)
+        }
     }
 }
 
@@ -252,7 +272,7 @@ private fun Thumbnail(video: VideoItem, bytes: ByteArray?, vm: LibraryViewModel,
         contentAlignment = Alignment.Center) {
         bitmap?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
         if (large || bitmap == null) Icon(Icons.Default.PlayArrow, null, tint = p.textPrimary)
-        if (video.isHdrCandidate) Text("HDR", Modifier.align(Alignment.BottomEnd).background(p.accent)
+        if (video.isHdrCandidate) Text("HDR?", Modifier.align(Alignment.BottomEnd).background(p.accent)
             .padding(horizontal = 3.dp), color = p.onAccent, fontSize = 9.sp, fontWeight = FontWeight.Bold)
     }
 }

@@ -11,6 +11,7 @@ import kotlinx.coroutines.launch
 
 data class LibraryUiState(
     val localVideos: List<VideoItem> = emptyList(),
+    val totalLocalVideoCount: Int = 0,
     val recentVideos: List<VideoItem> = emptyList(),
     val continueWatching: VideoItem? = null,
     val savedShares: List<SmbShareConfig> = emptyList(),
@@ -59,7 +60,10 @@ class LibraryViewModel(
 
     private fun LibraryUiState.filtered(): LibraryUiState {
         val matches = videos.filter { it.title.contains(searchQuery.trim(), ignoreCase = true) }
-        return copy(localVideos = if (sortByName) matches.sortedBy { it.title.lowercase() } else matches)
+        return copy(
+            localVideos = if (sortByName) matches.sortedBy { it.title.lowercase() } else matches,
+            totalLocalVideoCount = videos.size,
+        )
     }
 
     fun refresh() {

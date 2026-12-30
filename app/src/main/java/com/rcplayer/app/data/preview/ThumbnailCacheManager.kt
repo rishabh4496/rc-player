@@ -98,7 +98,8 @@ class ThumbnailCacheManager(
 
     private fun remember(key: String, bytes: ByteArray) {
         if (bytes.size > maxMemoryBytes) return
-        memory[key] = bytes
+        val replaced = memory.put(key, bytes)
+        memoryBytes -= replaced?.size ?: 0
         memoryBytes += bytes.size
         val iterator = memory.values.iterator()
         while (memoryBytes > maxMemoryBytes) {
@@ -155,7 +156,14 @@ class AndroidFrameExtractor(private val context: Context) : FrameExtractor {
                 }
                     ?: return@safely null
                 try {
-                    val scaled = Bitmap.createScaledBitmap(frame, 320, 180, true)
+                    val scaled = if (frame.width <= 320 && frame.height <= 180) {
+                        frame
+                    } else {
+                        val scale = minOf(320f / frame.width, 180f / frame.height)
+                        val w = (frame.width * scale).toInt().coerceAtLeast(1)
+                        val h = (frame.height * scale).toInt().coerceAtLeast(1)
+                        Bitmap.createScaledBitmap(frame, w, h, true)
+                    }
                     try {
                         val output = ByteArrayOutputStream()
                         if (scaled.compress(Bitmap.CompressFormat.JPEG, 75, output)) output.toByteArray() else null
