@@ -109,4 +109,7 @@ data class PlaybackState(
     val hdrUiState: HdrUiState = HdrUiState.sdrFallback(),
     val errorMessage: String? = null,
     val isNextPrefetched: Boolean = false,
+    val activeAiModelId: String? = null,
+    val aiStatusBadge: String = "AI · OFF",
+    val aiErrorMessage: String? = null,
 )

@@ -27,6 +27,8 @@ internal class TestSettings : SettingsStore {
     override suspend fun setDefaultHdrPreference(preference: HdrModePreference) = error("unused")
     override suspend fun setSmbPrefetchEnabled(enabled: Boolean) = error("unused")
     override suspend fun setScrubPreviewEnabled(enabled: Boolean) = error("unused")
+    override suspend fun setActiveAiModelId(modelId: String?) = error("unused")
+    override suspend fun setAiStrengthPercent(percent: Int) = error("unused")
 }
 
 internal class TestPlaylist : PlaylistController {

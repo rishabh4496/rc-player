@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.*
 import org.junit.Assert.*
 import org.junit.Test
+import java.io.File
 
 internal class MemorySettings : SettingsStore {
     override val settingsFlow = MutableStateFlow(PlayerSettings())
@@ -26,37 +27,84 @@ internal class MemorySettings : SettingsStore {
     override suspend fun setScrubPreviewEnabled(enabled: Boolean) {
         settingsFlow.value = settingsFlow.value.copy(scrubPreviewEnabled = enabled)
     }
+    override suspend fun setActiveAiModelId(modelId: String?) {
+        settingsFlow.value = settingsFlow.value.copy(activeAiModelId = modelId)
+    }
+    override suspend fun setAiStrengthPercent(percent: Int) {
+        settingsFlow.value = settingsFlow.value.copy(aiStrengthPercent = percent.coerceIn(0, 100))
+    }
     override suspend fun saveSmbShare(config: SmbShareConfig) = error("unused")
     override suspend fun deleteSmbShare(shareId: String) = error("unused")
     override suspend fun saveResumePosition(videoId: String, positionMs: Long) = error("unused")
     override suspend fun getResumePosition(videoId: String): Long = error("unused")
 }
 
+internal class FakeAiModelManager : AiModelManager {
+    override val modelsFlow = MutableStateFlow(AiModelCatalog.models.map { AiModelStatus(it) })
+    override fun refreshInstalled() = Unit
+    override fun downloadModel(modelId: String) {
+        modelsFlow.value = modelsFlow.value.map {
+            if (it.spec.id == modelId) it.copy(
+                installState = AiModelInstallState.INSTALLED,
+                downloadProgress = 1f,
+                localFilePath = "/tmp/${it.spec.fileName}",
+            ) else it
+        }
+    }
+    override fun cancelDownload(modelId: String) = Unit
+    override fun deleteModel(modelId: String) {
+        modelsFlow.value = modelsFlow.value.map {
+            if (it.spec.id == modelId) it.copy(
+                installState = AiModelInstallState.NOT_INSTALLED,
+                downloadProgress = 0f,
+                localFilePath = null,
+            ) else it
+        }
+    }
+    override fun getInstalledFile(modelId: String): File? = null
+    override fun readInstalledShader(modelId: String): String? = null
+}
+
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class PictureLabViewModelTest {
     private val store = MemorySettings()
+    private val aiManager = FakeAiModelManager()
     private fun TestScope.lab(device: DeviceHdrCapabilities = DeviceHdrCapabilities()) =
-        PictureLabViewModel(store, object : HdrCapabilityChecker {
-            override fun inspectDeviceCapabilities() = device
-        }, backgroundScope)
+        PictureLabViewModel(
+            settingsStore = store,
+            hdrCapabilityChecker = object : HdrCapabilityChecker {
+                override fun inspectDeviceCapabilities() = device
+            },
+            scope = backgroundScope,
+            aiModelManager = aiManager,
+        )
 
-    @Test fun aiNeverProcessesAndStrengthIsBounded() = runTest {
+    @Test fun onlyInstalledAiModelsCanBeActivatedAndDeleteClearsActive() = runTest {
         val vm = lab()
-        for (preset in AiModelPreset.entries) {
-            vm.selectAiPreset(preset)
-            runCurrent()
-            assertEquals(preset, vm.uiState.value.aiState.selectedPreset)
-            assertFalse(vm.uiState.value.aiState.isProcessingActive)
-            for ((input, expected) in listOf(-5 to 0, 35 to 35, 101 to 100)) {
-                vm.setAiStrength(input)
-                runCurrent()
-                val ai = vm.uiState.value.aiState
-                assertEquals(expected, ai.strengthPercent)
-                assertFalse(ai.isProcessingActive)
-                assertEquals("NOT ACTIVE", ai.badgeText)
-                assertEquals("UI ONLY", ai.itemBadgeText)
-            }
-        }
+        val targetId = AiModelCatalog.models.first().id
+
+        // Uninstalled model cannot be activated
+        vm.selectAiModel(targetId)
+        runCurrent()
+        assertNull(vm.uiState.value.aiState.activeModelId)
+        assertFalse(vm.uiState.value.aiState.isProcessingActive)
+        assertEquals("AI · OFF", vm.uiState.value.aiState.statusBadge)
+
+        // After downloading, model can be activated and strength is bounded
+        vm.downloadAiModel(targetId)
+        vm.selectAiModel(targetId)
+        vm.setAiStrength(120)
+        runCurrent()
+        assertEquals(targetId, vm.uiState.value.aiState.activeModelId)
+        assertTrue(vm.uiState.value.aiState.isProcessingActive)
+        assertEquals(100, vm.uiState.value.aiState.strengthPercent)
+
+        // Deleting active model disables enhancement cleanly
+        vm.deleteAiModel(targetId)
+        runCurrent()
+        assertNull(vm.uiState.value.aiState.activeModelId)
+        assertFalse(vm.uiState.value.aiState.isProcessingActive)
+        assertEquals("AI · OFF", vm.uiState.value.aiState.statusBadge)
     }
 
     @Test fun persistsEveryTheme() = runTest {

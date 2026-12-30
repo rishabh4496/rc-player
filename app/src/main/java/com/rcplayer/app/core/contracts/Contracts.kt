@@ -1,6 +1,8 @@
 package com.rcplayer.app.core.contracts
 
 import android.net.Uri
+import com.rcplayer.app.core.model.AiModelSpec
+import com.rcplayer.app.core.model.AiModelStatus
 import com.rcplayer.app.core.model.DeviceHdrCapabilities
 import com.rcplayer.app.core.model.HdrModePreference
 import com.rcplayer.app.core.model.OrientationPreference
@@ -15,6 +17,7 @@ import com.rcplayer.app.core.model.TrackOption
 import com.rcplayer.app.core.model.VideoItem
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
+import java.io.File
 
 interface SettingsStore {
     val settingsFlow: Flow<PlayerSettings>
@@ -26,6 +29,8 @@ interface SettingsStore {
     suspend fun setDefaultHdrPreference(preference: HdrModePreference)
     suspend fun setSmbPrefetchEnabled(enabled: Boolean)
     suspend fun setScrubPreviewEnabled(enabled: Boolean)
+    suspend fun setActiveAiModelId(modelId: String?)
+    suspend fun setAiStrengthPercent(percent: Int)
     suspend fun saveSmbShare(config: SmbShareConfig)
     suspend fun deleteSmbShare(shareId: String)
     suspend fun saveResumePosition(videoId: String, positionMs: Long)
@@ -73,8 +78,20 @@ interface PlaybackEngine {
     fun selectAudioTrack(option: TrackOption)
     fun selectSubtitleTrack(option: TrackOption?)
     fun setHdrPreference(preference: HdrModePreference)
+    fun setAiEnhancement(model: AiModelSpec?, shaderSource: String?, strengthPercent: Int)
     fun retryCurrent()
     fun release()
+}
+
+interface AiModelManager {
+    val modelsFlow: StateFlow<List<AiModelStatus>>
+
+    fun refreshInstalled()
+    fun downloadModel(modelId: String)
+    fun cancelDownload(modelId: String)
+    fun deleteModel(modelId: String)
+    fun getInstalledFile(modelId: String): File?
+    fun readInstalledShader(modelId: String): String?
 }
 
 interface PlaylistController {

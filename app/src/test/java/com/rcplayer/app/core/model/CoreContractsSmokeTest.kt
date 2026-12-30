@@ -2,17 +2,22 @@ package com.rcplayer.app.core.model
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CoreContractsSmokeTest {
 
     @Test
-    fun aiEnhancementDefaultsToPrototypeUiOnly() {
+    fun aiCatalogHasSixVerifiedGithubModelsAndStartsUninstalled() {
+        assertEquals(6, AiModelCatalog.models.size)
+        assertTrue(AiModelCatalog.models.all { it.downloadUrl.startsWith("https://") })
+        assertTrue(AiModelCatalog.models.all { it.sha256.length == 64 })
         val state = AiEnhancementUiState()
         assertFalse(state.isProcessingActive)
-        assertEquals("NOT ACTIVE", state.badgeText)
-        assertEquals("UI ONLY", state.itemBadgeText)
+        assertEquals("AI · OFF", state.statusBadge)
+        assertTrue(state.installedModels.isEmpty())
+        assertNull(state.activeModel)
     }
 
     @Test
@@ -37,5 +42,7 @@ class CoreContractsSmokeTest {
         assertEquals(HdrModePreference.AUTO, settings.defaultHdrPreference)
         assertTrue(settings.smbPrefetchEnabled)
         assertTrue(settings.scrubPreviewEnabled)
+        assertNull(settings.activeAiModelId)
+        assertEquals(80, settings.aiStrengthPercent)
     }
 }

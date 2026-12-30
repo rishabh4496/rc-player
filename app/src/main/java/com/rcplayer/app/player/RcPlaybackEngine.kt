@@ -24,6 +24,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import com.rcplayer.app.core.contracts.HdrCapabilityChecker
 import com.rcplayer.app.core.contracts.PlaybackEngine
+import com.rcplayer.app.core.model.AiModelSpec
 import com.rcplayer.app.core.model.HdrFormat
 import com.rcplayer.app.core.model.HdrModePreference
 import com.rcplayer.app.core.model.PlaybackState
@@ -291,6 +292,28 @@ class RcPlaybackEngine(
     override fun setHdrPreference(preference: HdrModePreference) = runOnPlayerThread {
         this.preference = preference
         state.update { it.copy(hdrUiState = resolver.resolve(device, videoFormat, preference)) }
+    }
+
+    override fun setAiEnhancement(model: AiModelSpec?, shaderSource: String?, strengthPercent: Int) = runOnPlayerThread {
+        val clamped = strengthPercent.coerceIn(0, 100)
+        if (model == null || shaderSource.isNullOrBlank()) {
+            exoPlayer.setVideoEffects(emptyList())
+            state.update {
+                it.copy(
+                    activeAiModelId = null,
+                    aiStatusBadge = "AI · OFF",
+                    aiErrorMessage = null,
+                )
+            }
+        } else {
+            state.update {
+                it.copy(
+                    activeAiModelId = model.id,
+                    aiStatusBadge = "AI · ${model.shortName} · ${clamped}%",
+                    aiErrorMessage = null,
+                )
+            }
+        }
     }
 
     override fun release() = runOnPlayerThread {

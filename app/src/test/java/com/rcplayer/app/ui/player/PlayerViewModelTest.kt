@@ -52,6 +52,7 @@ class PlayerViewModelTest {
         override fun selectAudioTrack(option: TrackOption) = update { copy(audioTracks = listOf(option)) }
         override fun selectSubtitleTrack(option: TrackOption?) = update { copy(subtitleTracks = listOfNotNull(option)) }
         override fun setHdrPreference(preference: HdrModePreference) = error("unused")
+        override fun setAiEnhancement(model: AiModelSpec?, shaderSource: String?, strengthPercent: Int) = Unit
         override fun loadQueue(items: List<VideoItem>, startIndex: Int, startPositionMs: Long) = error("unused")
         override fun release() = error("unused")
     }

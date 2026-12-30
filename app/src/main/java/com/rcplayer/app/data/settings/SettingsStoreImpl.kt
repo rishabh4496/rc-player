@@ -119,6 +119,8 @@ private val orientation = stringPreferencesKey("orientation")
 private val hdr = stringPreferencesKey("hdr")
 private val prefetch = booleanPreferencesKey("smb_prefetch")
 private val preview = booleanPreferencesKey("scrub_preview")
+private val activeAiModel = stringPreferencesKey("active_ai_model")
+private val aiStrength = intPreferencesKey("ai_strength")
 private const val POSITION = "position:"
 private const val ORDER = "share_order:"
 
@@ -140,6 +142,8 @@ class SettingsStoreImpl(private val persistence: SettingsPersistence) : Settings
             defaultHdrPreference = prefs[hdr].enumOr(defaults.defaultHdrPreference),
             smbPrefetchEnabled = prefs[prefetch] ?: defaults.smbPrefetchEnabled,
             scrubPreviewEnabled = prefs[preview] ?: defaults.scrubPreviewEnabled,
+            activeAiModelId = prefs[activeAiModel]?.takeIf { it.isNotBlank() },
+            aiStrengthPercent = (prefs[aiStrength] ?: defaults.aiStrengthPercent).coerceIn(0, 100),
         )
     }.distinctUntilChanged()
 
@@ -150,6 +154,11 @@ class SettingsStoreImpl(private val persistence: SettingsPersistence) : Settings
         persistence.edit { it[hdr] = preference.name }
     override suspend fun setSmbPrefetchEnabled(enabled: Boolean) = persistence.edit { it[prefetch] = enabled }
     override suspend fun setScrubPreviewEnabled(enabled: Boolean) = persistence.edit { it[preview] = enabled }
+    override suspend fun setActiveAiModelId(modelId: String?) = persistence.edit {
+        if (modelId.isNullOrBlank()) it.remove(activeAiModel) else it[activeAiModel] = modelId
+    }
+    override suspend fun setAiStrengthPercent(percent: Int) =
+        persistence.edit { it[aiStrength] = percent.coerceIn(0, 100) }
 
     override val resumePositionsFlow = persistence.data.map { it.longs(POSITION) }.distinctUntilChanged()
     override suspend fun saveResumePosition(videoId: String, positionMs: Long) =

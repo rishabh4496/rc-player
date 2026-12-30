@@ -14,6 +14,9 @@ data class PlayerUiState(
     val isControlsLocked: Boolean = false,
     val isQueueDrawerOpen: Boolean = false,
     val upNextThumbnail: ByteArray? = null,
+    val installedAiModels: List<AiModelStatus> = emptyList(),
+    val activeAiModelId: String? = null,
+    val aiStrengthPercent: Int = 80,
 )
 
 class PlayerViewModel(
@@ -22,6 +25,7 @@ class PlayerViewModel(
     private val thumbnailProvider: ThumbnailProvider,
     private val settingsStore: SettingsStore,
     private val scope: CoroutineScope,
+    private val aiModelManager: AiModelManager? = null,
 ) {
     companion object {
         val speeds = listOf(.5f, .75f, 1f, 1.25f, 1.5f, 2f)
@@ -49,8 +53,23 @@ class PlayerViewModel(
             }
         }
         scope.launch {
-            settingsStore.settingsFlow.map { it.scrubPreviewEnabled }.distinctUntilChanged().collect { enabled ->
-                state.update { it.copy(scrubPreviewEnabled = enabled, scrubPreviewBytes = null) }
+            settingsStore.settingsFlow.collect { settings ->
+                state.update {
+                    val scrubChanged = it.scrubPreviewEnabled != settings.scrubPreviewEnabled
+                    it.copy(
+                        scrubPreviewEnabled = settings.scrubPreviewEnabled,
+                        scrubPreviewBytes = if (scrubChanged) null else it.scrubPreviewBytes,
+                        activeAiModelId = settings.activeAiModelId,
+                        aiStrengthPercent = settings.aiStrengthPercent,
+                    )
+                }
+            }
+        }
+        aiModelManager?.let { manager ->
+            scope.launch {
+                manager.modelsFlow.collect { models ->
+                    state.update { it.copy(installedAiModels = models.filter { m -> m.isInstalled }) }
+                }
             }
         }
         scope.launch {
@@ -126,6 +145,18 @@ class PlayerViewModel(
     fun selectAudioTrack(option: TrackOption) = playbackEngine.selectAudioTrack(option)
     fun selectSubtitleTrack(option: TrackOption?) = playbackEngine.selectSubtitleTrack(option)
     fun setHdrPreference(pref: HdrModePreference) = playbackEngine.setHdrPreference(pref)
+    fun selectAiModel(modelId: String?) {
+        if (modelId == null) {
+            scope.launch { settingsStore.setActiveAiModelId(null) }
+            return
+        }
+        if (state.value.installedAiModels.any { it.spec.id == modelId }) {
+            scope.launch { settingsStore.setActiveAiModelId(modelId) }
+        }
+    }
+    fun setAiStrength(percent: Int) {
+        scope.launch { settingsStore.setAiStrengthPercent(percent.coerceIn(0, 100)) }
+    }
     fun retryPlayback() = playbackEngine.retryCurrent()
 
     fun toggleControlsLock() {

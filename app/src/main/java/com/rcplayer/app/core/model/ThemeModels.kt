@@ -20,4 +20,6 @@ data class PlayerSettings(
     val defaultHdrPreference: HdrModePreference = HdrModePreference.AUTO,
     val smbPrefetchEnabled: Boolean = true,
     val scrubPreviewEnabled: Boolean = true,
+    val activeAiModelId: String? = null,
+    val aiStrengthPercent: Int = 80,
 )

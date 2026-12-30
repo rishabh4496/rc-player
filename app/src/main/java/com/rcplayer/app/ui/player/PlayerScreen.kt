@@ -54,7 +54,7 @@ import kotlinx.coroutines.withContext
 import java.util.Locale
 
 private enum class Picker(val title: String) {
-    SPEED("Playback speed"), SUBS("Subtitles"), AUDIO("Audio"), HDR("HDR output")
+    SPEED("Playback speed"), SUBS("Subtitles"), AUDIO("Audio"), HDR("HDR output"), AI("AI Enhancement")
 }
 
 @Composable
@@ -85,12 +85,13 @@ fun PlayerScreen(
                 Action(Icons.AutoMirrored.Filled.ArrowBack, "Back", onBack)
                 Text("Now Playing", Modifier.weight(1f), p.textPrimary, fontWeight = FontWeight.Bold)
                 Action(Icons.Default.Fullscreen, "Landscape", onRequestToggleOrientation)
-                LabButton("AI Lab", onOpenSettingsLab)
+                AiChipButton(state.playback.aiStatusBadge, state.playback.activeAiModelId != null) { showPicker(Picker.AI) }
             }
             Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(Color.Black)) {
                 Video(exoPlayer, state.playback.resizeMode)
                 Row(Modifier.padding(10.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Pill(state.playback.hdrUiState.statusBadge)
+                    if (state.playback.activeAiModelId != null) Pill(state.playback.aiStatusBadge)
                     state.playback.currentItem?.let { Pill(source(it)) }
                 }
                 Status(state, viewModel)
@@ -100,14 +101,14 @@ fun PlayerScreen(
                     Title(state.playback, Modifier.padding(top = 14.dp))
                     Timeline(state, viewModel)
                     Transport(state, viewModel)
-                    Tools(state.playback, viewModel, showPicker, onOpenSettingsLab, false)
+                    Tools(state.playback, viewModel, showPicker, false)
                     QueueHeading("Up Next", state.queue.items.size)
                 }
                 queueRows(state, viewModel, upcomingFirst = true)
             }
         }
     }
-    picker?.let { SelectionDialog(it, state.playback, viewModel) { picker = null } }
+    picker?.let { SelectionDialog(it, state, viewModel, onOpenSettingsLab) { picker = null } }
 }
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
@@ -202,6 +203,7 @@ private fun Landscape(
                     Action(Icons.AutoMirrored.Filled.ArrowBack, "Back", back)
                     Title(playback, Modifier.weight(1f), wide = true)
                     Pill(playback.hdrUiState.statusBadge)
+                    if (playback.activeAiModelId != null) Pill(playback.aiStatusBadge)
                     if (playback.isNextPrefetched) Pill("PREFETCHED NEXT")
                     Action(Icons.Default.Lock, "Lock controls", vm::toggleControlsLock)
                     Action(Icons.Default.FullscreenExit, "Portrait", rotate)
@@ -210,7 +212,7 @@ private fun Landscape(
                     if (playback.errorMessage == null) Transport(state, vm)
                 }
                 Timeline(state, vm)
-                Tools(playback, vm, pick, lab, true)
+                Tools(playback, vm, pick, true)
             }
         }
         Status(state, vm, showBuffering = !(visible && !locked))
@@ -373,12 +375,19 @@ private fun Timeline(state: PlayerUiState, vm: PlayerViewModel) {
 }
 
 @Composable
-private fun LabButton(label: String, open: () -> Unit) {
+private fun AiChipButton(badge: String, active: Boolean, open: () -> Unit) {
     val p = RcTheme.palette
-    Column(Modifier.clip(RoundedCornerShape(10.dp)).background(p.cardElevated).clickable(onClick = open)
-        .padding(horizontal = 7.dp, vertical = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Text("$label · UI ONLY", color = p.accent, fontSize = 10.sp, lineHeight = 14.sp, fontWeight = FontWeight.Bold)
-        Text("NOT ACTIVE", color = p.warning, fontSize = 9.sp, lineHeight = 13.sp)
+    val fg = if (active) p.success else p.accent
+    Row(
+        Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (active) p.success.copy(alpha = 0.16f) else p.cardElevated)
+            .border(1.dp, if (active) p.success.copy(alpha = 0.5f) else p.border, RoundedCornerShape(10.dp))
+            .clickable(onClick = open)
+            .padding(horizontal = 9.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(badge, color = fg, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
     }
 }
 
@@ -394,7 +403,7 @@ private fun Tool(label: String, icon: ImageVector, wide: Boolean, click: () -> U
 }
 
 @Composable
-private fun Tools(playback: PlaybackState, vm: PlayerViewModel, pick: (Picker) -> Unit, lab: () -> Unit, wide: Boolean) {
+private fun Tools(playback: PlaybackState, vm: PlayerViewModel, pick: (Picker) -> Unit, wide: Boolean) {
     Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp),
             verticalAlignment = Alignment.CenterVertically) {
@@ -403,7 +412,7 @@ private fun Tools(playback: PlaybackState, vm: PlayerViewModel, pick: (Picker) -
             Tool("Subs", Icons.Default.Subtitles, wide) { pick(Picker.SUBS) }
             Tool("Audio", Icons.Default.Audiotrack, wide) { pick(Picker.AUDIO) }
             Tool("HDR", Icons.Default.HdrOn, wide) { pick(Picker.HDR) }
-            LabButton("AI UI", lab)
+            AiChipButton(playback.aiStatusBadge, playback.activeAiModelId != null) { pick(Picker.AI) }
         }
         if (wide) {
             Spacer(Modifier.width(6.dp))
@@ -458,7 +467,14 @@ private fun LazyListScope.queueRows(state: PlayerUiState, vm: PlayerViewModel, u
 }
 
 @Composable
-private fun SelectionDialog(picker: Picker, playback: PlaybackState, vm: PlayerViewModel, close: () -> Unit) {
+private fun SelectionDialog(
+    picker: Picker,
+    state: PlayerUiState,
+    vm: PlayerViewModel,
+    onOpenSettingsLab: () -> Unit,
+    close: () -> Unit,
+) {
+    val playback = state.playback
     val p = RcTheme.palette
     AlertDialog(
         onDismissRequest = close,
@@ -486,6 +502,57 @@ private fun SelectionDialog(picker: Picker, playback: PlaybackState, vm: PlayerV
                         Option("Off", playback.subtitleTracks.none { it.selected }, close) { vm.selectSubtitleTrack(null) }
                         playback.subtitleTracks.forEach { track ->
                             Option(track.label, track.selected, close) { vm.selectSubtitleTrack(track) }
+                        }
+                    }
+                    Picker.AI -> {
+                        Option("Off (Native Video)", state.activeAiModelId == null, close) {
+                            vm.selectAiModel(null)
+                        }
+                        if (state.installedAiModels.isEmpty()) {
+                            Text(
+                                "No AI models downloaded yet. Download models in Settings to enable real-time GPU enhancement.",
+                                color = p.textMuted,
+                                fontSize = 12.sp,
+                                modifier = Modifier.padding(vertical = 8.dp),
+                            )
+                        } else {
+                            state.installedAiModels.forEach { installed ->
+                                Option(
+                                    "${installed.spec.displayName} (${installed.spec.scaleFactor}×)",
+                                    state.activeAiModelId == installed.spec.id,
+                                    close,
+                                ) { vm.selectAiModel(installed.spec.id) }
+                            }
+                            if (state.activeAiModelId != null) {
+                                Text(
+                                    "Strength · ${state.aiStrengthPercent}%",
+                                    color = p.textPrimary,
+                                    fontSize = 12.sp,
+                                    modifier = Modifier.padding(top = 8.dp),
+                                )
+                                Slider(
+                                    value = state.aiStrengthPercent.toFloat(),
+                                    onValueChange = { vm.setAiStrength(it.toInt()) },
+                                    valueRange = 0f..100f,
+                                    colors = SliderDefaults.colors(
+                                        thumbColor = p.accent,
+                                        activeTrackColor = p.accent,
+                                        inactiveTrackColor = p.border,
+                                    ),
+                                )
+                            }
+                        }
+                        playback.aiErrorMessage?.let { err ->
+                            Text(err, color = p.error, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp))
+                        }
+                        TextButton(
+                            onClick = {
+                                close()
+                                onOpenSettingsLab()
+                            },
+                            modifier = Modifier.padding(top = 4.dp),
+                        ) {
+                            Text("Download / Manage AI Models in Settings", color = p.accent)
                         }
                     }
                 }

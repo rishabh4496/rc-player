@@ -1,11 +1,24 @@
 package com.rcplayer.app.ui.lab
 
+import com.rcplayer.app.core.contracts.AiModelManager
 import com.rcplayer.app.core.contracts.HdrCapabilityChecker
 import com.rcplayer.app.core.contracts.SettingsStore
-import com.rcplayer.app.core.model.*
+import com.rcplayer.app.core.model.AiEnhancementUiState
+import com.rcplayer.app.core.model.AiModelCatalog
+import com.rcplayer.app.core.model.AiModelStatus
+import com.rcplayer.app.core.model.DeviceHdrCapabilities
+import com.rcplayer.app.core.model.HdrModePreference
+import com.rcplayer.app.core.model.OrientationPreference
+import com.rcplayer.app.core.model.PlayerSettings
+import com.rcplayer.app.core.model.RcThemeId
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.io.File
 
 data class SettingsLabUiState(
     val settings: PlayerSettings,
@@ -16,22 +29,68 @@ data class SettingsLabUiState(
     val savedSharesCount: Int,
 )
 
+private object EmptyAiModelManager : AiModelManager {
+    override val modelsFlow: StateFlow<List<AiModelStatus>> =
+        MutableStateFlow(AiModelCatalog.models.map { AiModelStatus(it) })
+    override fun refreshInstalled() = Unit
+    override fun downloadModel(modelId: String) = Unit
+    override fun cancelDownload(modelId: String) = Unit
+    override fun deleteModel(modelId: String) = Unit
+    override fun getInstalledFile(modelId: String): File? = null
+    override fun readInstalledShader(modelId: String): String? = null
+}
+
 class PictureLabViewModel(
     private val settingsStore: SettingsStore,
     private val hdrCapabilityChecker: HdrCapabilityChecker,
     private val scope: CoroutineScope,
+    private val aiModelManager: AiModelManager = EmptyAiModelManager,
 ) {
     private val device = hdrCapabilityChecker.inspectDeviceCapabilities()
-    private val modes = if (device.supportsAnyHdr) HdrModePreference.entries
-        else listOf(HdrModePreference.SDR_TONE_MAP)
+    private val modes = if (device.supportsAnyHdr) {
+        HdrModePreference.entries
+    } else {
+        listOf(HdrModePreference.SDR_TONE_MAP)
+    }
     private val summary = if (device.supportsAnyHdr) {
         "Supported · " + device.effectiveSupportedHdrFormats.joinToString { it.label }
-    } else "SDR only · HDR unavailable"
-    private val ai = MutableStateFlow(AiEnhancementUiState())
-    private val initial = SettingsLabUiState(PlayerSettings(), device, modes, summary, ai.value, 0)
+    } else {
+        "SDR only · HDR unavailable"
+    }
+    private val initial = SettingsLabUiState(
+        settings = PlayerSettings(),
+        deviceHdr = device,
+        availableHdrModes = modes,
+        hdrStatusSummary = summary,
+        aiState = AiEnhancementUiState(),
+        savedSharesCount = 0,
+    )
 
-    val uiState = combine(settingsStore.settingsFlow, settingsStore.savedSharesFlow, ai) { settings, shares, state ->
-        initial.copy(settings = settings, savedSharesCount = shares.size, aiState = state)
+    val uiState = combine(
+        settingsStore.settingsFlow,
+        settingsStore.savedSharesFlow,
+        aiModelManager.modelsFlow,
+    ) { settings, shares, models ->
+        val activeInstalled = settings.activeAiModelId?.let { id ->
+            models.firstOrNull { it.spec.id == id && it.isInstalled }
+        }
+        val activeId = activeInstalled?.spec?.id
+        val badge = if (activeInstalled != null) {
+            "AI · ${activeInstalled.spec.shortName} · ${settings.aiStrengthPercent}%"
+        } else {
+            "AI · OFF"
+        }
+        initial.copy(
+            settings = settings,
+            savedSharesCount = shares.size,
+            aiState = AiEnhancementUiState(
+                models = models,
+                activeModelId = activeId,
+                strengthPercent = settings.aiStrengthPercent,
+                isProcessingActive = activeInstalled != null,
+                statusBadge = badge,
+            ),
+        )
     }.stateIn(scope, SharingStarted.Eagerly, initial)
 
     fun selectTheme(themeId: RcThemeId) {
@@ -54,11 +113,34 @@ class PictureLabViewModel(
         scope.launch { settingsStore.setScrubPreviewEnabled(enabled) }
     }
 
-    fun selectAiPreset(preset: AiModelPreset) {
-        ai.update { it.copy(selectedPreset = preset, isProcessingActive = false) }
+    fun selectAiModel(modelId: String?) {
+        if (modelId == null) {
+            scope.launch { settingsStore.setActiveAiModelId(null) }
+            return
+        }
+        val status = aiModelManager.modelsFlow.value.firstOrNull { it.spec.id == modelId }
+        if (status?.isInstalled == true) {
+            scope.launch { settingsStore.setActiveAiModelId(modelId) }
+        }
     }
 
     fun setAiStrength(percent: Int) {
-        ai.update { it.copy(strengthPercent = percent.coerceIn(0, 100), isProcessingActive = false) }
+        val clamped = percent.coerceIn(0, 100)
+        scope.launch { settingsStore.setAiStrengthPercent(clamped) }
+    }
+
+    fun downloadAiModel(modelId: String) {
+        aiModelManager.downloadModel(modelId)
+    }
+
+    fun cancelAiDownload(modelId: String) {
+        aiModelManager.cancelDownload(modelId)
+    }
+
+    fun deleteAiModel(modelId: String) {
+        aiModelManager.deleteModel(modelId)
+        if (uiState.value.settings.activeAiModelId == modelId) {
+            scope.launch { settingsStore.setActiveAiModelId(null) }
+        }
     }
 }
