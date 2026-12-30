@@ -27,6 +27,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -354,7 +355,7 @@ fun NetworkHubScreen(
                         }
                     }
 
-                    items(sortedVisible, key = { "${it.isDirectory}:${it.fullPath}:${it.name}" }) { entry ->
+                    itemsIndexed(sortedVisible, key = { index, entry -> "${index}_${entry.id}" }) { _, entry ->
                         val action = if (entry.isDirectory) {
                             Modifier.clickable { viewModel.openFolder(entry) }
                         } else {
@@ -1392,9 +1393,9 @@ private fun HostEditor(
     var share by rememberSaveable { mutableStateOf(initial?.shareName.orEmpty()) }
     var path by rememberSaveable { mutableStateOf(initial?.basePath.orEmpty()) }
     var https by rememberSaveable { mutableStateOf(initial?.useHttps ?: false) }
-    var username by rememberSaveable { mutableStateOf(initial?.username.orEmpty()) }
-    var password by rememberSaveable { mutableStateOf(initial?.password.orEmpty()) }
-    var domain by rememberSaveable { mutableStateOf(initial?.domain.orEmpty()) }
+    var username by remember { mutableStateOf(initial?.username.orEmpty()) }
+    var password by remember { mutableStateOf(initial?.password.orEmpty()) }
+    var domain by remember { mutableStateOf(initial?.domain.orEmpty()) }
     var control by rememberSaveable { mutableStateOf(initial?.controlUrl.orEmpty()) }
     var knownIps by rememberSaveable {
         mutableStateOf(

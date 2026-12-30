@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.update
 
 data class NetworkHubUiState(
     val savedProfiles: List<NetworkHostProfile> = emptyList(),
+    val profilesLoaded: Boolean = false,
     val favoriteFolders: List<FavoriteFolderBookmark> = emptyList(),
     val isActiveFolderFavorited: Boolean = false,
     val discoveredHosts: List<DiscoveredHost> = emptyList(),
@@ -65,8 +66,8 @@ class NetworkHubViewModel(
                             tab.copy(profile = tab.profile.copy(isFavorite = latest.isFavorite))
                         } else tab
                     }
-                    if (changed) current.copy(savedProfiles = profiles).withTabs(updatedTabs, current.activeTabId)
-                    else current.copy(savedProfiles = profiles)
+                    if (changed) current.copy(savedProfiles = profiles, profilesLoaded = true).withTabs(updatedTabs, current.activeTabId)
+                    else current.copy(savedProfiles = profiles, profilesLoaded = true)
                 }
                 val hosts = state.value.discoveredHosts
                 if (hosts.isNotEmpty() && profiles.isNotEmpty()) {

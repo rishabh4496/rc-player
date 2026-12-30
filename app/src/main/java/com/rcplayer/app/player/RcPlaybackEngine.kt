@@ -416,8 +416,10 @@ class RcPlaybackEngine(
             .setMimeType(mimeType?.takeIf { it.isNotBlank() } ?: inferSubtitleMimeType(uri))
             .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
             .build()
+        val existing = current.localConfiguration?.subtitleConfigurations.orEmpty()
+            .filterNot { it.uri == subtitle.uri }
         val replacement = current.buildUpon()
-            .setSubtitleConfigurations(current.localConfiguration?.subtitleConfigurations.orEmpty() + subtitle)
+            .setSubtitleConfigurations(existing + subtitle)
             .build()
         exoPlayer.replaceMediaItem(index, replacement)
         exoPlayer.seekTo(index, position)

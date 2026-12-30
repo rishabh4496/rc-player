@@ -103,7 +103,9 @@ class NetworkProfileStoreImpl(
     private val saved = persistence.data.map { prefs ->
         prefs.orders().entries.sortedBy { it.value }.mapNotNull { (id, _) ->
             val keys = Keys(id)
-            val credentials = prefs[keys.token]?.let(persistence::credentials) ?: return@mapNotNull null
+            val credentials = prefs[keys.token]?.let { token ->
+                runCatching { persistence.credentials(token) }.getOrNull()
+            } ?: return@mapNotNull null
             val protocol = NetworkProtocol.entries.find { it.name == prefs[keys.protocol] }
                 ?: return@mapNotNull null
             NetworkHostProfile(

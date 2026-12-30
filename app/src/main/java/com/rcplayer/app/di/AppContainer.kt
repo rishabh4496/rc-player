@@ -27,6 +27,7 @@ import com.rcplayer.app.data.smb.SmbDataSourceFactory
 import com.rcplayer.app.data.smb.SmbPrefetchCache
 import com.rcplayer.app.data.smb.SmbRepositoryImpl
 import com.rcplayer.app.data.smb.SmbjClientAdapter
+import com.rcplayer.app.platform.RcShortcutsManager
 import com.rcplayer.app.player.AndroidHdrCapabilityChecker
 import com.rcplayer.app.player.RcPlaybackEngine
 import com.rcplayer.app.ui.lab.PictureLabViewModel
@@ -168,6 +169,9 @@ class AppContainer(appContext: Context) {
         appScope.launch {
             networkProfileStore.profilesFlow.collect { profiles ->
                 networkProfilesRef.set(profiles.associateBy { it.id })
+                withContext(Dispatchers.IO) {
+                    RcShortcutsManager.syncDynamicShortcuts(context, profiles)
+                }
             }
         }
         appScope.launch {

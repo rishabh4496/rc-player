@@ -4,7 +4,10 @@ import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.os.Build
+import android.os.ext.SdkExtensions
 import android.net.wifi.WifiManager
+import androidx.annotation.RequiresApi
+import androidx.annotation.RequiresExtension
 import com.rcplayer.app.core.contracts.NetworkDiscoveryService
 import com.rcplayer.app.core.model.DiscoveredHost
 import com.rcplayer.app.core.model.NetworkProtocol
@@ -329,7 +332,9 @@ class LanDiscoveryServiceImpl(context: Context) : NetworkDiscoveryService {
     }
 
     private suspend fun resolveService(manager: NsdManager, info: NsdServiceInfo): ResolvedNsdService? {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+            SdkExtensions.getExtensionVersion(Build.VERSION_CODES.TIRAMISU) >= 7
+        ) {
             resolveServiceWithInfoCallback(manager, info)
         } else {
             resolveServiceLegacy(manager, info)
@@ -338,6 +343,8 @@ class LanDiscoveryServiceImpl(context: Context) : NetworkDiscoveryService {
 
     private data class ResolvedNsdService(val info: NsdServiceInfo, val address: String?)
 
+    @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+    @RequiresExtension(extension = Build.VERSION_CODES.TIRAMISU, version = 7)
     private suspend fun resolveServiceWithInfoCallback(
         manager: NsdManager,
         info: NsdServiceInfo,

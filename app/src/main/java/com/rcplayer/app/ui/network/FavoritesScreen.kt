@@ -124,6 +124,14 @@ fun FavoritesScreen(
             }
         }
 
+        state.errorMessage?.let { errorText ->
+            fullRow {
+                MediaCard {
+                    Text(errorText, color = p.error, fontSize = 13.sp)
+                }
+            }
+        }
+
         if (state.savedProfiles.isEmpty()) {
             fullRow {
                 EmptyFavoritesCard(
@@ -716,9 +724,9 @@ private fun FavoriteHostEditorDialog(
     var share by rememberSaveable { mutableStateOf(initial?.shareName.orEmpty()) }
     var path by rememberSaveable { mutableStateOf(initial?.basePath.orEmpty()) }
     var https by rememberSaveable { mutableStateOf(initial?.useHttps ?: false) }
-    var username by rememberSaveable { mutableStateOf(initial?.username.orEmpty()) }
-    var password by rememberSaveable { mutableStateOf(initial?.password.orEmpty()) }
-    var domain by rememberSaveable { mutableStateOf(initial?.domain.orEmpty()) }
+    var username by remember { mutableStateOf(initial?.username.orEmpty()) }
+    var password by remember { mutableStateOf(initial?.password.orEmpty()) }
+    var domain by remember { mutableStateOf(initial?.domain.orEmpty()) }
     var control by rememberSaveable { mutableStateOf(initial?.controlUrl.orEmpty()) }
     var starOnSave by rememberSaveable { mutableStateOf(initial?.isFavorite ?: true) }
 

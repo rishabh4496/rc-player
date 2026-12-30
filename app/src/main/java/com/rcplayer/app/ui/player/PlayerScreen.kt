@@ -3,6 +3,7 @@ package com.rcplayer.app.ui.player
 import android.content.res.Configuration
 import android.media.AudioManager
 import android.graphics.BitmapFactory
+import android.provider.Settings
 import android.util.TypedValue
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
@@ -202,6 +203,23 @@ private fun PlayerVideoSurface(
     var hint by remember { mutableStateOf<GestureHint?>(null) }
     var boostStarted by remember { mutableStateOf(false) }
 
+    DisposableEffect(window) {
+        val originalBrightness = window?.attributes?.screenBrightness
+        onDispose {
+            if (boostStarted) {
+                vm.stopSpeedBoost()
+                boostStarted = false
+            }
+            if (window != null && originalBrightness != null) {
+                runCatching {
+                    window.attributes = window.attributes.apply {
+                        screenBrightness = originalBrightness
+                    }
+                }
+            }
+        }
+    }
+
     LaunchedEffect(hint) {
         val shown = hint ?: return@LaunchedEffect
         delay(1_250)
@@ -253,7 +271,11 @@ private fun PlayerVideoSurface(
                         val width = size.width.toFloat().coerceAtLeast(1f)
                         val height = size.height.toFloat().coerceAtLeast(1f)
                         val startBrightness = window?.attributes?.screenBrightness
-                            ?.takeIf { it >= 0f } ?: 0.5f
+                            ?.takeIf { it >= 0f }
+                            ?: runCatching {
+                                Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS) / 255f
+                            }.getOrNull()?.coerceIn(0.05f, 1f)
+                            ?: 0.5f
                         val startVolume = audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 0
                         val maxVolume = audioManager?.getStreamMaxVolume(AudioManager.STREAM_MUSIC)?.coerceAtLeast(1) ?: 1
                         var drag = androidx.compose.ui.geometry.Offset.Zero
@@ -276,6 +298,10 @@ private fun PlayerVideoSurface(
                                 if (!pinchStarted) {
                                     pinchStarted = true
                                     pinchStartDistance = distance
+                                    if (axis == 1) {
+                                        vm.cancelScrub()
+                                        hint = null
+                                    }
                                 } else if (!pinchHandled && abs(distance / pinchStartDistance - 1f) > 0.12f) {
                                     val nextMode = if (currentState.value.playback.resizeMode == ResizeMode.ZOOM) {
                                         ResizeMode.FIT
@@ -287,8 +313,8 @@ private fun PlayerVideoSurface(
                                 }
                                 event.changes.forEach { it.consume() }
                             } else if (pressed.isEmpty()) {
-                                if (!pinchStarted && axis == 1) {
-                                    vm.onScrubFinished(targetMs)
+                                if (axis == 1) {
+                                    if (pinchStarted) vm.cancelScrub() else vm.onScrubFinished(targetMs)
                                     hint = null
                                 }
                                 break
@@ -316,7 +342,7 @@ private fun PlayerVideoSurface(
                                     } else {
                                         val volume = (startVolume - drag.y / height * maxVolume)
                                             .roundToInt().coerceIn(0, maxVolume)
-                                        audioManager?.setStreamVolume(AudioManager.STREAM_MUSIC, volume, 0)
+                                        runCatching { audioManager?.setStreamVolume(AudioManager.STREAM_MUSIC, volume, 0) }
                                         hint = GestureHint("Volume · ${(volume * 100 / maxVolume)}%", volume.toFloat() / maxVolume)
                                     }
                                     change.consume()
@@ -784,7 +810,7 @@ private fun SelectionDialog(
                         }
                         Spacer(Modifier.height(12.dp))
                         Text(
-                            "Audio booster · +${playback.audioBoostDb} dB · ${100 + playback.audioBoostDb * 100 / 15}%",
+                            if (playback.audioBoostDb > 0) "Audio booster · +${playback.audioBoostDb} dB" else "Audio booster · Off",
                             color = p.textPrimary,
                             fontSize = 12.sp,
                         )
