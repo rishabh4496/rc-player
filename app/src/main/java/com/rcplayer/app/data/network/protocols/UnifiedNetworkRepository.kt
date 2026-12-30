@@ -1,6 +1,7 @@
 package com.rcplayer.app.data.network.protocols
 
 import com.rcplayer.app.core.contracts.NetworkBrowserRepository
+import com.rcplayer.app.core.contracts.HostEndpointResolver
 import com.rcplayer.app.core.contracts.SmbRepository
 import com.rcplayer.app.core.model.*
 import com.rcplayer.app.core.model.NetworkProtocol.*
@@ -17,12 +18,18 @@ class UnifiedNetworkRepository(
     private val dlna: DlnaProtocolClient = DlnaProtocolClient(),
     private val ftp: FtpProtocolClient = FtpProtocolClient(),
     private val sftp: SftpProtocolClient = SftpProtocolClient(),
+    private val endpointResolver: HostEndpointResolver? = null,
+    private val onProfileEndpointUpdated: (suspend (NetworkHostProfile) -> Unit)? = null,
 ) : NetworkBrowserRepository {
-    override suspend fun testConnection(profile: NetworkHostProfile): Result<Unit> =
-        if (profile.protocol == SMB) smbRepository.testConnection(profile.toSmbShareConfig())
-        else listDirectory(profile).map { Unit }
+    override suspend fun testConnection(profile: NetworkHostProfile): Result<Unit> = withEndpointFailover(profile) { candidate ->
+        if (candidate.protocol == SMB) smbRepository.testConnection(candidate.toSmbShareConfig())
+        else listDirectoryOnce(candidate).map { Unit }
+    }
 
-    override suspend fun listDirectory(profile: NetworkHostProfile, path: String) = when (profile.protocol) {
+    override suspend fun listDirectory(profile: NetworkHostProfile, path: String) =
+        withEndpointFailover(profile) { candidate -> listDirectoryOnce(candidate, path) }
+
+    private suspend fun listDirectoryOnce(profile: NetworkHostProfile, path: String = "") = when (profile.protocol) {
         SMB -> smbRepository.listDirectory(profile.toSmbShareConfig(), path).map { entries ->
             entries.map {
                 NetworkEntry(smbRepository.buildSmbUri(profile.id, it.fullPath), it.name, it.fullPath,
@@ -34,6 +41,42 @@ class UnifiedNetworkRepository(
         FTP -> ftp.listDirectory(profile, path)
         SFTP -> sftp.listDirectory(profile, path)
     }
+
+    private suspend fun <T> withEndpointFailover(
+        profile: NetworkHostProfile,
+        operation: suspend (NetworkHostProfile) -> Result<T>,
+    ): Result<T> {
+        val original = operation(profile)
+        val resolver = endpointResolver ?: return original
+        if (original.isSuccess || profile.allCandidateHosts().size <= 1) return original
+        val activeHost = try {
+            resolver.resolveActiveEndpoint(profile)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
+        if (activeHost.isNullOrBlank() || activeHost == profile.host) return original
+
+        val updated = profile.withActiveHost(activeHost).let { active ->
+            if (active.protocol != DLNA || active.controlUrl.isNullOrBlank()) active
+            else rewriteUrlHost(active.controlUrl, activeHost)?.let { active.copy(controlUrl = it) } ?: active
+        }
+        val retried = operation(updated)
+        if (retried.isSuccess) onProfileEndpointUpdated?.invoke(updated)
+        return retried
+    }
+
+    private fun rewriteUrlHost(value: String, host: String): String? = runCatching {
+        val uri = URI(value)
+        if (uri.rawAuthority == null) return null
+        val userInfo = uri.rawUserInfo?.let { "$it@" }.orEmpty()
+        val port = uri.port.takeIf { it >= 0 }?.let { ":$it" }.orEmpty()
+        val replacementHost = host.trim().removePrefix("[").removeSuffix("]")
+            .let { if (':' in it) "[$it]" else it }
+        val newAuthority = userInfo + replacementHost + port
+        URI(uri.scheme, newAuthority, uri.rawPath, uri.rawQuery, uri.rawFragment).toASCIIString()
+    }.getOrNull()
 
     override fun toVideoItem(profile: NetworkHostProfile, entry: NetworkEntry): VideoItem {
         if (profile.protocol == SMB) {

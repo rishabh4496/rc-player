@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
+import androidx.datastore.preferences.core.stringPreferencesKey
 
 class NetworkProfileStoreImplTest {
     private val persistence = InMemoryNetworkProfilePersistence()
@@ -52,5 +53,54 @@ class NetworkProfileStoreImplTest {
         assertEquals(listOf(smb, other), merged.profilesFlow.first())
         merged.saveProfile(profiles.first())
         assertEquals(listOf(profiles.first(), other), merged.profilesFlow.first())
+    }
+
+    @Test fun multiIpAndIdentityFieldsSurviveReopeningAndAreRemovedOnDelete() = runBlocking {
+        val profile = profiles.first().copy(
+            host = "192.168.1.10",
+            knownHosts = listOf(" 192.168.1.10 ", "192.168.1.11", "192.168.1.11", " "),
+            deviceFingerprint = "fingerprint-1",
+            hostname = "media.local",
+            macAddress = "aa:bb:cc:dd:ee:ff",
+            lastActiveHost = "192.168.1.11",
+        )
+        store.saveProfile(profile)
+
+        val reopened = NetworkProfileStoreImpl(persistence).profilesFlow.first().single()
+        assertEquals(listOf("192.168.1.10", "192.168.1.11"), reopened.knownHosts)
+        assertEquals("fingerprint-1", reopened.deviceFingerprint)
+        assertEquals("media.local", reopened.hostname)
+        assertEquals("aa:bb:cc:dd:ee:ff", reopened.macAddress)
+        assertEquals("192.168.1.11", reopened.lastActiveHost)
+
+        store.deleteProfile(profile.id)
+        val keys = persistence.data.first().asMap().keys.map { it.name }
+        assertFalse(keys.any { it in setOf(
+            "network:knownHosts:${profile.id}",
+            "network:fingerprint:${profile.id}",
+            "network:hostname:${profile.id}",
+            "network:mac:${profile.id}",
+            "network:lastActive:${profile.id}",
+        ) })
+    }
+
+    @Test fun profilesWithoutV030KnownHostsLoadWithTheirHost() = runBlocking {
+        val legacy = profiles.first()
+        val token = "legacy-token"
+        persistence.putCredentials(token, com.rcplayer.app.data.settings.SmbCredentials(
+            legacy.username, legacy.password, legacy.domain,
+        ))
+        persistence.edit { prefs ->
+            prefs[androidx.datastore.preferences.core.longPreferencesKey("network:order:${legacy.id}")] = 1
+            prefs[stringPreferencesKey("network:token:${legacy.id}")] = token
+            prefs[stringPreferencesKey("network:display:${legacy.id}")] = legacy.displayName
+            prefs[stringPreferencesKey("network:protocol:${legacy.id}")] = legacy.protocol.name
+            prefs[stringPreferencesKey("network:host:${legacy.id}")] = legacy.host
+            prefs[androidx.datastore.preferences.core.intPreferencesKey("network:port:${legacy.id}")] = legacy.port
+            prefs[stringPreferencesKey("network:share:${legacy.id}")] = legacy.shareName
+            prefs[stringPreferencesKey("network:path:${legacy.id}")] = legacy.basePath
+        }
+
+        assertEquals(listOf(legacy.host), NetworkProfileStoreImpl(persistence).profilesFlow.first().single().knownHosts)
     }
 }

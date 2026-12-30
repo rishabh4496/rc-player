@@ -47,7 +47,15 @@ private class Keys(id: String) {
     val path = stringPreferencesKey("network:path:$id")
     val https = booleanPreferencesKey("network:https:$id")
     val control = stringPreferencesKey("network:control:$id")
+    val knownHosts = stringPreferencesKey("network:knownHosts:$id")
+    val fingerprint = stringPreferencesKey("network:fingerprint:$id")
+    val hostname = stringPreferencesKey("network:hostname:$id")
+    val mac = stringPreferencesKey("network:mac:$id")
+    val lastActive = stringPreferencesKey("network:lastActive:$id")
 }
+
+private fun normalizedHosts(hosts: Iterable<String>, host: String): List<String> =
+    (hosts + host).map(String::trim).filter(String::isNotEmpty).distinct()
 
 private fun Preferences.orders() = asMap().entries
     .filter { it.key.name.startsWith(ORDER) }
@@ -83,6 +91,13 @@ class NetworkProfileStoreImpl(
                 domain = credentials.domain,
                 useHttps = prefs[keys.https] ?: false,
                 controlUrl = prefs[keys.control],
+                knownHosts = prefs[keys.knownHosts]?.let { stored ->
+                    normalizedHosts(stored.split('\n'), prefs[keys.host].orEmpty())
+                } ?: listOf(prefs[keys.host].orEmpty()),
+                deviceFingerprint = prefs[keys.fingerprint],
+                hostname = prefs[keys.hostname],
+                macAddress = prefs[keys.mac],
+                lastActiveHost = prefs[keys.lastActive],
             )
         }
     }
@@ -110,6 +125,15 @@ class NetworkProfileStoreImpl(
             prefs[keys.path] = profile.basePath
             prefs[keys.https] = profile.useHttps
             if (profile.controlUrl == null) prefs.remove(keys.control) else prefs[keys.control] = profile.controlUrl
+            prefs[keys.knownHosts] = normalizedHosts(profile.knownHosts, profile.host).joinToString("\n")
+            if (profile.deviceFingerprint.isNullOrBlank()) prefs.remove(keys.fingerprint)
+            else prefs[keys.fingerprint] = profile.deviceFingerprint
+            if (profile.hostname.isNullOrBlank()) prefs.remove(keys.hostname)
+            else prefs[keys.hostname] = profile.hostname
+            if (profile.macAddress.isNullOrBlank()) prefs.remove(keys.mac)
+            else prefs[keys.mac] = profile.macAddress
+            if (profile.lastActiveHost.isNullOrBlank()) prefs.remove(keys.lastActive)
+            else prefs[keys.lastActive] = profile.lastActiveHost
         }
         // Only retire the old secret after committing its replacement.
         previous?.let { persistence.putCredentials(it, null) }
@@ -130,6 +154,11 @@ class NetworkProfileStoreImpl(
             prefs.remove(keys.path)
             prefs.remove(keys.https)
             prefs.remove(keys.control)
+            prefs.remove(keys.knownHosts)
+            prefs.remove(keys.fingerprint)
+            prefs.remove(keys.hostname)
+            prefs.remove(keys.mac)
+            prefs.remove(keys.lastActive)
         }
         previous?.let { persistence.putCredentials(it, null) }
         onDeleteLegacyShare?.invoke(profileId)
