@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import com.rcplayer.app.core.contracts.NetworkProfileStore
+import com.rcplayer.app.core.model.FavoriteFolderBookmark
 import com.rcplayer.app.core.model.NetworkHostProfile
 import com.rcplayer.app.core.model.NetworkProtocol
 import com.rcplayer.app.core.model.SmbShareConfig
@@ -35,9 +36,16 @@ class DataStoreNetworkProfilePersistence(context: Context) :
     NetworkProfilePersistence, SettingsPersistence by DataStoreSettingsPersistence(context)
 
 private const val ORDER = "network:order:"
+private const val FAVORITE = "network:favorite:"
+private const val FAVORITE_FOLDER_ORDER = "favfolder:order:"
+private const val FAVORITE_FOLDER_HOST_ID = "favfolder:hostId:"
+private const val FAVORITE_FOLDER_HOST_NAME = "favfolder:hostName:"
+private const val FAVORITE_FOLDER_NAME = "favfolder:name:"
+private const val FAVORITE_FOLDER_PATH = "favfolder:path:"
 
 private class Keys(id: String) {
     val order = longPreferencesKey(ORDER + id)
+    val favorite = booleanPreferencesKey(FAVORITE + id)
     val token = stringPreferencesKey("network:token:$id")
     val display = stringPreferencesKey("network:display:$id")
     val protocol = stringPreferencesKey("network:protocol:$id")
@@ -54,12 +62,32 @@ private class Keys(id: String) {
     val lastActive = stringPreferencesKey("network:lastActive:$id")
 }
 
+private class FavoriteFolderKeys(id: String) {
+    val order = longPreferencesKey(FAVORITE_FOLDER_ORDER + id)
+    val hostId = stringPreferencesKey(FAVORITE_FOLDER_HOST_ID + id)
+    val hostName = stringPreferencesKey(FAVORITE_FOLDER_HOST_NAME + id)
+    val name = stringPreferencesKey(FAVORITE_FOLDER_NAME + id)
+    val path = stringPreferencesKey(FAVORITE_FOLDER_PATH + id)
+
+    fun removeFrom(prefs: androidx.datastore.preferences.core.MutablePreferences) {
+        prefs.remove(order)
+        prefs.remove(hostId)
+        prefs.remove(hostName)
+        prefs.remove(name)
+        prefs.remove(path)
+    }
+}
+
 private fun normalizedHosts(hosts: Iterable<String>, host: String): List<String> =
     (hosts + host).map(String::trim).filter(String::isNotEmpty).distinct()
 
 private fun Preferences.orders() = asMap().entries
     .filter { it.key.name.startsWith(ORDER) }
     .associate { it.key.name.removePrefix(ORDER) to it.value as Long }
+
+private fun Preferences.favoriteFolderOrders() = asMap().entries
+    .filter { it.key.name.startsWith(FAVORITE_FOLDER_ORDER) }
+    .associate { it.key.name.removePrefix(FAVORITE_FOLDER_ORDER) to it.value as Long }
 
 class NetworkProfileStoreImpl(
     private val persistence: NetworkProfilePersistence,
@@ -98,12 +126,35 @@ class NetworkProfileStoreImpl(
                 hostname = prefs[keys.hostname],
                 macAddress = prefs[keys.mac],
                 lastActiveHost = prefs[keys.lastActive],
+                isFavorite = prefs[keys.favorite] ?: false,
             )
         }
     }
 
-    override val profilesFlow = combine(saved, legacySmbSharesFlow.onEmpty { emit(emptyList()) }) { profiles, shares ->
-        (profiles + shares.map { NetworkHostProfile.fromSmbShareConfig(it) }).distinctBy { it.id }
+    override val favoriteFoldersFlow = persistence.data.map { prefs ->
+        prefs.favoriteFolderOrders().entries.sortedBy { it.value }.mapNotNull { (id, _) ->
+            val keys = FavoriteFolderKeys(id)
+            FavoriteFolderBookmark(
+                id = id,
+                hostId = prefs[keys.hostId] ?: return@mapNotNull null,
+                hostDisplayName = prefs[keys.hostName] ?: return@mapNotNull null,
+                folderName = prefs[keys.name] ?: return@mapNotNull null,
+                fullPath = prefs[keys.path] ?: return@mapNotNull null,
+            )
+        }
+    }.distinctUntilChanged().flowOn(Dispatchers.IO)
+
+    override val profilesFlow = combine(
+        saved,
+        legacySmbSharesFlow.onEmpty { emit(emptyList()) },
+        persistence.data,
+    ) { profiles, shares, prefs ->
+        val legacy = shares.map { share ->
+            NetworkHostProfile.fromSmbShareConfig(share).copy(
+                isFavorite = prefs[booleanPreferencesKey(FAVORITE + share.id)] ?: false,
+            )
+        }
+        (profiles + legacy).distinctBy { it.id }
     }.distinctUntilChanged().flowOn(Dispatchers.IO)
 
     override suspend fun saveProfile(profile: NetworkHostProfile) = withContext(Dispatchers.IO) {
@@ -117,6 +168,7 @@ class NetworkProfileStoreImpl(
                 prefs[keys.order] = (prefs.orders().values.maxOrNull() ?: 0L) + 1
             }
             prefs[keys.token] = token
+            prefs[keys.favorite] = profile.isFavorite
             prefs[keys.display] = profile.displayName
             prefs[keys.protocol] = profile.protocol.name
             prefs[keys.host] = profile.host
@@ -159,9 +211,39 @@ class NetworkProfileStoreImpl(
             prefs.remove(keys.hostname)
             prefs.remove(keys.mac)
             prefs.remove(keys.lastActive)
+            prefs.remove(keys.favorite)
+            val folderIds = prefs.asMap().entries
+                .filter { it.key.name.startsWith(FAVORITE_FOLDER_HOST_ID) && it.value == profileId }
+                .map { it.key.name.removePrefix(FAVORITE_FOLDER_HOST_ID) }
+            folderIds.forEach { FavoriteFolderKeys(it).removeFrom(prefs) }
         }
         previous?.let { persistence.putCredentials(it, null) }
         onDeleteLegacyShare?.invoke(profileId)
+        Unit
+    }
+
+    override suspend fun toggleFavoriteHost(profileId: String) = withContext(Dispatchers.IO) {
+        val key = booleanPreferencesKey(FAVORITE + profileId)
+        persistence.edit { prefs -> prefs[key] = !(prefs[key] ?: false) }
+        Unit
+    }
+
+    override suspend fun saveFavoriteFolder(bookmark: FavoriteFolderBookmark) = withContext(Dispatchers.IO) {
+        val keys = FavoriteFolderKeys(bookmark.id)
+        persistence.edit { prefs ->
+            if (prefs[keys.order] == null) {
+                prefs[keys.order] = (prefs.favoriteFolderOrders().values.maxOrNull() ?: 0L) + 1
+            }
+            prefs[keys.hostId] = bookmark.hostId
+            prefs[keys.hostName] = bookmark.hostDisplayName
+            prefs[keys.name] = bookmark.folderName
+            prefs[keys.path] = bookmark.fullPath
+        }
+        Unit
+    }
+
+    override suspend fun deleteFavoriteFolder(bookmarkId: String) = withContext(Dispatchers.IO) {
+        FavoriteFolderKeys(bookmarkId).let { keys -> persistence.edit(keys::removeFrom) }
         Unit
     }
 }

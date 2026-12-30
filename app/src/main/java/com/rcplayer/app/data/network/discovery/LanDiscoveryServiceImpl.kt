@@ -3,6 +3,7 @@ package com.rcplayer.app.data.network.discovery
 import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
+import android.os.Build
 import android.net.wifi.WifiManager
 import com.rcplayer.app.core.contracts.NetworkDiscoveryService
 import com.rcplayer.app.core.model.DiscoveredHost
@@ -10,6 +11,7 @@ import com.rcplayer.app.core.model.NetworkProtocol
 import java.io.StringReader
 import java.net.*
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.xml.parsers.DocumentBuilderFactory
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
@@ -17,6 +19,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
 import org.w3c.dom.Element
 import org.xml.sax.InputSource
 
@@ -236,7 +240,6 @@ class LanDiscoveryServiceImpl(context: Context) : NetworkDiscoveryService {
         }
     }
 
-    @Suppress("DEPRECATION")
     private suspend fun nsd(
         identityByIp: ConcurrentHashMap<String, DeviceIdentity>,
         publish: (DiscoveredHost) -> Unit,
@@ -249,21 +252,11 @@ class LanDiscoveryServiceImpl(context: Context) : NetworkDiscoveryService {
         val queue = Channel<Pair<NsdServiceInfo, NetworkProtocol>>(128)
         val resolver = launch {
             for ((info, protocol) in queue) {
-                val result = CompletableDeferred<NsdServiceInfo?>()
-                runCatching {
-                    manager.resolveService(info, object : NsdManager.ResolveListener {
-                        override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
-                            result.complete(null)
-                        }
-                        override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
-                            result.complete(serviceInfo)
-                        }
-                    })
-                }.onFailure { result.complete(null) }
-                val resolved = withTimeoutOrNull(1000) { result.await() } ?: continue
-                val ip = resolved.host?.hostAddress ?: continue
-                val serviceName = resolved.serviceName.trim().trimEnd('.').ifBlank { ip }
-                val port = resolved.port
+                val resolved = resolveService(manager, info) ?: continue
+                val ip = resolved.address ?: continue
+                val serviceInfo = resolved.info
+                val serviceName = serviceInfo.serviceName.trim().trimEnd('.').ifBlank { ip }
+                val port = serviceInfo.port
                 val quickHint = when (protocol) {
                     NetworkProtocol.SMB -> "Windows / Samba PC"
                     NetworkProtocol.DLNA -> "DLNA Media Server"
@@ -332,6 +325,81 @@ class LanDiscoveryServiceImpl(context: Context) : NetworkDiscoveryService {
             queue.cancel()
             resolver.cancel()
             listeners.forEach { runCatching { manager.stopServiceDiscovery(it) } }
+        }
+    }
+
+    private suspend fun resolveService(manager: NsdManager, info: NsdServiceInfo): ResolvedNsdService? {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            resolveServiceWithInfoCallback(manager, info)
+        } else {
+            resolveServiceLegacy(manager, info)
+        }
+    }
+
+    private data class ResolvedNsdService(val info: NsdServiceInfo, val address: String?)
+
+    private suspend fun resolveServiceWithInfoCallback(
+        manager: NsdManager,
+        info: NsdServiceInfo,
+    ): ResolvedNsdService? {
+        var callbackToUnregister: NsdManager.ServiceInfoCallback? = null
+        return try {
+            withTimeoutOrNull(1000) {
+                suspendCancellableCoroutine { continuation ->
+                    val completed = AtomicBoolean(false)
+                    fun finish(result: ResolvedNsdService?) {
+                        if (completed.compareAndSet(false, true) && continuation.isActive) {
+                            continuation.resume(result)
+                        }
+                    }
+                    val callback = object : NsdManager.ServiceInfoCallback {
+                        override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) = finish(null)
+                        override fun onServiceInfoCallbackUnregistered() = finish(null)
+                        override fun onServiceUpdated(serviceInfo: NsdServiceInfo) {
+                            val address = serviceInfo.hostAddresses
+                                .filterIsInstance<Inet4Address>()
+                                .firstOrNull()
+                                ?.hostAddress
+                            finish(ResolvedNsdService(serviceInfo, address))
+                        }
+                        override fun onServiceLost() = finish(null)
+                    }
+                    callbackToUnregister = callback
+                    try {
+                        manager.registerServiceInfoCallback(info, app.mainExecutor, callback)
+                    } catch (_: RuntimeException) {
+                        finish(null)
+                    }
+                }
+            }
+        } finally {
+            callbackToUnregister?.let { callback ->
+                runCatching { manager.unregisterServiceInfoCallback(callback) }
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private suspend fun resolveServiceLegacy(
+        manager: NsdManager,
+        info: NsdServiceInfo,
+    ): ResolvedNsdService? = withTimeoutOrNull(1000) {
+        suspendCancellableCoroutine { continuation ->
+            try {
+                manager.resolveService(info, object : NsdManager.ResolveListener {
+                    override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
+                        if (continuation.isActive) continuation.resume(null)
+                    }
+
+                    override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
+                        if (continuation.isActive) {
+                            continuation.resume(ResolvedNsdService(serviceInfo, serviceInfo.host?.hostAddress))
+                        }
+                    }
+                })
+            } catch (_: RuntimeException) {
+                if (continuation.isActive) continuation.resume(null)
+            }
         }
     }
 }

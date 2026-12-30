@@ -2,11 +2,13 @@ package com.rcplayer.app.data.network
 
 import com.rcplayer.app.core.model.NetworkHostProfile
 import com.rcplayer.app.core.model.NetworkProtocol
+import com.rcplayer.app.core.model.FavoriteFolderBookmark
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 
 class NetworkProfileStoreImplTest {
@@ -102,5 +104,54 @@ class NetworkProfileStoreImplTest {
         }
 
         assertEquals(listOf(legacy.host), NetworkProfileStoreImpl(persistence).profilesFlow.first().single().knownHosts)
+    }
+
+    @Test fun favoriteHostIsPersistedAndCanBeToggledAfterReopening() = runBlocking {
+        val profile = profiles.first().copy(isFavorite = true)
+        store.saveProfile(profile)
+
+        val reopened = NetworkProfileStoreImpl(persistence)
+        assertTrue(reopened.profilesFlow.first().single().isFavorite)
+
+        reopened.toggleFavoriteHost(profile.id)
+        assertFalse(NetworkProfileStoreImpl(persistence).profilesFlow.first().single().isFavorite)
+
+        NetworkProfileStoreImpl(persistence).toggleFavoriteHost(profile.id)
+        assertTrue(NetworkProfileStoreImpl(persistence).profilesFlow.first().single().isFavorite)
+    }
+
+    @Test fun legacySmbFavoriteToggleSurvivesReopening() = runBlocking {
+        val legacy = profiles.first().copy(isFavorite = false)
+        val legacyStore = NetworkProfileStoreImpl(persistence, flowOf(listOf(legacy.toSmbShareConfig())))
+        legacyStore.toggleFavoriteHost(legacy.id)
+
+        val reopened = NetworkProfileStoreImpl(persistence, flowOf(listOf(legacy.toSmbShareConfig())))
+        assertTrue(reopened.profilesFlow.first().single().isFavorite)
+        assertEquals(true, persistence.data.first()[booleanPreferencesKey("network:favorite:${legacy.id}")])
+    }
+
+    @Test fun favoriteFoldersPersistInOrderAndCanBeDeletedAfterReopening() = runBlocking {
+        val first = FavoriteFolderBookmark("one", "host", "Media Server", "Movies", "/Movies")
+        val second = FavoriteFolderBookmark("two", "host", "Media Server", "Shows", "/Shows")
+        store.saveFavoriteFolder(second)
+        store.saveFavoriteFolder(first)
+
+        val reopened = NetworkProfileStoreImpl(persistence)
+        assertEquals(listOf(second, first), reopened.favoriteFoldersFlow.first())
+        reopened.deleteFavoriteFolder(first.id)
+        assertEquals(listOf(second), NetworkProfileStoreImpl(persistence).favoriteFoldersFlow.first())
+    }
+
+    @Test fun deletingProfileAlsoDeletesItsFavoriteFolderBookmarks() = runBlocking {
+        val profile = profiles.first()
+        store.saveProfile(profile)
+        val associated = FavoriteFolderBookmark("associated", profile.id, profile.displayName, "Movies", "/Movies")
+        val unrelated = FavoriteFolderBookmark("unrelated", "other", "Other", "Music", "/Music")
+        store.saveFavoriteFolder(associated)
+        store.saveFavoriteFolder(unrelated)
+
+        store.deleteProfile(profile.id)
+
+        assertEquals(listOf(unrelated), NetworkProfileStoreImpl(persistence).favoriteFoldersFlow.first())
     }
 }
