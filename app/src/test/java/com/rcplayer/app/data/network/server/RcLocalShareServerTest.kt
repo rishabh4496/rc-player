@@ -12,7 +12,8 @@ import org.junit.rules.TemporaryFolder
 class RcLocalShareServerTest {
     @get:Rule val folder = TemporaryFolder()
     private val bytes = ByteArray(256) { it.toByte() }
-    private val server = RcLocalShareServerImpl(context = null, port = 0)
+    private val deviceId = "stable-rc-player-id"
+    private val server = RcLocalShareServerImpl(context = null, port = 0, deviceId = deviceId)
     private val port get() = server.stateFlow.value.port
 
     @Before fun start() {
@@ -46,6 +47,28 @@ class RcLocalShareServerTest {
         }
         assertFalse(json.contains("Remote"))
         assertArrayEquals(bytes, request("/video/0/A%20%26%20B.mp4").body())
+    }
+
+    @Test fun servesStableDeviceIdentityForGetAndHead() {
+        val response = request("/api/info")
+        assertEquals(200, response.responseCode)
+        val json = response.body().decodeToString()
+        assertTrue(json.contains("\"deviceId\":\"$deviceId\""))
+        assertTrue(json.contains("\"deviceName\":\"RC Player\""))
+        assertTrue(json.contains("\"model\":"))
+        assertTrue(json.contains("\"port\":$port"))
+        assertTrue(json.contains("\"sharedVideoCount\":1"))
+
+        val head = request("/api/info", method = "HEAD")
+        assertEquals(200, head.responseCode)
+        assertEquals(0, head.body().size)
+        assertTrue(head.contentLength > 0)
+
+        server.stop()
+        server.start { emptyList() }
+        val restarted = request("/api/info").body().decodeToString()
+        assertTrue(restarted.contains("\"deviceId\":\"$deviceId\""))
+        assertTrue(restarted.contains("\"sharedVideoCount\":0"))
     }
 
     @Test fun servesWholeFileAndHead() {

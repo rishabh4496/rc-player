@@ -12,6 +12,7 @@ import com.rcplayer.app.core.model.VideoItem
 import com.rcplayer.app.data.network.discovery.lanAddress
 import java.io.*
 import java.net.*
+import java.util.UUID
 import java.util.concurrent.*
 import kotlin.concurrent.thread
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -33,8 +34,10 @@ class RcLocalShareServerImpl(
     private val streamOpener: StreamOpener = StreamOpener { video ->
         video.file()?.inputStream() ?: context?.contentResolver?.openInputStream(Uri.parse(video.uri))
     },
+    deviceId: String? = null,
 ) : LocalShareServer {
     private val app = context?.applicationContext
+    private val deviceId = deviceId?.trim()?.takeIf { it.isNotEmpty() } ?: loadOrCreateDeviceId()
     private val state = MutableStateFlow(LocalShareServerState())
     override val stateFlow = state.asStateFlow()
     private var session: Session? = null
@@ -57,7 +60,7 @@ class RcLocalShareServerImpl(
             val active = Session(socket, videos)
             session = active
             thread(name = "RC Player HTTP", isDaemon = true) { active.acceptClients() }
-            val name = if (app == null) "RC Player" else "RC Player ${Build.MODEL}"
+            val name = deviceName()
             runCatching { advertise(name, socket.localPort) }
             state.value = LocalShareServerState(
                 isRunning = true, shareUrl = "http://${address.hostAddress}:${socket.localPort}",
@@ -81,6 +84,7 @@ class RcLocalShareServerImpl(
             serviceName = name
             serviceType = "_rcplayer._tcp."
             this.port = port
+            runCatching { setAttribute("deviceId", deviceId) }
         }
         manager.registerService(info, NsdManager.PROTOCOL_DNS_SD, listener)
         unregister = { manager.unregisterService(listener) }
@@ -151,6 +155,7 @@ class RcLocalShareServerImpl(
         when {
             path == "/" -> out.document("text/html", html(videos), head)
             path == "/api/videos" -> out.document("application/json", json(videos), head)
+            path == "/api/info" -> out.document("application/json", infoJson(videos), head)
             path.startsWith("/video/") -> {
                 val index = path.removePrefix("/video/").substringBefore('/').toIntOrNull()
                 val video = index?.let(videos::getOrNull) ?: return out.headers("404 Not Found", 0)
@@ -213,6 +218,24 @@ class RcLocalShareServerImpl(
     }
 
     private fun open(video: VideoItem) = runCatching { streamOpener.open(video) }.getOrNull()
+
+    private fun loadOrCreateDeviceId(): String {
+        val preferences = app?.getSharedPreferences("rc_local_share_prefs", Context.MODE_PRIVATE)
+            ?: return UUID.randomUUID().toString()
+        val current = preferences.getString("device_id", null)?.takeIf { it.isNotBlank() }
+        if (current != null) return current
+        val generated = UUID.randomUUID().toString()
+        preferences.edit().putString("device_id", generated).apply()
+        return generated
+    }
+
+    private fun deviceName(): String = if (app == null) "RC Player" else "RC Player ${Build.MODEL}"
+
+    private fun infoJson(videos: List<VideoItem>): String {
+        val model = if (app == null) "Unknown" else Build.MODEL
+        val name = deviceName()
+        return """{"deviceId":${deviceId.jsonQuoted()},"deviceName":${name.jsonQuoted()},"model":${model.jsonQuoted()},"port":${state.value.port},"sharedVideoCount":${videos.size}}"""
+    }
 }
 
 private fun parseRange(header: String, size: Long): LongRange? {

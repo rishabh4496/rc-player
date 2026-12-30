@@ -1,0 +1,341 @@
+package com.rcplayer.app.data.network.discovery
+
+import com.rcplayer.app.core.model.NetworkProtocol
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.HttpURLConnection
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.net.URL
+import java.util.Locale
+import java.util.UUID
+import java.util.concurrent.ThreadLocalRandom
+
+data class DeviceIdentity(
+    val friendlyName: String?,
+    val hostname: String?,
+    val workgroup: String?,
+    val macAddress: String?,
+    val smbServerGuid: String?,
+    val rcDeviceId: String?,
+    val deviceTypeHint: String,
+    val netbiosHostname: String? = null,
+) {
+    val deviceFingerprint: String?
+        get() = when {
+            !macAddress.isNullOrBlank() -> "mac:$macAddress"
+            !smbServerGuid.isNullOrBlank() -> "smb-guid:$smbServerGuid"
+            !rcDeviceId.isNullOrBlank() -> "rc-device:$rcDeviceId"
+            !netbiosHostname.isNullOrBlank() -> "nbns:${netbiosHostname.uppercase(Locale.ROOT)}"
+            !hostname.isNullOrBlank() && hostname.any { it.isLetter() } -> "host:${hostname.lowercase(Locale.ROOT)}"
+            else -> null
+        }
+}
+
+data class NbnsIdentity(val hostname: String?, val workgroup: String?, val macAddress: String?)
+
+data class RcShareInfo(val deviceId: String, val deviceName: String, val model: String, val port: Int)
+
+private const val NBNS_PORT = 137
+private const val NBNS_WILDCARD = "CKAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+private val SMB2_SIGNATURE = byteArrayOf(0xfe.toByte(), 'S'.code.toByte(), 'M'.code.toByte(), 'B'.code.toByte())
+
+fun buildNbnsNodeStatusRequest(transactionId: Int): ByteArray = ByteArray(50).also { packet ->
+    packet[0] = (transactionId ushr 8).toByte()
+    packet[1] = transactionId.toByte()
+    packet[5] = 1 // one question
+    packet[12] = 32
+    NBNS_WILDCARD.encodeToByteArray().copyInto(packet, 13)
+    packet[45] = 0
+    packet[46] = 0
+    packet[47] = 0x21
+    packet[48] = 0
+    packet[49] = 1
+}
+
+fun parseNbnsNodeStatusResponse(packet: ByteArray, length: Int = packet.size): NbnsIdentity? {
+    val end = length.coerceIn(0, packet.size)
+    if (end < 12) return null
+    var cursor = 12
+    val questionCount = u16(packet, 4, end) ?: return null
+    val answerCount = u16(packet, 6, end) ?: return null
+    repeat(questionCount) {
+        cursor = skipDnsName(packet, cursor, end) ?: return null
+        if (cursor + 4 > end) return null
+        cursor += 4
+    }
+    repeat(answerCount) {
+        cursor = skipDnsName(packet, cursor, end) ?: return null
+        if (cursor + 10 > end) return null
+        val type = u16(packet, cursor, end) ?: return null
+        val dataLength = u16(packet, cursor + 8, end) ?: return null
+        val dataStart = cursor + 10
+        val dataEnd = dataStart + dataLength
+        if (dataEnd > end) return null
+        if (type == 0x0021 && dataLength >= 1) {
+            val count = packet[dataStart].toInt() and 0xff
+            val tableEnd = dataStart + 1 + count * 18
+            if (tableEnd + 6 > dataEnd) return null
+            var hostname: String? = null
+            var hostnameSuffix: Int? = null
+            var workgroup: String? = null
+            repeat(count) { index ->
+                val entry = dataStart + 1 + index * 18
+                val name = String(packet, entry, 15, Charsets.US_ASCII).trim().takeIf { it.isNotEmpty() }
+                val suffix = packet[entry + 15].toInt() and 0xff
+                val flags = u16(packet, entry + 16, dataEnd) ?: return null
+                val isGroup = flags and 0x8000 != 0
+                if (suffix == 0x00 && isGroup) {
+                    if (workgroup == null) workgroup = name
+                } else if (!isGroup && (suffix == 0x00 || suffix == 0x20)) {
+                    if (name != null && (hostname == null || (suffix == 0x00 && hostnameSuffix != 0x00))) {
+                        hostname = name
+                        hostnameSuffix = suffix
+                    }
+                }
+            }
+            val macBytes = packet.copyOfRange(tableEnd, tableEnd + 6)
+            val mac = macBytes.takeIf { bytes -> bytes.any { it.toInt() != 0 } }
+                ?.joinToString(":") { "%02X".format(Locale.ROOT, it.toInt() and 0xff) }
+            return NbnsIdentity(hostname, workgroup, mac)
+        }
+        cursor = dataEnd
+    }
+    return null
+}
+
+private fun skipDnsName(packet: ByteArray, start: Int, end: Int): Int? {
+    var cursor = start
+    while (cursor < end) {
+        val size = packet[cursor].toInt() and 0xff
+        when {
+            size == 0 -> return cursor + 1
+            size and 0xc0 == 0xc0 -> return if (cursor + 1 < end) cursor + 2 else null
+            size and 0xc0 != 0 || cursor + 1 + size > end -> return null
+            else -> cursor += size + 1
+        }
+    }
+    return null
+}
+
+private fun u16(bytes: ByteArray, offset: Int, end: Int): Int? =
+    if (offset < 0 || offset + 2 > end) null
+    else ((bytes[offset].toInt() and 0xff) shl 8) or (bytes[offset + 1].toInt() and 0xff)
+
+fun queryNbns(ip: String, timeoutMs: Int = 350): NbnsIdentity? = runCatching {
+    val request = buildNbnsNodeStatusRequest(ThreadLocalRandom.current().nextInt(0x10000))
+    DatagramSocket().use { socket ->
+        socket.soTimeout = timeoutMs.coerceAtLeast(1)
+        val address = InetAddress.getByName(ip)
+        socket.send(DatagramPacket(request, request.size, address, NBNS_PORT))
+        val buffer = ByteArray(2048)
+        val response = DatagramPacket(buffer, buffer.size)
+        socket.receive(response)
+        parseNbnsNodeStatusResponse(buffer, response.length)
+    }
+}.getOrNull()
+
+fun buildSmb2NegotiateRequest(): ByteArray {
+    val payload = ByteArray(64 + 36 + 10)
+    SMB2_SIGNATURE.copyInto(payload)
+    payload[4] = 64
+    payload[12] = 0 // SMB2 NEGOTIATE command
+    val body = 64
+    payload[body] = 36
+    payload[body + 2] = 5
+    payload[body + 4] = 1 // signing enabled
+    UUID.randomUUID().let { uuid ->
+        val parts = uuid.toString().replace("-", "").chunked(2).map { it.toInt(16).toByte() }
+        parts.forEachIndexed { index, byte -> payload[body + 12 + index] = byte }
+    }
+    val dialects = intArrayOf(0x0202, 0x0210, 0x0300, 0x0302, 0x0311)
+    dialects.forEachIndexed { index, dialect ->
+        payload[body + 36 + index * 2] = dialect.toByte()
+        payload[body + 37 + index * 2] = (dialect ushr 8).toByte()
+    }
+    return ByteArray(4 + payload.size).also { frame ->
+        frame[1] = ((payload.size ushr 16) and 0xff).toByte()
+        frame[2] = ((payload.size ushr 8) and 0xff).toByte()
+        frame[3] = payload.size.toByte()
+        payload.copyInto(frame, 4)
+    }
+}
+
+fun parseSmb2NegotiateServerGuid(response: ByteArray, length: Int = response.size): String? {
+    val end = length.coerceIn(0, response.size)
+    val lastHeader = end - 64 - 24
+    if (lastHeader < 0) return null
+    for (header in 0..lastHeader) {
+        if (!SMB2_SIGNATURE.indices.all { response[header + it] == SMB2_SIGNATURE[it] }) continue
+        if (u16LittleEndian(response, header + 4, end) != 64 || u16LittleEndian(response, header + 12, end) != 0) continue
+        val flags = readU32LittleEndian(response, header + 16, end) ?: continue
+        if (flags and 0x00000001L == 0L) continue
+        val body = header + 64
+        if (u16LittleEndian(response, body, end) != 65 || body + 24 > end) continue
+        val guid = response.copyOfRange(body + 8, body + 24)
+        if (guid.all { it.toInt() == 0 }) return null
+        val hex = guid.joinToString("") { "%02x".format(Locale.ROOT, it.toInt() and 0xff) }
+        return "${hex.substring(0, 8)}-${hex.substring(8, 12)}-${hex.substring(12, 16)}-${hex.substring(16, 20)}-${hex.substring(20)}"
+    }
+    return null
+}
+
+private fun readU32LittleEndian(bytes: ByteArray, offset: Int, end: Int): Long? =
+    if (offset < 0 || offset + 4 > end) null
+    else (bytes[offset].toLong() and 0xff) or
+        ((bytes[offset + 1].toLong() and 0xff) shl 8) or
+        ((bytes[offset + 2].toLong() and 0xff) shl 16) or
+        ((bytes[offset + 3].toLong() and 0xff) shl 24)
+
+private fun u16LittleEndian(bytes: ByteArray, offset: Int, end: Int): Int? =
+    if (offset < 0 || offset + 2 > end) null
+    else (bytes[offset].toInt() and 0xff) or ((bytes[offset + 1].toInt() and 0xff) shl 8)
+
+fun querySmb2ServerGuid(ip: String, port: Int = 445, timeoutMs: Int = 400): String? = runCatching {
+    Socket().use { socket ->
+        socket.connect(InetSocketAddress(ip, port), timeoutMs.coerceAtLeast(1))
+        socket.soTimeout = timeoutMs.coerceAtLeast(1)
+        socket.getOutputStream().write(buildSmb2NegotiateRequest())
+        socket.getOutputStream().flush()
+        val input = socket.getInputStream()
+        val netbios = ByteArray(4)
+        if (!readFully(input, netbios)) return@runCatching null
+        val frameLength = ((netbios[1].toInt() and 0xff) shl 16) or
+            ((netbios[2].toInt() and 0xff) shl 8) or (netbios[3].toInt() and 0xff)
+        if (frameLength !in 88..65535) return@runCatching null
+        val response = ByteArray(4 + frameLength)
+        netbios.copyInto(response)
+        if (!readFully(input, response, 4, frameLength)) return@runCatching null
+        parseSmb2NegotiateServerGuid(response)
+    }
+}.getOrNull()
+
+private fun readFully(input: InputStream, target: ByteArray, offset: Int = 0, size: Int = target.size): Boolean {
+    var cursor = offset
+    val end = offset + size
+    while (cursor < end) {
+        val read = input.read(target, cursor, end - cursor)
+        if (read < 0) return false
+        cursor += read
+    }
+    return true
+}
+
+fun parseRcShareInfo(json: String): RcShareInfo? {
+    val deviceId = jsonStringField(json, "deviceId")?.takeIf { it.isNotBlank() } ?: return null
+    val deviceName = jsonStringField(json, "deviceName")?.takeIf { it.isNotBlank() } ?: return null
+    val model = jsonStringField(json, "model")?.takeIf { it.isNotBlank() } ?: return null
+    val port = Regex("\\\"port\\\"\\s*:\\s*(\\d+)").find(json)?.groupValues?.get(1)?.toIntOrNull()
+        ?: return null
+    return RcShareInfo(deviceId, deviceName, model, port)
+}
+
+private fun jsonStringField(json: String, field: String): String? {
+    val escapedName = Regex.escape(field)
+    val raw = Regex("\\\"$escapedName\\\"\\s*:\\s*\\\"((?:\\\\.|[^\\\"\\\\])*)\\\"")
+        .find(json)?.groupValues?.get(1) ?: return null
+    val out = StringBuilder()
+    var i = 0
+    while (i < raw.length) {
+        val ch = raw[i++]
+        if (ch != '\\' || i == raw.length) {
+            out.append(ch)
+            continue
+        }
+        when (val escaped = raw[i++]) {
+            '"', '\\', '/' -> out.append(escaped)
+            'b' -> out.append('\b')
+            'f' -> out.append('\u000c')
+            'n' -> out.append('\n')
+            'r' -> out.append('\r')
+            't' -> out.append('\t')
+            'u' -> {
+                if (i + 4 > raw.length) return null
+                out.append(raw.substring(i, i + 4).toIntOrNull(16)?.toChar() ?: return null)
+                i += 4
+            }
+            else -> return null
+        }
+    }
+    return out.toString()
+}
+
+fun queryRcShareInfo(ip: String, port: Int = 8090, timeoutMs: Int = 400): RcShareInfo? = runCatching {
+    val connection = URL("http://$ip:$port/api/info").openConnection() as HttpURLConnection
+    try {
+        connection.connectTimeout = timeoutMs.coerceAtLeast(1)
+        connection.readTimeout = timeoutMs.coerceAtLeast(1)
+        connection.requestMethod = "GET"
+        if (connection.responseCode != HttpURLConnection.HTTP_OK) return@runCatching null
+        val body = connection.inputStream.use { readLimited(it, 64 * 1024) }
+        parseRcShareInfo(body.decodeToString())
+    } finally {
+        connection.disconnect()
+    }
+}.getOrNull()
+
+private fun readLimited(input: InputStream, maxBytes: Int): ByteArray {
+    val output = ByteArrayOutputStream()
+    val buffer = ByteArray(4096)
+    while (output.size() < maxBytes) {
+        val read = input.read(buffer, 0, minOf(buffer.size, maxBytes - output.size()))
+        if (read < 0) break
+        output.write(buffer, 0, read)
+    }
+    return output.toByteArray()
+}
+
+fun probeHostIdentity(ip: String, port: Int, protocol: NetworkProtocol): DeviceIdentity =
+    probeHostIdentity(ip, port, protocol, null)
+
+internal fun probeHostIdentity(
+    ip: String,
+    port: Int,
+    protocol: NetworkProtocol,
+    cachedIdentity: DeviceIdentity?,
+): DeviceIdentity {
+    val cachedNbns = cachedIdentity?.let { cached ->
+        if (cached.netbiosHostname != null || cached.workgroup != null || cached.macAddress != null) {
+            NbnsIdentity(cached.netbiosHostname, cached.workgroup, cached.macAddress)
+        } else null
+    }
+    val nbns = cachedNbns ?: if (cachedIdentity == null &&
+        protocol in setOf(NetworkProtocol.SMB, NetworkProtocol.FTP, NetworkProtocol.SFTP)
+    ) queryNbns(ip) else null
+    val smbGuid = cachedIdentity?.smbServerGuid
+        ?: if (protocol == NetworkProtocol.SMB) querySmb2ServerGuid(ip, port) else null
+    val rcInfo = if (protocol == NetworkProtocol.RC_SHARE) queryRcShareInfo(ip, port) else null
+    val dnsName = cachedIdentity?.hostname ?: if (cachedIdentity == null) {
+        runCatching { InetAddress.getByName(ip).canonicalHostName }.getOrNull()?.let { cleanHostName(it, ip) }
+    } else null
+    val nbnsName = nbns?.hostname?.takeIf { it.isNotBlank() } ?: cachedIdentity?.netbiosHostname
+    val hostname = nbnsName ?: dnsName
+    val friendlyName = rcInfo?.deviceName?.takeIf { it.isNotBlank() }
+        ?: cachedIdentity?.friendlyName?.takeIf { it.isNotBlank() } ?: nbnsName ?: dnsName
+    val hint = when (protocol) {
+        NetworkProtocol.SMB -> "Windows / Samba PC"
+        NetworkProtocol.DLNA -> "DLNA Media Server"
+        NetworkProtocol.RC_SHARE -> "RC Player Device"
+        NetworkProtocol.SFTP -> "SSH / Linux Host"
+        NetworkProtocol.FTP -> "FTP Server"
+        NetworkProtocol.WEBDAV -> "WebDAV Server"
+        NetworkProtocol.HTTP -> "HTTP Media Server"
+    }
+    return DeviceIdentity(friendlyName, hostname, nbns?.workgroup ?: cachedIdentity?.workgroup,
+        nbns?.macAddress ?: cachedIdentity?.macAddress, smbGuid, rcInfo?.deviceId ?: cachedIdentity?.rcDeviceId,
+        hint, nbnsName)
+}
+
+internal fun cleanHostName(value: String?, ip: String): String? {
+    val clean = value?.trim()?.trimEnd('.')?.takeIf { it.isNotEmpty() } ?: return null
+    if (clean.equals(ip, ignoreCase = true)) return null
+    val withoutLocal = clean.removeSuffixIgnoreCase(".local")
+    val short = withoutLocal.substringBefore('.').trim().takeIf { it.isNotEmpty() } ?: return null
+    return short.takeUnless { it.equals(ip, ignoreCase = true) }
+}
+
+private fun String.removeSuffixIgnoreCase(suffix: String): String =
+    if (endsWith(suffix, ignoreCase = true)) dropLast(suffix.length) else this
