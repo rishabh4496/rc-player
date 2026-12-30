@@ -1,0 +1,45 @@
+package com.rcplayer.app.ui.theme
+
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import com.rcplayer.app.core.contracts.DefaultPulsePalette
+import com.rcplayer.app.core.contracts.RcPalette
+import com.rcplayer.app.core.model.RcThemeId
+
+fun paletteFor(themeId: RcThemeId): RcPalette = when (themeId) {
+    RcThemeId.PULSE -> DefaultPulsePalette
+    RcThemeId.AURORA -> DefaultPulsePalette.copy(
+        id = themeId, label = themeId.displayName,
+        canvasStart = Color(0xFF121024), canvasEnd = Color(0xFF0A0917),
+        card = Color(0xFF16142B), cardElevated = Color(0xFF211E3B),
+        border = Color(0xFF393457), secondaryAccent = Color(0xFF78CAFF),
+        accent = Color(0xFFA99AFF), onAccent = Color(0xFF0B071C),
+    )
+    RcThemeId.EMBER -> DefaultPulsePalette.copy(
+        id = themeId, label = themeId.displayName,
+        canvasStart = Color(0xFF1C150E), canvasEnd = Color(0xFF120D08),
+        card = Color(0xFF201810), cardElevated = Color(0xFF302319),
+        border = Color(0xFF493727), secondaryAccent = Color(0xFFFF927A),
+        accent = Color(0xFFEFB96B), onAccent = Color(0xFF1B1206),
+    )
+    RcThemeId.OLED_BLACK -> DefaultPulsePalette.copy(
+        id = themeId, label = themeId.displayName,
+        canvasStart = Color.Black, canvasEnd = Color.Black,
+        card = Color(0xFF090C12), cardElevated = Color(0xFF10151D),
+        border = Color(0xFF222C38),
+        accent = Color(0xFF00E5FF), onAccent = Color(0xFF001318),
+    )
+    RcThemeId.GLACIER -> DefaultPulsePalette.copy(
+        id = themeId, label = themeId.displayName,
+        canvasStart = Color(0xFF0E1826), canvasEnd = Color(0xFF08101B),
+        card = Color(0xFF121E2E), cardElevated = Color(0xFF19293E),
+        border = Color(0xFF29405B), secondaryAccent = Color(0xFF5AE2D1),
+        accent = Color(0xFF63B3FF), onAccent = Color(0xFF051424),
+    )
+}
+
+fun contrastRatio(fg: Color, bg: Color): Float {
+    val a = fg.luminance()
+    val b = bg.luminance()
+    return (maxOf(a, b) + .05f) / (minOf(a, b) + .05f)
+}

@@ -1,0 +1,213 @@
+@file:Suppress("DEPRECATION")
+
+package com.rcplayer.app.data.settings
+
+import android.content.Context
+import android.content.SharedPreferences
+import androidx.datastore.preferences.core.MutablePreferences
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import androidx.security.crypto.EncryptedSharedPreferences
+import androidx.security.crypto.MasterKey
+import com.rcplayer.app.core.contracts.SettingsStore
+import com.rcplayer.app.core.model.HdrModePreference
+import com.rcplayer.app.core.model.OrientationPreference
+import com.rcplayer.app.core.model.PlayerSettings
+import com.rcplayer.app.core.model.RcThemeId
+import com.rcplayer.app.core.model.SmbShareConfig
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+
+data class SmbCredentials(val username: String, val password: String, val domain: String)
+
+interface SettingsPersistence {
+    val data: Flow<Preferences>
+    suspend fun edit(block: (MutablePreferences) -> Unit)
+    fun credentials(key: String): SmbCredentials?
+    fun putCredentials(key: String, value: SmbCredentials?)
+}
+
+class InMemorySettingsPersistence : SettingsPersistence {
+    private val state = MutableStateFlow(emptyPreferences())
+    private val lock = Mutex()
+    private val secrets = ConcurrentHashMap<String, SmbCredentials>()
+    override val data: Flow<Preferences> = state
+
+    override suspend fun edit(block: (MutablePreferences) -> Unit) {
+        lock.withLock { state.value = state.value.toMutablePreferences().also(block).toPreferences() }
+    }
+
+    override fun credentials(key: String) = secrets[key]
+
+    override fun putCredentials(key: String, value: SmbCredentials?) {
+        if (value == null) secrets.remove(key) else secrets[key] = value
+    }
+}
+
+private val Context.playerData by preferencesDataStore("rc_player")
+
+class DataStoreSettingsPersistence(context: Context) : SettingsPersistence {
+    private val app = context.applicationContext
+    override val data = app.playerData.data
+
+    private val secrets: SharedPreferences by lazy {
+        val fallback = app.getSharedPreferences("rc_smb_private", Context.MODE_PRIVATE)
+        val encrypted = try {
+            val key = MasterKey.Builder(app).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build()
+            EncryptedSharedPreferences.create(
+                app, "rc_smb_encrypted", key,
+                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
+            )
+        } catch (failure: Exception) {
+            // Never downgrade an existing encrypted store after a transient Keystore failure.
+            if (app.getSharedPreferences("rc_smb_encrypted", Context.MODE_PRIVATE).all.isNotEmpty()) {
+                throw failure
+            }
+            return@lazy fallback
+        }
+        val pending = fallback.all
+        if (pending.isNotEmpty()) {
+            val editor = encrypted.edit()
+            pending.forEach { (key, value) -> editor.putString(key, value as String) }
+            check(editor.commit()) { "Failed to migrate SMB credentials" }
+            check(fallback.edit().clear().commit()) { "Failed to clear migrated SMB credentials" }
+        }
+        encrypted
+    }
+
+    override suspend fun edit(block: (MutablePreferences) -> Unit) {
+        app.playerData.edit { block(it) }
+    }
+
+    override fun credentials(key: String): SmbCredentials? {
+        val user = secrets.getString("user:$key", null) ?: return null
+        return SmbCredentials(user, secrets.getString("pass:$key", "").orEmpty(),
+            secrets.getString("domain:$key", "").orEmpty())
+    }
+
+    override fun putCredentials(key: String, value: SmbCredentials?) {
+        val editor = secrets.edit()
+        if (value == null) {
+            editor.remove("user:$key").remove("pass:$key").remove("domain:$key")
+        } else {
+            editor.putString("user:$key", value.username).putString("pass:$key", value.password)
+                .putString("domain:$key", value.domain)
+        }
+        check(editor.commit()) { "Failed to persist SMB credentials" }
+    }
+}
+
+private val theme = stringPreferencesKey("theme")
+private val orientation = stringPreferencesKey("orientation")
+private val hdr = stringPreferencesKey("hdr")
+private val prefetch = booleanPreferencesKey("smb_prefetch")
+private val preview = booleanPreferencesKey("scrub_preview")
+private const val POSITION = "position:"
+private const val ORDER = "share_order:"
+
+private inline fun <reified T : Enum<T>> String?.enumOr(default: T) =
+    enumValues<T>().firstOrNull { it.name == this } ?: default
+
+private fun Preferences.longs(prefix: String) = asMap().entries
+    .filter { it.key.name.startsWith(prefix) }
+    .associate { it.key.name.removePrefix(prefix) to it.value as Long }
+
+class SettingsStoreImpl(private val persistence: SettingsPersistence) : SettingsStore {
+    constructor(context: Context) : this(DataStoreSettingsPersistence(context))
+
+    override val settingsFlow = persistence.data.map { prefs ->
+        val defaults = PlayerSettings()
+        PlayerSettings(
+            themeId = prefs[theme].enumOr(defaults.themeId),
+            orientationPreference = prefs[orientation].enumOr(defaults.orientationPreference),
+            defaultHdrPreference = prefs[hdr].enumOr(defaults.defaultHdrPreference),
+            smbPrefetchEnabled = prefs[prefetch] ?: defaults.smbPrefetchEnabled,
+            scrubPreviewEnabled = prefs[preview] ?: defaults.scrubPreviewEnabled,
+        )
+    }.distinctUntilChanged()
+
+    override suspend fun setTheme(themeId: RcThemeId) = persistence.edit { it[theme] = themeId.name }
+    override suspend fun setOrientationPreference(preference: OrientationPreference) =
+        persistence.edit { it[orientation] = preference.name }
+    override suspend fun setDefaultHdrPreference(preference: HdrModePreference) =
+        persistence.edit { it[hdr] = preference.name }
+    override suspend fun setSmbPrefetchEnabled(enabled: Boolean) = persistence.edit { it[prefetch] = enabled }
+    override suspend fun setScrubPreviewEnabled(enabled: Boolean) = persistence.edit { it[preview] = enabled }
+
+    override val resumePositionsFlow = persistence.data.map { it.longs(POSITION) }.distinctUntilChanged()
+    override suspend fun saveResumePosition(videoId: String, positionMs: Long) =
+        persistence.edit { it[longPreferencesKey(POSITION + videoId)] = positionMs }
+
+    override suspend fun getResumePosition(videoId: String) =
+        persistence.data.first()[longPreferencesKey(POSITION + videoId)] ?: 0L
+
+    override val savedSharesFlow = persistence.data.map { prefs ->
+        prefs.longs(ORDER).entries.sortedBy { it.value }.mapNotNull { (id, _) ->
+            val token = prefs[stringPreferencesKey("token:$id")] ?: return@mapNotNull null
+            val credentials = persistence.credentials(token) ?: return@mapNotNull null
+            SmbShareConfig(
+                id = id,
+                displayName = prefs[stringPreferencesKey("display:$id")].orEmpty(),
+                host = prefs[stringPreferencesKey("host:$id")].orEmpty(),
+                shareName = prefs[stringPreferencesKey("share:$id")].orEmpty(),
+                port = prefs[intPreferencesKey("port:$id")] ?: 445,
+                username = credentials.username,
+                password = credentials.password,
+                domain = credentials.domain,
+            )
+        }
+    }.distinctUntilChanged().flowOn(Dispatchers.IO)
+
+    // Publish a fresh token even for password-only edits. Retire the previous secret
+    // only after DataStore has committed the new reference.
+    override suspend fun saveSmbShare(config: SmbShareConfig) = withContext(Dispatchers.IO) {
+        val token = UUID.randomUUID().toString()
+        var previous: String? = null
+        persistence.edit { prefs ->
+            val id = config.id
+            previous = prefs[stringPreferencesKey("token:$id")]
+            persistence.putCredentials(token, SmbCredentials(config.username, config.password, config.domain))
+            if (previous == null) {
+                prefs[longPreferencesKey(ORDER + id)] = (prefs.longs(ORDER).values.maxOrNull() ?: 0L) + 1
+            }
+            prefs[stringPreferencesKey("token:$id")] = token
+            prefs[stringPreferencesKey("display:$id")] = config.displayName
+            prefs[stringPreferencesKey("host:$id")] = config.host
+            prefs[stringPreferencesKey("share:$id")] = config.shareName
+            prefs[intPreferencesKey("port:$id")] = config.port
+        }
+        previous?.let { persistence.putCredentials(it, null) }
+        Unit
+    }
+
+    override suspend fun deleteSmbShare(shareId: String) = withContext(Dispatchers.IO) {
+        var previous: String? = null
+        persistence.edit { prefs ->
+            previous = prefs.remove(stringPreferencesKey("token:$shareId"))
+            prefs.remove(longPreferencesKey(ORDER + shareId))
+            prefs.remove(stringPreferencesKey("display:$shareId"))
+            prefs.remove(stringPreferencesKey("host:$shareId"))
+            prefs.remove(stringPreferencesKey("share:$shareId"))
+            prefs.remove(intPreferencesKey("port:$shareId"))
+        }
+        previous?.let { persistence.putCredentials(it, null) }
+        Unit
+    }
+}
