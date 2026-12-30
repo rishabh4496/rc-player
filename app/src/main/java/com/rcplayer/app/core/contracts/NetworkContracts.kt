@@ -43,3 +43,11 @@ interface LocalShareServer {
     fun start(videosProvider: () -> List<VideoItem>)
     fun stop()
 }
+
+interface HostEndpointResolver {
+    suspend fun resolveActiveEndpoint(profile: NetworkHostProfile, timeoutMs: Int = 450): String?
+    fun findMatchingProfile(
+        discovered: DiscoveredHost,
+        savedProfiles: List<NetworkHostProfile>,
+    ): NetworkHostProfile?
+}

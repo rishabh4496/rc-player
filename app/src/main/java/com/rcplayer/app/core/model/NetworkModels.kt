@@ -28,7 +28,63 @@ data class NetworkHostProfile(
     val domain: String = "",
     val useHttps: Boolean = false,
     val controlUrl: String? = null,
+    val knownHosts: List<String> = listOf(host),
+    val deviceFingerprint: String? = null,
+    val hostname: String? = null,
+    val macAddress: String? = null,
+    val lastActiveHost: String? = null,
 ) {
+    fun allCandidateHosts(): List<String> = buildList {
+        lastActiveHost?.trim()?.takeIf { it.isNotEmpty() }?.let(::add)
+        host.trim().takeIf { it.isNotEmpty() }?.let(::add)
+        knownHosts.map { it.trim() }.filter { it.isNotEmpty() }.forEach(::add)
+        hostname?.trim()?.takeIf { it.isNotEmpty() }?.let(::add)
+    }.distinct()
+
+    fun withActiveHost(activeIp: String): NetworkHostProfile {
+        val clean = activeIp.trim().ifEmpty { host }
+        val mergedHosts = (listOf(clean, host) + knownHosts)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+        return copy(
+            host = clean,
+            knownHosts = mergedHosts,
+            lastActiveHost = clean,
+        )
+    }
+
+    fun withMergedEndpoint(
+        newHost: String,
+        newFingerprint: String? = null,
+        newHostname: String? = null,
+        newMac: String? = null,
+        newDisplayName: String? = null,
+        newControlUrl: String? = null,
+    ): NetworkHostProfile {
+        val clean = newHost.trim().ifEmpty { host }
+        val mergedHosts = (listOf(clean, host) + knownHosts)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+        val resolvedName = when {
+            displayName.isBlank() || displayName == host || displayName in knownHosts ->
+                newDisplayName?.trim()?.takeIf { it.isNotEmpty() } ?: displayName.ifBlank { clean }
+            else -> displayName
+        }
+        return copy(
+            displayName = resolvedName,
+            host = clean,
+            knownHosts = mergedHosts,
+            deviceFingerprint = deviceFingerprint?.takeIf { it.isNotBlank() }
+                ?: newFingerprint?.takeIf { it.isNotBlank() },
+            hostname = newHostname?.trim()?.takeIf { it.isNotEmpty() } ?: hostname,
+            macAddress = newMac?.trim()?.uppercase()?.takeIf { it.isNotEmpty() } ?: macAddress,
+            lastActiveHost = clean,
+            controlUrl = newControlUrl?.takeIf { it.isNotBlank() } ?: controlUrl,
+        )
+    }
+
     fun toSmbShareConfig(): SmbShareConfig = SmbShareConfig(
         id = id,
         displayName = displayName,
@@ -51,6 +107,7 @@ data class NetworkHostProfile(
             username = config.username,
             password = config.password,
             domain = config.domain,
+            knownHosts = listOf(config.host),
         )
     }
 }
@@ -64,6 +121,10 @@ data class DiscoveredHost(
     val controlUrl: String? = null,
     val basePath: String = "",
     val detail: String = "",
+    val hostname: String? = null,
+    val deviceTypeHint: String = "",
+    val macAddress: String? = null,
+    val deviceFingerprint: String? = null,
 ) {
     fun toHostProfile(
         idOverride: String = id,
@@ -73,7 +134,7 @@ data class DiscoveredHost(
         domain: String = "",
     ): NetworkHostProfile = NetworkHostProfile(
         id = idOverride,
-        displayName = displayName,
+        displayName = displayName.ifBlank { hostname ?: host },
         protocol = protocol,
         host = host,
         port = port,
@@ -83,8 +144,29 @@ data class DiscoveredHost(
         password = password,
         domain = domain,
         controlUrl = controlUrl,
+        knownHosts = listOfNotNull(host.takeIf { it.isNotBlank() }).distinct(),
+        deviceFingerprint = deviceFingerprint,
+        hostname = hostname,
+        macAddress = macAddress,
+        lastActiveHost = host,
     )
 }
+
+data class NetworkTabState(
+    val tabId: String,
+    val profile: NetworkHostProfile,
+    val currentPath: String = "",
+    val breadcrumbs: List<String> = listOf(profile.displayName),
+    val entries: List<NetworkEntry> = emptyList(),
+    val isFromCache: Boolean = false,
+    val lastUpdatedEpochMs: Long? = null,
+    val searchQuery: String = "",
+    val isLoading: Boolean = false,
+    val isConnected: Boolean = false,
+    val activeEndpointHost: String = profile.host,
+    val statusNotice: String? = null,
+    val errorMessage: String? = null,
+)
 
 data class NetworkEntry(
     val id: String,
