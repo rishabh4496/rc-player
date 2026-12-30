@@ -22,23 +22,31 @@ class HostEndpointResolverImpl(
         if (candidates.isEmpty()) return null
         if (candidates.size == 1) return candidates.single().takeIf { probe(it, profile.port, timeoutMs) }
 
+        val (ipCandidates, hostCandidates) = candidates.partition { isIpLiteral(it) }
+        val orderedBatches = listOfNotNull(
+            ipCandidates.takeIf { it.isNotEmpty() },
+            hostCandidates.takeIf { it.isNotEmpty() },
+        )
+        for (batch in orderedBatches) {
+            probeBatchPriority(batch, profile.port, timeoutMs)?.let { return it }
+        }
+        return null
+    }
+
+    private suspend fun probeBatchPriority(candidates: List<String>, port: Int, timeoutMs: Int): String? {
+        if (candidates.size == 1) return candidates.single().takeIf { probe(it, port, timeoutMs) }
         return coroutineScope {
-            val results = Channel<Pair<String, Boolean>>(candidates.size)
-            val probes = candidates.map { host ->
-                async {
-                    results.send(host to probe(host, profile.port, timeoutMs))
+            val deferreds = candidates.map { host ->
+                host to async { probe(host, port, timeoutMs) }
+            }
+            // Prefer candidates in priority order (lastActiveHost -> host -> older knownHosts)
+            for ((host, deferred) in deferreds) {
+                if (deferred.await()) {
+                    deferreds.forEach { it.second.cancel() }
+                    return@coroutineScope host
                 }
             }
-            try {
-                repeat(candidates.size) {
-                    val (host, reachable) = results.receive()
-                    if (reachable) return@coroutineScope host
-                }
-                null
-            } finally {
-                probes.forEach { it.cancel() }
-                results.close()
-            }
+            null
         }
     }
 
@@ -46,12 +54,14 @@ class HostEndpointResolverImpl(
         discovered: DiscoveredHost,
         savedProfiles: List<NetworkHostProfile>,
     ): NetworkHostProfile? {
-        val compatible = savedProfiles.filter { it.protocol == discovered.protocol }
+        val compatible = savedProfiles.filter {
+            it.protocol == discovered.protocol &&
+                !it.hasConflictingIdentity(discovered.deviceFingerprint, discovered.macAddress)
+        }
         val fingerprint = discovered.deviceFingerprint.cleanOrNull()
         if (fingerprint != null) {
             compatible.firstOrNull { profile ->
-                profile.deviceFingerprint.cleanOrNull()?.equals(fingerprint, ignoreCase = true) == true &&
-                    (profile.shareName.isBlank() || profile.shareName.equals(discovered.detail, ignoreCase = true))
+                profile.deviceFingerprint.cleanOrNull()?.equals(fingerprint, ignoreCase = true) == true
             }?.let { return it }
         }
 
@@ -110,6 +120,14 @@ private fun String?.normalizedMac() = cleanOrNull()?.uppercase(Locale.ROOT)
 private fun String?.normalizedHostname() = cleanOrNull()?.lowercase(Locale.ROOT)
     ?.removeSuffix(".local")
     ?.takeIf(String::isNotEmpty)
+
+private fun isIpLiteral(value: String): Boolean {
+    val clean = value.trim().removePrefix("[").removeSuffix("]")
+    if (clean.isEmpty()) return false
+    val ipv4 = clean.split('.')
+    if (ipv4.size == 4 && ipv4.all { part -> part.toIntOrNull()?.let { it in 0..255 } == true }) return true
+    return ':' in clean && clean.all { it.isDigit() || it in 'a'..'f' || it in 'A'..'F' || it == ':' }
+}
 
 private suspend fun tcpConnectProbe(host: String, port: Int, timeoutMs: Int): Boolean = runInterruptible(Dispatchers.IO) {
     try {

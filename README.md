@@ -2,13 +2,21 @@
 
 Native Android video player built with **Kotlin**, **Jetpack Compose**, **AndroidX Media3 (`ExoPlayer` + `media3-effect`)**, **SMBJ**, **Commons Net**, and **JSch**.
 
-## Features (`v0.2.0`)
+## Features (`v0.3.0`)
 
-- **All Local Network Protocols + Auto LAN Discovery + Instant Cached Browsing:**
+- **Smart LAN Discovery with Real Device Names & Hardware Fingerprints:**
+  - Resolves real computer/device names via **NetBIOS (`UDP 137` NBSTAT)** (workstation name + workgroup + MAC address), **SMB2 `ServerGuid`**, **mDNS/NSD**, **UPnP/DLNA `<friendlyName>` & `<UDN>`**, and **RC Share `/api/info`**.
+  - Discovered cards show the human-readable **Device Name**, device type (`Windows / Samba PC`, `DLNA Media Server`, `RC Player Device`, etc.), and `IP:port` instead of bare IPs.
+- **Browser-Style Multi-Tab Network Hub:**
+  - Open multiple network hosts (or multiple folders on the same host) simultaneously in **tabs** inside the Network screen.
+  - Switch between tabs instantaneously while keeping every tab's exact folder location, breadcrumb trail, cached listing, and filter intact.
+- **Dynamic IP Tracking, Same-Device Auto-Merge & Multi-IP Failover:**
+  - Store multiple IPs (`knownHosts`) under a single device profile with one set of encrypted credentials and shared folder cache.
+  - When DHCP reassigns a PC/laptop's IP (or it switches between Wi-Fi and Ethernet), RC Player recognizes the same hardware/protocol identity (`MAC`, `SMB2 ServerGuid`, `UPnP UDN`, `RC deviceId`), **auto-merges** the new IP with saved credentials preserved (never colliding on conflicting identities), and automatically probes & switches to whichever IP is currently active (`Check IP` + automatic failover).
+- **All Local Network Protocols + Persistent Directory Cache + Wi-Fi Share Server:**
   - Connect to **SMB2/3, DLNA/UPnP, WebDAV, FTP, SFTP, HTTP Share, and RC Share** hosts across PCs, laptops, NAS drives, and phones on the same Wi-Fi network.
-  - **Scan Wi-Fi** discovers local hosts automatically via mDNS/NSD, SSDP/UPnP, and parallel `/24` subnet probing; save host profiles with Keystore-encrypted credentials for future use.
   - **Persistent Directory Cache:** Browse saved network hosts and folders instantaneously without reloading until you tap **Refresh**.
-  - **Share This Device on Wi-Fi:** Built-in HTTP/1.1 `Range` 206 media server so other phones, PCs, and laptops on your Wi-Fi can browse and stream this device's videos live.
+  - **Share This Device on Wi-Fi:** Built-in HTTP/1.1 `Range` 206 media server (`/api/videos`, `/api/info`, `/video/{idx}`) so other devices on your Wi-Fi can browse and stream this device's videos live.
 - **All-in-One UI Style & Theme Studio (Live Interactive Preview Before Applying):**
   - 5 distinct layout styles — **Glassmorphism**, **AMOLED Dark** (`#000000`), **Cyber HUD**, **Cinema Theater**, and **Minimal Clean** — paired with 5 color themes (**Pulse**, **Aurora**, **Ember**, **OLED**, **Glacier**).
   - Preview any Style + Theme combination live inside Settings before tapping **Apply Style**.

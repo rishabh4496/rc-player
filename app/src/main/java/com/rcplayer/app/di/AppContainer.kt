@@ -14,6 +14,7 @@ import com.rcplayer.app.core.model.VideoItem
 import com.rcplayer.app.data.ai.AiModelManagerImpl
 import com.rcplayer.app.data.library.LocalLibraryRepositoryImpl
 import com.rcplayer.app.data.library.PlaylistManager
+import com.rcplayer.app.data.network.HostEndpointResolverImpl
 import com.rcplayer.app.data.network.NetworkProfileStoreImpl
 import com.rcplayer.app.data.network.cache.NetworkDirectoryCacheImpl
 import com.rcplayer.app.data.network.discovery.LanDiscoveryServiceImpl
@@ -70,7 +71,9 @@ class AppContainer(appContext: Context) {
     val smbAdapter = SmbjClientAdapter()
     val smbPrefetchCache = SmbPrefetchCache()
     val smbRepository = SmbRepositoryImpl(smbAdapter)
-    val unifiedNetworkRepository = UnifiedNetworkRepository(smbRepository)
+    val hostEndpointResolver = HostEndpointResolverImpl()
+    // Failover & profile saving are coordinated by NetworkHubViewModel (single owner; avoids double failover/save).
+    val unifiedNetworkRepository = UnifiedNetworkRepository(smbRepository = smbRepository)
     val discoveryService = LanDiscoveryServiceImpl(context)
     val localShareServer = RcLocalShareServerImpl(context)
 
@@ -132,6 +135,7 @@ class AppContainer(appContext: Context) {
         localVideosProvider = { mediaLibraryRepository.localVideosFlow.value },
         playlistController = playlistManager,
         scope = appScope,
+        endpointResolver = hostEndpointResolver,
     )
 
     val playerViewModel = PlayerViewModel(

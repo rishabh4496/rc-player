@@ -69,13 +69,18 @@ class UnifiedNetworkRepository(
 
     private fun rewriteUrlHost(value: String, host: String): String? = runCatching {
         val uri = URI(value)
-        if (uri.rawAuthority == null) return null
+        val rawAuthority = uri.rawAuthority ?: return null
         val userInfo = uri.rawUserInfo?.let { "$it@" }.orEmpty()
         val port = uri.port.takeIf { it >= 0 }?.let { ":$it" }.orEmpty()
         val replacementHost = host.trim().removePrefix("[").removeSuffix("]")
             .let { if (':' in it) "[$it]" else it }
         val newAuthority = userInfo + replacementHost + port
-        URI(uri.scheme, newAuthority, uri.rawPath, uri.rawQuery, uri.rawFragment).toASCIIString()
+        val prefix = "${uri.scheme}://$rawAuthority"
+        if (value.startsWith(prefix, ignoreCase = true)) {
+            "${uri.scheme}://$newAuthority${value.substring(prefix.length)}"
+        } else {
+            URI(uri.scheme, newAuthority, uri.path, uri.query, uri.fragment).toASCIIString()
+        }
     }.getOrNull()
 
     override fun toVideoItem(profile: NetworkHostProfile, entry: NetworkEntry): VideoItem {
@@ -91,8 +96,11 @@ class UnifiedNetworkRepository(
             HTTP -> if (profile.username.isNotBlank()) "rchttp" else null
             else -> null
         }
-        val uri = if (scheme != null) "$scheme://${encode(profile.id)}/${encodePath(entry.fullPath)}"
-            else entry.streamUri ?: profile.httpUri(entry.fullPath).toASCIIString()
+        val uri = when {
+            scheme != null -> "$scheme://${encode(profile.id)}/${encodePath(entry.fullPath)}"
+            else -> entry.streamUri?.let { raw -> rewriteUrlHost(raw, profile.host) ?: raw }
+                ?: profile.httpUri(entry.fullPath).toASCIIString()
+        }
         return VideoItem(
             id = uri, title = entry.name, uri = uri, sourceType = MediaSourceType.NETWORK,
             smbShareId = profile.id, sizeBytes = entry.sizeBytes, durationMs = entry.durationMs,

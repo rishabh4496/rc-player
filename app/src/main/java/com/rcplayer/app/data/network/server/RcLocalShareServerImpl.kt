@@ -37,7 +37,8 @@ class RcLocalShareServerImpl(
     deviceId: String? = null,
 ) : LocalShareServer {
     private val app = context?.applicationContext
-    private val deviceId = deviceId?.trim()?.takeIf { it.isNotEmpty() } ?: loadOrCreateDeviceId()
+    private val explicitDeviceId = deviceId?.trim()?.takeIf { it.isNotEmpty() }
+    private val deviceId: String by lazy { explicitDeviceId ?: loadOrCreateDeviceId() }
     private val state = MutableStateFlow(LocalShareServerState())
     override val stateFlow = state.asStateFlow()
     private var session: Session? = null
@@ -111,10 +112,10 @@ class RcLocalShareServerImpl(
                         try {
                             client.use {
                                 it.soTimeout = 5000
-                                serve(it, videos)
+                                serve(it, videos, socket.localPort)
                             }
-                        } catch (_: IOException) {
-                            // Players routinely close the current request when seeking.
+                        } catch (_: Exception) {
+                            // Players routinely close the current request when seeking; ignore bad client input.
                         } finally {
                             clients.remove(client)
                         }
@@ -136,7 +137,7 @@ class RcLocalShareServerImpl(
         }
     }
 
-    private fun serve(client: Socket, videos: List<VideoItem>) {
+    private fun serve(client: Socket, videos: List<VideoItem>, boundPort: Int) {
         val out = client.getOutputStream()
         val input = client.getInputStream().buffered()
         val header = StringBuilder()
@@ -155,7 +156,7 @@ class RcLocalShareServerImpl(
         when {
             path == "/" -> out.document("text/html", html(videos), head)
             path == "/api/videos" -> out.document("application/json", json(videos), head)
-            path == "/api/info" -> out.document("application/json", infoJson(videos), head)
+            path == "/api/info" -> out.document("application/json", infoJson(videos, boundPort), head)
             path.startsWith("/video/") -> {
                 val index = path.removePrefix("/video/").substringBefore('/').toIntOrNull()
                 val video = index?.let(videos::getOrNull) ?: return out.headers("404 Not Found", 0)
@@ -231,10 +232,10 @@ class RcLocalShareServerImpl(
 
     private fun deviceName(): String = if (app == null) "RC Player" else "RC Player ${Build.MODEL}"
 
-    private fun infoJson(videos: List<VideoItem>): String {
+    private fun infoJson(videos: List<VideoItem>, boundPort: Int): String {
         val model = if (app == null) "Unknown" else Build.MODEL
         val name = deviceName()
-        return """{"deviceId":${deviceId.jsonQuoted()},"deviceName":${name.jsonQuoted()},"model":${model.jsonQuoted()},"port":${state.value.port},"sharedVideoCount":${videos.size}}"""
+        return """{"deviceId":${deviceId.jsonQuoted()},"deviceName":${name.jsonQuoted()},"model":${model.jsonQuoted()},"port":$boundPort,"sharedVideoCount":${videos.size}}"""
     }
 }
 

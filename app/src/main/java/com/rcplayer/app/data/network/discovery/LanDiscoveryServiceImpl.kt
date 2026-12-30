@@ -91,10 +91,11 @@ class LanDiscoveryServiceImpl(context: Context) : NetworkDiscoveryService {
     @Synchronized override fun startScan() {
         if (scan != null) return
         hosts.value = emptyList()
-        val job = CoroutineScope(Dispatchers.IO).launch(start = CoroutineStart.LAZY) {
+        val job = CoroutineScope(SupervisorJob() + Dispatchers.IO).launch(start = CoroutineStart.LAZY) {
             val owner = coroutineContext.job
             val local = lanAddress()?.hostAddress
             val results = linkedMapOf<String, DiscoveredHost>()
+            val sharedIdentityByIp = ConcurrentHashMap<String, DeviceIdentity>()
             fun publish(host: DiscoveredHost) = synchronized(this@LanDiscoveryServiceImpl) {
                 if (scan === owner && host.host != local) {
                     val merged = results[host.id]?.let { mergeDiscoveredHosts(it, host) } ?: host
@@ -104,14 +105,14 @@ class LanDiscoveryServiceImpl(context: Context) : NetworkDiscoveryService {
                     }
                 }
             }
-            if (local != null) launch { probe(local, ::publish) }
+            if (local != null) launch { runCatching { probe(local, sharedIdentityByIp, ::publish) } }
             val lock = runCatching {
                 app.getSystemService(WifiManager::class.java)?.createMulticastLock("rcplayer-discovery")
                     ?.apply { acquire() }
             }.getOrNull()
             try {
                 val search = launch { runCatching { ssdp { publish(it) } } }
-                val services = launch { runCatching { nsd { publish(it) } } }
+                val services = launch { runCatching { nsd(sharedIdentityByIp) { publish(it) } } }
                 joinAll(search, services)
             } finally {
                 runCatching { lock?.release() }
@@ -136,10 +137,13 @@ class LanDiscoveryServiceImpl(context: Context) : NetworkDiscoveryService {
         scanning.value = false
     }
 
-    private suspend fun probe(local: String, publish: (DiscoveredHost) -> Unit) = coroutineScope {
+    private suspend fun probe(
+        local: String,
+        identityByIp: ConcurrentHashMap<String, DeviceIdentity>,
+        publish: (DiscoveredHost) -> Unit,
+    ) = coroutineScope {
         val slots = Semaphore(32)
         val protocols = listOf(NetworkProtocol.SMB, NetworkProtocol.FTP, NetworkProtocol.SFTP, NetworkProtocol.RC_SHARE)
-        val identityByIp = ConcurrentHashMap<String, DeviceIdentity>()
         for (ip in computeSubnetProbeIps(local)) launch {
             slots.withPermit {
                 for (protocol in protocols) {
@@ -147,29 +151,31 @@ class LanDiscoveryServiceImpl(context: Context) : NetworkDiscoveryService {
                     val port = protocol.defaultPort
                     runCatching { Socket().use { it.connect(InetSocketAddress(ip, port), 250) } }
                         .onSuccess {
-                            val identity = probeHostIdentity(ip, port, protocol, identityByIp[ip])
-                            identityByIp.putIfAbsent(ip, identity)
-                            val displayName = identity.friendlyName?.takeIf { it.isNotBlank() }
-                                ?: identity.hostname?.takeIf { it.isNotBlank() } ?: ip
-                            val detail = buildList {
-                                add(identity.deviceTypeHint)
-                                identity.workgroup?.takeIf { it.isNotBlank() }?.let { add("Workgroup $it") }
-                                identity.macAddress?.let { add("MAC $it") }
-                                identity.smbServerGuid?.let { add("SMB $it") }
-                                identity.rcDeviceId?.let { add("RC device $it") }
-                            }.joinToString(" · ")
-                            publish(DiscoveredHost(
-                                id = "$protocol:$ip:$port",
-                                displayName = displayName,
-                                host = ip,
-                                port = port,
-                                protocol = protocol,
-                                detail = detail,
-                                hostname = identity.hostname,
-                                deviceTypeHint = identity.deviceTypeHint,
-                                macAddress = identity.macAddress,
-                                deviceFingerprint = identity.deviceFingerprint,
-                            ))
+                            runCatching {
+                                val identity = probeHostIdentity(ip, port, protocol, identityByIp[ip])
+                                identityByIp.putIfAbsent(ip, identity)
+                                val displayName = identity.friendlyName?.takeIf { it.isNotBlank() }
+                                    ?: identity.hostname?.takeIf { it.isNotBlank() } ?: ip
+                                val detail = buildList {
+                                    add(identity.deviceTypeHint)
+                                    identity.workgroup?.takeIf { it.isNotBlank() }?.let { add("Workgroup $it") }
+                                    identity.macAddress?.let { add("MAC $it") }
+                                    identity.smbServerGuid?.let { add("SMB $it") }
+                                    identity.rcDeviceId?.let { add("RC device $it") }
+                                }.joinToString(" · ")
+                                publish(DiscoveredHost(
+                                    id = "$protocol:$ip:$port",
+                                    displayName = displayName,
+                                    host = ip,
+                                    port = port,
+                                    protocol = protocol,
+                                    detail = detail,
+                                    hostname = identity.hostname,
+                                    deviceTypeHint = identity.deviceTypeHint,
+                                    macAddress = identity.macAddress,
+                                    deviceFingerprint = identity.deviceFingerprint,
+                                ))
+                            }
                         }
                 }
             }
@@ -231,14 +237,16 @@ class LanDiscoveryServiceImpl(context: Context) : NetworkDiscoveryService {
     }
 
     @Suppress("DEPRECATION")
-    private suspend fun nsd(publish: (DiscoveredHost) -> Unit) = coroutineScope {
+    private suspend fun nsd(
+        identityByIp: ConcurrentHashMap<String, DeviceIdentity>,
+        publish: (DiscoveredHost) -> Unit,
+    ) = coroutineScope {
         val manager = app.getSystemService(NsdManager::class.java) ?: return@coroutineScope
         val types = mapOf("_smb" to NetworkProtocol.SMB, "_webdav" to NetworkProtocol.WEBDAV,
             "_ftp" to NetworkProtocol.FTP, "_sftp-ssh" to NetworkProtocol.SFTP, "_rcplayer" to NetworkProtocol.RC_SHARE)
         val listeners = mutableListOf<NsdManager.DiscoveryListener>()
         // Older NSD implementations allow only one resolution at a time.
         val queue = Channel<Pair<NsdServiceInfo, NetworkProtocol>>(128)
-        val identityByIp = ConcurrentHashMap<String, DeviceIdentity>()
         val resolver = launch {
             for ((info, protocol) in queue) {
                 val result = CompletableDeferred<NsdServiceInfo?>()
@@ -255,17 +263,8 @@ class LanDiscoveryServiceImpl(context: Context) : NetworkDiscoveryService {
                 val resolved = withTimeoutOrNull(1000) { result.await() } ?: continue
                 val ip = resolved.host?.hostAddress ?: continue
                 val serviceName = resolved.serviceName.trim().trimEnd('.').ifBlank { ip }
-                val identity = withContext(Dispatchers.IO) {
-                    withTimeoutOrNull(900) {
-                        probeHostIdentity(ip, resolved.port, protocol, identityByIp[ip])
-                            .also { identityByIp.putIfAbsent(ip, it) }
-                    }
-                }
-                val hostname = identity?.hostname ?: cleanHostName(resolved.host?.canonicalHostName, ip)
-                    ?: serviceName.takeUnless { it == ip }
-                val fingerprint = identity?.deviceFingerprint ?: "mdns:${protocol.name.lowercase()}:" +
-                    serviceName.lowercase().replace(Regex("\\s+"), "-")
-                val typeHint = identity?.deviceTypeHint ?: when (protocol) {
+                val port = resolved.port
+                val quickHint = when (protocol) {
                     NetworkProtocol.SMB -> "Windows / Samba PC"
                     NetworkProtocol.DLNA -> "DLNA Media Server"
                     NetworkProtocol.RC_SHARE -> "RC Player Device"
@@ -274,23 +273,45 @@ class LanDiscoveryServiceImpl(context: Context) : NetworkDiscoveryService {
                     NetworkProtocol.WEBDAV -> "WebDAV Server"
                     NetworkProtocol.HTTP -> "HTTP Media Server"
                 }
+                val quickFp = "mdns:${protocol.name.lowercase()}:" +
+                    serviceName.lowercase().replace(Regex("\\s+"), "-")
                 publish(DiscoveredHost(
-                    id = "$protocol:$ip:${resolved.port}",
+                    id = "$protocol:$ip:$port",
                     displayName = serviceName,
                     host = ip,
-                    port = resolved.port,
+                    port = port,
                     protocol = protocol,
-                    detail = buildList {
-                        add(typeHint)
-                        identity?.macAddress?.let { add("MAC $it") }
-                        identity?.smbServerGuid?.let { add("SMB $it") }
-                        identity?.rcDeviceId?.let { add("RC device $it") }
-                    }.joinToString(" · "),
-                    hostname = hostname,
-                    deviceTypeHint = typeHint,
-                    macAddress = identity?.macAddress,
-                    deviceFingerprint = fingerprint,
+                    detail = quickHint,
+                    hostname = serviceName.takeUnless { it == ip },
+                    deviceTypeHint = quickHint,
+                    deviceFingerprint = quickFp,
                 ))
+                // Enrich asynchronously off the serial NSD resolver loop.
+                launch(Dispatchers.IO) {
+                    val identity = runCatching {
+                        probeHostIdentity(ip, port, protocol, identityByIp[ip])
+                            .also { identityByIp.putIfAbsent(ip, it) }
+                    }.getOrNull() ?: return@launch
+                    val hostname = identity.hostname ?: serviceName.takeUnless { it == ip }
+                    val fingerprint = identity.deviceFingerprint ?: quickFp
+                    publish(DiscoveredHost(
+                        id = "$protocol:$ip:$port",
+                        displayName = serviceName,
+                        host = ip,
+                        port = port,
+                        protocol = protocol,
+                        detail = buildList {
+                            add(identity.deviceTypeHint)
+                            identity.macAddress?.let { add("MAC $it") }
+                            identity.smbServerGuid?.let { add("SMB $it") }
+                            identity.rcDeviceId?.let { add("RC device $it") }
+                        }.joinToString(" · "),
+                        hostname = hostname,
+                        deviceTypeHint = identity.deviceTypeHint,
+                        macAddress = identity.macAddress,
+                        deviceFingerprint = fingerprint,
+                    ))
+                }
             }
         }
         try {

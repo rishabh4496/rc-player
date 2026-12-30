@@ -105,10 +105,26 @@ internal fun request(uri: URI, auth: String? = null, soap: String? = null): Stri
         }
         val status = connection.responseCode
         if (status !in 200..299) throw HttpFailure(status)
-        return connection.inputStream.bufferedReader().use { it.readText() }
+        return connection.inputStream.use { readLimitedText(it, MAX_HTTP_RESPONSE_BYTES) }
     } finally {
         connection.disconnect()
     }
+}
+
+private const val MAX_HTTP_RESPONSE_BYTES = 4 * 1024 * 1024
+
+private fun readLimitedText(input: InputStream, maxBytes: Int): String {
+    val out = ByteArrayOutputStream()
+    val buffer = ByteArray(8192)
+    var total = 0
+    while (true) {
+        val read = input.read(buffer)
+        if (read < 0) break
+        total += read
+        if (total > maxBytes) throw IOException("Server response exceeded ${maxBytes / (1024 * 1024)} MB limit")
+        out.write(buffer, 0, read)
+    }
+    return out.toString("UTF-8")
 }
 
 private fun DataInputStream.headerLine(): String = buildString {
@@ -148,6 +164,9 @@ private fun propfind(uri: URI, auth: String?): String = Socket().use { tcp ->
             .associate { line -> line.substringBefore(':').lowercase() to line.substringAfter(':').trim() }
         val body = ByteArrayOutputStream()
         fun readBlock(length: Long) {
+            if (body.size() + length > MAX_HTTP_RESPONSE_BYTES) {
+                throw IOException("WebDAV response exceeded ${MAX_HTTP_RESPONSE_BYTES / (1024 * 1024)} MB limit")
+            }
             val buffer = ByteArray(8192)
             var left = length
             while (left > 0) {
@@ -165,7 +184,19 @@ private fun propfind(uri: URI, auth: String?): String = Socket().use { tcp ->
                 input.headerLine()
             }
             "content-length" in fields -> readBlock(fields.getValue("content-length").toLong())
-            else -> input.copyTo(body)
+            else -> {
+                val buffer = ByteArray(8192)
+                var total = 0
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    total += read
+                    if (total > MAX_HTTP_RESPONSE_BYTES) {
+                        throw IOException("WebDAV response exceeded ${MAX_HTTP_RESPONSE_BYTES / (1024 * 1024)} MB limit")
+                    }
+                    body.write(buffer, 0, read)
+                }
+            }
         }
         body.toString("UTF-8")
     }

@@ -47,6 +47,7 @@ class NetworkHubViewModel(
     // Per-tab folder trails (DLNA object IDs need not encode parent or display name) and listing jobs.
     private val tabTrails = mutableMapOf<String, List<NetworkEntry>>()
     private val tabJobs = mutableMapOf<String, Job>()
+    private val lastAutoMergedByProfile = mutableMapOf<String, NetworkHostProfile>()
     private var reconciling = false
 
     init {
@@ -170,14 +171,14 @@ class NetworkHubViewModel(
                     directoryCache.invalidateHost(profile.id)
                 }
                 profileStore.saveProfile(profile)
+                updateTabsForProfile(profile.id) { tab ->
+                    tab.copy(
+                        profile = profile,
+                        activeEndpointHost = profile.host,
+                        breadcrumbs = replaceRootBreadcrumb(tab.breadcrumbs, profile.displayName),
+                    )
+                }
                 if (previous != null && metadataOnly) {
-                    updateTabsForProfile(profile.id) { tab ->
-                        tab.copy(
-                            profile = profile,
-                            activeEndpointHost = profile.host,
-                            breadcrumbs = replaceRootBreadcrumb(tab.breadcrumbs, profile.displayName),
-                        )
-                    }
                     selectProfile(profile, forceRefresh = false)
                 } else {
                     selectProfile(profile, forceRefresh = previous != null)
@@ -195,25 +196,32 @@ class NetworkHubViewModel(
         val matched = findMatchingSavedProfile(host)
         if (matched != null) {
             scope.launch {
-                val merged = mergeIfNeeded(matched, host)
-                val target = merged?.first ?: matched
-                if (merged != null) {
-                    profileStore.saveProfile(target)
-                    updateTabsForProfile(target.id) { tab ->
-                        tab.copy(
-                            profile = target,
-                            activeEndpointHost = target.host,
-                            breadcrumbs = replaceRootBreadcrumb(tab.breadcrumbs, target.displayName),
-                            statusNotice = if (merged.second) "Updated IP → ${target.host}" else tab.statusNotice,
-                        )
-                    }
-                    if (merged.second) {
-                        state.update {
-                            it.copy(lastAutoMergeNotice = "Updated ${target.displayName} IP → ${target.host} (credentials preserved)")
+                try {
+                    val merged = mergeIfNeeded(matched, host)
+                    val target = merged?.first ?: matched
+                    if (merged != null) {
+                        profileStore.saveProfile(target)
+                        updateTabsForProfile(target.id) { tab ->
+                            tab.copy(
+                                profile = target,
+                                activeEndpointHost = target.host,
+                                breadcrumbs = replaceRootBreadcrumb(tab.breadcrumbs, target.displayName),
+                                statusNotice = if (merged.second) "Updated IP → ${target.host}" else tab.statusNotice,
+                            )
+                        }
+                        if (merged.second) {
+                            state.update {
+                                it.copy(lastAutoMergeNotice = "Updated ${target.displayName} IP → ${target.host} (credentials preserved)")
+                            }
                         }
                     }
+                    selectProfile(target)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    ensureActive()
+                    state.update { it.copy(errorMessage = "Could not connect host: ${e.message}", isLoading = false) }
                 }
-                selectProfile(target)
             }
             return
         }
@@ -272,6 +280,10 @@ class NetworkHubViewModel(
         )
         scope.launch {
             try {
+                // Cancel in-flight jobs for secondaryId before deleting so stale failover cannot resurrect it.
+                state.value.tabs
+                    .filter { it.profile.id == secondaryId }
+                    .forEach { tabJobs.remove(it.tabId)?.cancel() }
                 profileStore.saveProfile(merged)
                 profileStore.deleteProfile(secondaryId)
                 directoryCache.invalidateHost(secondaryId)
@@ -489,9 +501,14 @@ class NetworkHubViewModel(
                         }
                         ensureActive()
                         if (!activeIp.isNullOrBlank() && !activeIp.equals(activeProfile.host, ignoreCase = true)) {
-                            val switched = activeProfile.withActiveHost(activeIp)
+                            // Re-read fresh profile from savedProfiles so failover never overwrites edited passwords
+                            // or resurrects a deleted profile.
+                            val fresh = state.value.savedProfiles.find { it.id == activeProfile.id }
+                            val switched = (fresh ?: activeProfile).withActiveHost(activeIp)
                             activeProfile = switched
-                            profileStore.saveProfile(switched)
+                            if (fresh != null) {
+                                profileStore.saveProfile(switched)
+                            }
                             updateTabsForProfile(switched.id) { tab ->
                                 tab.copy(
                                     profile = switched,
@@ -568,7 +585,15 @@ class NetworkHubViewModel(
                 val matched = findMatchingSavedProfile(discovered, workingProfiles) ?: continue
                 val result = mergeIfNeeded(matched, discovered) ?: continue
                 val (merged, ipChanged) = result
-                profileStore.saveProfile(merged)
+                if (lastAutoMergedByProfile[merged.id] == merged) continue
+                try {
+                    profileStore.saveProfile(merged)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    continue
+                }
+                lastAutoMergedByProfile[merged.id] = merged
                 val idx = workingProfiles.indexOfFirst { it.id == merged.id }
                 if (idx >= 0) workingProfiles[idx] = merged
                 updateTabsForProfile(merged.id) { tab ->
@@ -594,6 +619,7 @@ class NetworkHubViewModel(
         matched: NetworkHostProfile,
         discovered: DiscoveredHost,
     ): Pair<NetworkHostProfile, Boolean>? {
+        if (matched.hasConflictingIdentity(discovered.deviceFingerprint, discovered.macAddress)) return null
         val cleanHost = discovered.host.trim()
         val ipChanged = cleanHost.isNotEmpty() && !matched.host.equals(cleanHost, ignoreCase = true)
         val newKnownIp = cleanHost.isNotEmpty() && matched.knownHosts.none { it.equals(cleanHost, ignoreCase = true) }
@@ -616,7 +642,10 @@ class NetworkHubViewModel(
         discovered: DiscoveredHost,
         savedProfiles: List<NetworkHostProfile>,
     ): NetworkHostProfile? {
-        val sameProtocol = savedProfiles.filter { it.protocol == discovered.protocol }
+        val sameProtocol = savedProfiles.filter {
+            it.protocol == discovered.protocol &&
+                !it.hasConflictingIdentity(discovered.deviceFingerprint, discovered.macAddress)
+        }
         if (sameProtocol.isEmpty()) return null
 
         val fp = discovered.deviceFingerprint?.trim()?.takeIf { it.isNotEmpty() }

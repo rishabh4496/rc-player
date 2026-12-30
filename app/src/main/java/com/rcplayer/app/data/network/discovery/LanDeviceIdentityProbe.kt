@@ -84,7 +84,10 @@ fun parseNbnsNodeStatusResponse(packet: ByteArray, length: Int = packet.size): N
             var workgroup: String? = null
             repeat(count) { index ->
                 val entry = dataStart + 1 + index * 18
-                val name = String(packet, entry, 15, Charsets.US_ASCII).trim().takeIf { it.isNotEmpty() }
+                val name = String(packet, entry, 15, Charsets.US_ASCII)
+                    .trimEnd(' ', '\u0000')
+                    .trim()
+                    .takeIf { it.isNotEmpty() }
                 val suffix = packet[entry + 15].toInt() and 0xff
                 val flags = u16(packet, entry + 16, dataEnd) ?: return null
                 val isGroup = flags and 0x8000 != 0
@@ -126,15 +129,23 @@ private fun u16(bytes: ByteArray, offset: Int, end: Int): Int? =
     else ((bytes[offset].toInt() and 0xff) shl 8) or (bytes[offset + 1].toInt() and 0xff)
 
 fun queryNbns(ip: String, timeoutMs: Int = 350): NbnsIdentity? = runCatching {
-    val request = buildNbnsNodeStatusRequest(ThreadLocalRandom.current().nextInt(0x10000))
+    val txId = ThreadLocalRandom.current().nextInt(0x10000)
+    val request = buildNbnsNodeStatusRequest(txId)
     DatagramSocket().use { socket ->
         socket.soTimeout = timeoutMs.coerceAtLeast(1)
         val address = InetAddress.getByName(ip)
         socket.send(DatagramPacket(request, request.size, address, NBNS_PORT))
         val buffer = ByteArray(2048)
-        val response = DatagramPacket(buffer, buffer.size)
-        socket.receive(response)
-        parseNbnsNodeStatusResponse(buffer, response.length)
+        val deadline = System.nanoTime() + timeoutMs.coerceAtLeast(1) * 1_000_000L
+        while (System.nanoTime() < deadline) {
+            val response = DatagramPacket(buffer, buffer.size)
+            socket.receive(response)
+            if (response.address != address || response.length < 2) continue
+            val replyTxId = ((buffer[0].toInt() and 0xff) shl 8) or (buffer[1].toInt() and 0xff)
+            if (replyTxId != txId) continue
+            return@runCatching parseNbnsNodeStatusResponse(buffer, response.length)
+        }
+        null
     }
 }.getOrNull()
 
@@ -308,9 +319,9 @@ internal fun probeHostIdentity(
     val smbGuid = cachedIdentity?.smbServerGuid
         ?: if (protocol == NetworkProtocol.SMB) querySmb2ServerGuid(ip, port) else null
     val rcInfo = if (protocol == NetworkProtocol.RC_SHARE) queryRcShareInfo(ip, port) else null
-    val dnsName = cachedIdentity?.hostname ?: if (cachedIdentity == null) {
-        runCatching { InetAddress.getByName(ip).canonicalHostName }.getOrNull()?.let { cleanHostName(it, ip) }
-    } else null
+    // Avoid unbounded reverse DNS (canonicalHostName) on the discovery hot path; NBNS/mDNS/UPnP/RC info
+    // provide deterministic local device names within strict socket timeouts.
+    val dnsName = cachedIdentity?.hostname
     val nbnsName = nbns?.hostname?.takeIf { it.isNotBlank() } ?: cachedIdentity?.netbiosHostname
     val hostname = nbnsName ?: dnsName
     val friendlyName = rcInfo?.deviceName?.takeIf { it.isNotBlank() }

@@ -240,10 +240,11 @@ fun NetworkHubScreen(
     }
 
     dialogId?.let { id ->
+        val resolvedInitial = seed ?: state.savedProfiles.find { it.id == id }
         key(id, editing) {
             HostEditor(
                 id = id,
-                initial = seed,
+                initial = resolvedInitial,
                 editing = editing,
                 savedProfiles = state.savedProfiles,
                 dismiss = { dialogId = null },

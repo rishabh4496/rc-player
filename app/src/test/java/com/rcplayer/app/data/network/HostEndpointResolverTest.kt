@@ -36,16 +36,55 @@ class HostEndpointResolverTest {
         assertEquals(saved, HostEndpointResolverImpl().findMatchingProfile(discovered, listOf(saved)))
     }
 
-    @Test fun fingerprintMatchRequiresANonEmptySavedShareToMatchDiscoveryDetail() {
-        val saved = profile(deviceFingerprint = "device-a", shareName = "videos")
+    @Test fun fingerprintMatchWorksForSmbSharesWithDescriptiveDiscoveryDetail() {
+        val saved = profile(
+            protocol = NetworkProtocol.SMB,
+            port = 445,
+            deviceFingerprint = "mac:AA:BB:CC:DD:EE:FF",
+            shareName = "Movies",
+        )
         val resolver = HostEndpointResolverImpl()
 
-        assertEquals(saved, resolver.findMatchingProfile(
-            discovered(deviceFingerprint = "device-a", detail = "videos"), listOf(saved),
-        ))
-        assertNull(resolver.findMatchingProfile(
-            discovered(deviceFingerprint = "device-a", host = "10.0.0.90"), listOf(saved),
-        ))
+        assertEquals(
+            saved,
+            resolver.findMatchingProfile(
+                discovered(
+                    protocol = NetworkProtocol.SMB,
+                    port = 445,
+                    deviceFingerprint = "mac:AA:BB:CC:DD:EE:FF",
+                    host = "10.0.0.90",
+                    detail = "Windows / Samba PC · MAC AA:BB:CC:DD:EE:FF",
+                ),
+                listOf(saved),
+            ),
+        )
+    }
+
+    @Test fun conflictingMacOrFingerprintNeverMatchesOnSharedHostname() {
+        val saved = profile(
+            host = "10.0.0.10",
+            hostname = "raspberrypi",
+            macAddress = "AA:BB:CC:DD:EE:01",
+            deviceFingerprint = "mac:AA:BB:CC:DD:EE:01",
+        )
+        val otherDevice = discovered(
+            host = "10.0.0.11",
+            hostname = "raspberrypi",
+            macAddress = "AA:BB:CC:DD:EE:02",
+            deviceFingerprint = "mac:AA:BB:CC:DD:EE:02",
+        )
+
+        assertNull(HostEndpointResolverImpl().findMatchingProfile(otherDevice, listOf(saved)))
+        // withMergedEndpoint also refuses to overwrite conflicting hardware identity
+        assertEquals(
+            saved,
+            saved.withMergedEndpoint(
+                newHost = otherDevice.host,
+                newFingerprint = otherDevice.deviceFingerprint,
+                newHostname = otherDevice.hostname,
+                newMac = otherDevice.macAddress,
+            ),
+        )
     }
 
     @Test fun matchesSavedDeviceByNormalizedMacAddress() {

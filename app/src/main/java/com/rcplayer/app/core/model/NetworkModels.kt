@@ -41,12 +41,23 @@ data class NetworkHostProfile(
         hostname?.trim()?.takeIf { it.isNotEmpty() }?.let(::add)
     }.distinct()
 
+    fun hasConflictingIdentity(otherFingerprint: String?, otherMac: String?): Boolean {
+        val myMac = macAddress?.trim()?.uppercase()?.takeIf { it.isNotEmpty() }
+        val candidateMac = otherMac?.trim()?.uppercase()?.takeIf { it.isNotEmpty() }
+        if (myMac != null && candidateMac != null && myMac != candidateMac) return true
+        val myFp = deviceFingerprint?.trim()?.takeIf { it.isNotEmpty() }
+        val candidateFp = otherFingerprint?.trim()?.takeIf { it.isNotEmpty() }
+        if (myFp != null && candidateFp != null && !myFp.equals(candidateFp, ignoreCase = true)) return true
+        return false
+    }
+
     fun withActiveHost(activeIp: String): NetworkHostProfile {
         val clean = activeIp.trim().ifEmpty { host }
         val mergedHosts = (listOf(clean, host) + knownHosts)
             .map { it.trim() }
             .filter { it.isNotEmpty() }
             .distinct()
+            .take(12)
         return copy(
             host = clean,
             knownHosts = mergedHosts,
@@ -62,11 +73,13 @@ data class NetworkHostProfile(
         newDisplayName: String? = null,
         newControlUrl: String? = null,
     ): NetworkHostProfile {
+        if (hasConflictingIdentity(newFingerprint, newMac)) return this
         val clean = newHost.trim().ifEmpty { host }
         val mergedHosts = (listOf(clean, host) + knownHosts)
             .map { it.trim() }
             .filter { it.isNotEmpty() }
             .distinct()
+            .take(12)
         val resolvedName = when {
             displayName.isBlank() || displayName == host || displayName in knownHosts ->
                 newDisplayName?.trim()?.takeIf { it.isNotEmpty() } ?: displayName.ifBlank { clean }
@@ -79,7 +92,8 @@ data class NetworkHostProfile(
             deviceFingerprint = deviceFingerprint?.takeIf { it.isNotBlank() }
                 ?: newFingerprint?.takeIf { it.isNotBlank() },
             hostname = newHostname?.trim()?.takeIf { it.isNotEmpty() } ?: hostname,
-            macAddress = newMac?.trim()?.uppercase()?.takeIf { it.isNotEmpty() } ?: macAddress,
+            macAddress = macAddress?.trim()?.uppercase()?.takeIf { it.isNotEmpty() }
+                ?: newMac?.trim()?.uppercase()?.takeIf { it.isNotEmpty() },
             lastActiveHost = clean,
             controlUrl = newControlUrl?.takeIf { it.isNotBlank() } ?: controlUrl,
         )
