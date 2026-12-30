@@ -1,4 +1,4 @@
-﻿package com.rcplayer.app.ui.network
+package com.rcplayer.app.ui.network
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -38,6 +38,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.MergeType
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Computer
@@ -150,7 +152,10 @@ fun NetworkHubScreen(
     var showDiscoverySheet by rememberSaveable { mutableStateOf(false) }
     var isPullRefreshing by remember { mutableStateOf(false) }
 
-    fun showEditor(profile: NetworkHostProfile?, edit: Boolean = false) {
+    var loginOnly by rememberSaveable { mutableStateOf(false) }
+
+    fun showEditor(profile: NetworkHostProfile?, edit: Boolean = false, login: Boolean = false) {
+        loginOnly = login
         editing = edit
         seed = profile
         dialogId = profile?.id ?: UUID.randomUUID().toString()
@@ -334,6 +339,11 @@ fun NetworkHubScreen(
                                 ) {
                                     Text("Retry", color = p.accent, fontWeight = FontWeight.Bold)
                                 }
+                                if (active.protocol.supportsCredentials) {
+                                    TextButton(onClick = { showEditor(active, edit = true, login = true) }) {
+                                        Text("Edit login", color = p.accent)
+                                    }
+                                }
                             }
                         }
                     }
@@ -468,6 +478,7 @@ fun NetworkHubScreen(
                 id = id,
                 initial = resolvedInitial,
                 editing = editing,
+                loginOnly = loginOnly,
                 savedProfiles = state.savedProfiles,
                 dismiss = { dialogId = null },
                 onMergeWith = { secondaryId ->
@@ -1151,8 +1162,7 @@ private fun DiscoveredHostCard(
     val subtitle = remember(host) {
         buildList {
             host.deviceTypeHint.trim().takeIf { it.isNotEmpty() }?.let(::add)
-            add("${host.host}:${host.port}")
-            host.macAddress?.trim()?.takeIf { it.isNotEmpty() }?.let { add(it.uppercase()) }
+            add(host.host)
         }.joinToString(" · ")
     }
     val ipUpdated = matched != null && (
@@ -1200,7 +1210,7 @@ private fun DiscoveredHostCard(
                     onClick = onSave,
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
                 ) {
-                    Text("+ Save", color = p.accent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    Text("Connect", color = p.accent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                 }
             }
         }
@@ -1375,10 +1385,11 @@ private fun HubSwitch(checked: Boolean, change: (Boolean) -> Unit) {
 }
 
 @Composable
-private fun HostEditor(
+internal fun HostEditor(
     id: String,
     initial: NetworkHostProfile?,
     editing: Boolean,
+    loginOnly: Boolean = false,
     savedProfiles: List<NetworkHostProfile>,
     dismiss: () -> Unit,
     onMergeWith: (secondaryId: String) -> Unit,
@@ -1409,6 +1420,8 @@ private fun HostEditor(
     var newAltIp by rememberSaveable { mutableStateOf("") }
     var showMergeList by rememberSaveable { mutableStateOf(false) }
     var confirmDelete by rememberSaveable { mutableStateOf(false) }
+    // A device picked from the scan, or "Edit login", only needs a username and password.
+    var advanced by rememberSaveable { mutableStateOf(!loginOnly && (editing || initial == null)) }
 
     val mergeCandidates = remember(savedProfiles, id, protocol, editing) {
         if (!editing) emptyList()
@@ -1417,12 +1430,16 @@ private fun HostEditor(
     val web = protocol == NetworkProtocol.WEBDAV || protocol == NetworkProtocol.HTTP
     val smb = protocol.requiresShareName
     val credentials = protocol.supportsCredentials
-    val valid = host.isNotBlank() && (port.toIntOrNull() ?: 0) in 1..65535 && (!smb || share.isNotBlank())
+    val valid = host.isNotBlank() && (port.toIntOrNull() ?: 0) in 1..65535
 
     Dialog(onDismissRequest = dismiss) {
-        MediaCard(Modifier.fillMaxWidth().imePadding()) {
+        MediaCard(Modifier.fillMaxWidth().imePadding().background(p.card, RoundedCornerShape(RcTheme.style.cardCornerRadius))) {
             Text(
-                if (editing) "Edit Host" else "Add Host",
+                when {
+                    !advanced -> "Sign in to ${initial?.displayName.orEmpty()}"
+                    editing -> "Edit Host"
+                    else -> "Add Host"
+                },
                 color = p.textPrimary,
                 fontWeight = FontWeight.Bold,
                 fontSize = 19.sp,
@@ -1433,153 +1450,161 @@ private fun HostEditor(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Row(
-                    Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    NetworkProtocol.entries.forEach { option ->
-                        FilterChip(
-                            selected = protocol == option,
-                            onClick = {
-                                if (protocol != option) {
-                                    protocol = option
-                                    port = option.defaultPort.toString()
-                                }
-                            },
-                            label = { Text(option.label) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = p.accent,
-                                selectedLabelColor = p.onAccent,
-                                labelColor = p.textPrimary,
-                            ),
-                        )
+                if (advanced) {
+                    Row(
+                        Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        NetworkProtocol.entries.forEach { option ->
+                            FilterChip(
+                                selected = protocol == option,
+                                onClick = {
+                                    if (protocol != option) {
+                                        protocol = option
+                                        port = option.defaultPort.toString()
+                                    }
+                                },
+                                label = { Text(option.label) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = p.accent,
+                                    selectedLabelColor = p.onAccent,
+                                    labelColor = p.textPrimary,
+                                ),
+                            )
+                        }
+                    }
+                    HostField("Display Name", name) { name = it }
+                    HostField("Host / IP", host) { host = it }
+                    HostField("Port", port, KeyboardType.Number) { port = it.filter(Char::isDigit).take(5) }
+                    if (smb) HostField("Share (optional, blank lists all)", share) { share = it }
+                    if (credentials && !smb) HostField("Base Path", path) { path = it }
+                    if (protocol == NetworkProtocol.DLNA) HostField("Control URL", control, KeyboardType.Uri) { control = it }
+                    if (web) Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("HTTPS", Modifier.weight(1f), color = p.textPrimary)
+                        HubSwitch(https) { https = it }
                     }
                 }
-                HostField("Display Name", name) { name = it }
-                HostField("Host / IP", host) { host = it }
-                HostField("Port", port, KeyboardType.Number) { port = it.filter(Char::isDigit).take(5) }
-                if (smb) HostField("Share Name", share) { share = it }
-                if (credentials && !smb) HostField("Base Path", path) { path = it }
-                if (protocol == NetworkProtocol.DLNA) HostField("Control URL", control, KeyboardType.Uri) { control = it }
-                if (web) Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("HTTPS", Modifier.weight(1f), color = p.textPrimary)
-                    HubSwitch(https) { https = it }
-                }
                 if (credentials) {
-                    HostField("Username (optional)", username) { username = it }
-                    HostField("Password (optional)", password, KeyboardType.Password) { password = it }
-                    if (smb) HostField("Domain (optional)", domain) { domain = it }
+                    HostField("Username", username) { username = it }
+                    HostField("Password", password, KeyboardType.Password) { password = it }
+                    if (smb && advanced) HostField("Domain (optional)", domain) { domain = it }
                 }
-
-                HorizontalDivider(color = p.border, modifier = Modifier.padding(vertical = 4.dp))
-                Text(
-                    "Alternate IPs (Dynamic IP / Multi-NIC)",
-                    color = p.textPrimary,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 13.sp,
-                )
-                val displayIps = (listOfNotNull(host.trim().takeIf { it.isNotEmpty() }) + knownIps).distinct()
-                if (displayIps.isNotEmpty()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        displayIps.forEach { ip ->
-                            val isActive = ip.equals(host.trim(), ignoreCase = true) ||
-                                (host.isBlank() && ip.equals(initial?.lastActiveHost, ignoreCase = true))
-                            Row(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(if (isActive) p.accent.copy(alpha = 0.12f) else p.cardElevated)
-                                    .padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Box(Modifier.size(7.dp).background(if (isActive) p.success else p.textMuted, CircleShape))
-                                Text(
-                                    ip,
-                                    Modifier.weight(1f),
-                                    color = if (isActive) p.textPrimary else p.textMuted,
-                                    fontSize = 12.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                if (isActive) {
-                                    StatusBadge("Active", p.success)
-                                }
-                                if (displayIps.size > 1 && !isActive) {
-                                    IconButton(
-                                        onClick = { knownIps = ArrayList(knownIps.filterNot { it.equals(ip, ignoreCase = true) }) },
-                                        modifier = Modifier.size(26.dp),
-                                    ) {
-                                        Icon(
-                                            Icons.Default.Close,
-                                            contentDescription = "Remove IP",
-                                            tint = p.textMuted,
-                                            modifier = Modifier.size(14.dp),
-                                        )
+                if (!advanced) {
+                    Text(initial?.host.orEmpty() + " · leave both blank for guest access", color = p.textMuted, fontSize = 12.sp)
+                    TextButton(onClick = { advanced = true }, contentPadding = PaddingValues(0.dp)) {
+                        Text("Advanced options", color = p.accent, fontSize = 12.sp)
+                    }
+                } else {
+                    HorizontalDivider(color = p.border, modifier = Modifier.padding(vertical = 4.dp))
+                    Text(
+                        "Alternate IPs (Dynamic IP / Multi-NIC)",
+                        color = p.textPrimary,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp,
+                    )
+                    val displayIps = (listOfNotNull(host.trim().takeIf { it.isNotEmpty() }) + knownIps).distinct()
+                    if (displayIps.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            displayIps.forEach { ip ->
+                                val isActive = ip.equals(host.trim(), ignoreCase = true) ||
+                                    (host.isBlank() && ip.equals(initial?.lastActiveHost, ignoreCase = true))
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (isActive) p.accent.copy(alpha = 0.12f) else p.cardElevated)
+                                        .padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Box(Modifier.size(7.dp).background(if (isActive) p.success else p.textMuted, CircleShape))
+                                    Text(
+                                        ip,
+                                        Modifier.weight(1f),
+                                        color = if (isActive) p.textPrimary else p.textMuted,
+                                        fontSize = 12.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    if (isActive) {
+                                        StatusBadge("Active", p.success)
+                                    }
+                                    if (displayIps.size > 1 && !isActive) {
+                                        IconButton(
+                                            onClick = { knownIps = ArrayList(knownIps.filterNot { it.equals(ip, ignoreCase = true) }) },
+                                            modifier = Modifier.size(26.dp),
+                                        ) {
+                                            Icon(
+                                                Icons.Default.Close,
+                                                contentDescription = "Remove IP",
+                                                tint = p.textMuted,
+                                                modifier = Modifier.size(14.dp),
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
                     }
-                }
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Box(Modifier.weight(1f)) {
-                        HostField("Add alternate IP", newAltIp) { newAltIp = it }
-                    }
-                    TextButton(
-                        enabled = newAltIp.isNotBlank(),
-                        onClick = {
-                            val clean = newAltIp.trim()
-                            if (clean.isNotEmpty() && knownIps.none { it.equals(clean, ignoreCase = true) }) {
-                                knownIps = ArrayList(knownIps + clean)
-                            }
-                            newAltIp = ""
-                        },
-                    ) { Text("Add", color = if (newAltIp.isNotBlank()) p.accent else p.textMuted) }
-                }
-
-                if (mergeCandidates.isNotEmpty()) {
-                    HorizontalDivider(color = p.border, modifier = Modifier.padding(vertical = 4.dp))
-                    TextButton(
-                        onClick = { showMergeList = !showMergeList },
-                        contentPadding = PaddingValues(0.dp),
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.MergeType,
-                            contentDescription = null,
-                            tint = p.secondaryAccent,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            "Merge another saved host into this device",
-                            color = p.secondaryAccent,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
+                        Box(Modifier.weight(1f)) {
+                            HostField("Add alternate IP", newAltIp) { newAltIp = it }
+                        }
+                        TextButton(
+                            enabled = newAltIp.isNotBlank(),
+                            onClick = {
+                                val clean = newAltIp.trim()
+                                if (clean.isNotEmpty() && knownIps.none { it.equals(clean, ignoreCase = true) }) {
+                                    knownIps = ArrayList(knownIps + clean)
+                                }
+                                newAltIp = ""
+                            },
+                        ) { Text("Add", color = if (newAltIp.isNotBlank()) p.accent else p.textMuted) }
                     }
-                    if (showMergeList) {
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            mergeCandidates.forEach { other ->
-                                Row(
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(p.cardElevated)
-                                        .clickable { onMergeWith(other.id) }
-                                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                ) {
-                                    Column(Modifier.weight(1f)) {
-                                        Text(other.displayName, color = p.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                                        Text(other.host, color = p.textMuted, fontSize = 11.sp)
+
+                    if (mergeCandidates.isNotEmpty()) {
+                        HorizontalDivider(color = p.border, modifier = Modifier.padding(vertical = 4.dp))
+                        TextButton(
+                            onClick = { showMergeList = !showMergeList },
+                            contentPadding = PaddingValues(0.dp),
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.MergeType,
+                                contentDescription = null,
+                                tint = p.secondaryAccent,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                "Merge another saved host into this device",
+                                color = p.secondaryAccent,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                        if (showMergeList) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                mergeCandidates.forEach { other ->
+                                    Row(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(p.cardElevated)
+                                            .clickable { onMergeWith(other.id) }
+                                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text(other.displayName, color = p.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                            Text(other.host, color = p.textMuted, fontSize = 11.sp)
+                                        }
+                                        Text("Merge", color = p.accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                     }
-                                    Text("Merge", color = p.accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                 }
                             }
                         }
@@ -1631,7 +1656,7 @@ private fun HostEditor(
                                 ),
                             )
                         },
-                    ) { Text("Save & Connect", color = if (valid) p.accent else p.textMuted) }
+                    ) { Text("Connect", color = if (valid) p.accent else p.textMuted) }
                 }
             }
         }
@@ -1659,6 +1684,8 @@ private fun HostEditor(
 @Composable
 private fun HostField(label: String, value: String, type: KeyboardType = KeyboardType.Text, change: (String) -> Unit) {
     val p = RcTheme.palette
+    val secret = type == KeyboardType.Password
+    var reveal by remember { mutableStateOf(false) }
     OutlinedTextField(
         value,
         change,
@@ -1666,7 +1693,18 @@ private fun HostField(label: String, value: String, type: KeyboardType = Keyboar
         label = { Text(label) },
         singleLine = true,
         keyboardOptions = KeyboardOptions(keyboardType = type),
-        visualTransformation = if (type == KeyboardType.Password) PasswordVisualTransformation() else VisualTransformation.None,
+        visualTransformation = if (secret && !reveal) PasswordVisualTransformation() else VisualTransformation.None,
+        trailingIcon = if (!secret) null else {
+            {
+                IconButton(onClick = { reveal = !reveal }) {
+                    Icon(
+                        if (reveal) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                        contentDescription = if (reveal) "Hide password" else "Show password",
+                        tint = p.textMuted,
+                    )
+                }
+            }
+        },
         colors = OutlinedTextFieldDefaults.colors(
             focusedTextColor = p.textPrimary,
             unfocusedTextColor = p.textPrimary,

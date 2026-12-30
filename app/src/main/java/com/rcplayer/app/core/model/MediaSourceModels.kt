@@ -36,13 +36,19 @@ sealed interface SmbError {
     data object AuthFailed : SmbError
     data object HostUnreachable : SmbError
     data object ShareNotFound : SmbError
+    data class AccessDenied(val share: String) : SmbError
+    data object GuestRefused : SmbError
+    data class ShareListFailed(val detail: String) : SmbError
     data class Disconnected(val detail: String) : SmbError
     data class Unknown(val detail: String) : SmbError
 
     fun toUserMessage(): String = when (this) {
-        AuthFailed -> "SMB authentication failed. Check username, password, or guest access."
+        AuthFailed -> "SMB authentication failed. Check the username and password (for a Windows PC use the account password, not the PIN)."
         HostUnreachable -> "SMB host unreachable. Verify IP address and Wi-Fi connection."
         ShareNotFound -> "SMB share not found on server. Verify the share name."
+        is AccessDenied -> "Signed in, but this account has no permission to open '$share'."
+        GuestRefused -> "This computer does not allow guest access. Tap Edit login and enter a username and password."
+        is ShareListFailed -> "Signed in, but the server would not list its shares ($detail). Tap Edit login, open Advanced options and type a share name."
         is Disconnected -> "SMB connection dropped: $detail"
         is Unknown -> "SMB error: $detail"
     }
@@ -51,7 +57,8 @@ sealed interface SmbError {
 class SmbOperationException(
     val error: SmbError,
     cause: Throwable? = null,
-) : Exception(error.toUserMessage(), cause)
+    status: String? = null,
+) : Exception(error.toUserMessage() + status?.let { " [$it]" }.orEmpty(), cause)
 
 data class SmbEntry(
     val name: String,

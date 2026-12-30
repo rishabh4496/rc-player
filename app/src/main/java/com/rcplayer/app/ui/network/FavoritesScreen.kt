@@ -275,13 +275,16 @@ fun FavoritesScreen(
     }
 
     if (showAddDialog) {
-        FavoriteHostEditorDialog(
+        HostEditor(
             id = rememberSaveable { UUID.randomUUID().toString() },
             initial = null,
-            onDismiss = { showAddDialog = false },
-            onSave = { profile ->
+            editing = false,
+            savedProfiles = state.savedProfiles,
+            dismiss = { showAddDialog = false },
+            onMergeWith = {},
+            save = { profile ->
                 showAddDialog = false
-                viewModel.saveAndConnectProfile(profile)
+                viewModel.saveAndConnectProfile(profile.copy(isFavorite = true))
                 onOpenHostInNetwork()
             },
         )
@@ -707,180 +710,4 @@ private fun CompactActionChip(
             maxLines = 1,
         )
     }
-}
-
-@Composable
-private fun FavoriteHostEditorDialog(
-    id: String,
-    initial: NetworkHostProfile?,
-    onDismiss: () -> Unit,
-    onSave: (NetworkHostProfile) -> Unit,
-) {
-    val p = RcTheme.palette
-    var protocol by rememberSaveable { mutableStateOf(initial?.protocol ?: NetworkProtocol.SMB) }
-    var name by rememberSaveable { mutableStateOf(initial?.displayName.orEmpty()) }
-    var host by rememberSaveable { mutableStateOf(initial?.host.orEmpty()) }
-    var port by rememberSaveable { mutableStateOf((initial?.port ?: protocol.defaultPort).toString()) }
-    var share by rememberSaveable { mutableStateOf(initial?.shareName.orEmpty()) }
-    var path by rememberSaveable { mutableStateOf(initial?.basePath.orEmpty()) }
-    var https by rememberSaveable { mutableStateOf(initial?.useHttps ?: false) }
-    var username by remember { mutableStateOf(initial?.username.orEmpty()) }
-    var password by remember { mutableStateOf(initial?.password.orEmpty()) }
-    var domain by remember { mutableStateOf(initial?.domain.orEmpty()) }
-    var control by rememberSaveable { mutableStateOf(initial?.controlUrl.orEmpty()) }
-    var starOnSave by rememberSaveable { mutableStateOf(initial?.isFavorite ?: true) }
-
-    val web = protocol == NetworkProtocol.WEBDAV || protocol == NetworkProtocol.HTTP
-    val smb = protocol.requiresShareName
-    val credentials = protocol.supportsCredentials
-    val valid = host.isNotBlank() && (port.toIntOrNull() ?: 0) in 1..65535 && (!smb || share.isNotBlank())
-
-    Dialog(onDismissRequest = onDismiss) {
-        MediaCard(Modifier.fillMaxWidth().imePadding()) {
-            Text(
-                "Add Host",
-                color = p.textPrimary,
-                fontWeight = FontWeight.Bold,
-                fontSize = 19.sp,
-            )
-            Column(
-                Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Row(
-                    Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    NetworkProtocol.entries.forEach { option ->
-                        FilterChip(
-                            selected = protocol == option,
-                            onClick = {
-                                if (protocol != option) {
-                                    protocol = option
-                                    port = option.defaultPort.toString()
-                                }
-                            },
-                            label = { Text(option.label) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = p.accent,
-                                selectedLabelColor = p.onAccent,
-                                labelColor = p.textPrimary,
-                            ),
-                        )
-                    }
-                }
-                FavoriteHostField("Display Name", name) { name = it }
-                FavoriteHostField("Host / IP", host) { host = it }
-                FavoriteHostField("Port", port, KeyboardType.Number) { port = it.filter(Char::isDigit).take(5) }
-                if (smb) FavoriteHostField("Share Name", share) { share = it }
-                if (credentials && !smb) FavoriteHostField("Base Path", path) { path = it }
-                if (protocol == NetworkProtocol.DLNA) {
-                    FavoriteHostField("Control URL", control, KeyboardType.Uri) { control = it }
-                }
-                if (web) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("HTTPS", Modifier.weight(1f), color = p.textPrimary)
-                        Switch(
-                            checked = https,
-                            onCheckedChange = { https = it },
-                            colors = SwitchDefaults.colors(
-                                checkedTrackColor = p.accent,
-                                checkedThumbColor = p.onAccent,
-                                uncheckedTrackColor = p.border,
-                                uncheckedThumbColor = p.textMuted,
-                            ),
-                        )
-                    }
-                }
-                if (credentials) {
-                    FavoriteHostField("Username (optional)", username) { username = it }
-                    FavoriteHostField("Password (optional)", password, KeyboardType.Password) { password = it }
-                    if (smb) FavoriteHostField("Domain (optional)", domain) { domain = it }
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        if (starOnSave) Icons.Default.Star else Icons.Default.StarBorder,
-                        contentDescription = null,
-                        tint = if (starOnSave) p.warning else p.textMuted,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text("Pin to Starred", Modifier.weight(1f), color = p.textPrimary, fontSize = 13.sp)
-                    Switch(
-                        checked = starOnSave,
-                        onCheckedChange = { starOnSave = it },
-                        colors = SwitchDefaults.colors(
-                            checkedTrackColor = p.warning,
-                            checkedThumbColor = p.onAccent,
-                            uncheckedTrackColor = p.border,
-                            uncheckedThumbColor = p.textMuted,
-                        ),
-                    )
-                }
-            }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                TextButton(onClick = onDismiss) {
-                    Text("Cancel", color = p.textMuted)
-                }
-                TextButton(
-                    enabled = valid,
-                    onClick = {
-                        val primaryHost = host.trim()
-                        onSave(
-                            NetworkHostProfile(
-                                id = id,
-                                displayName = name.trim().ifEmpty { primaryHost },
-                                protocol = protocol,
-                                host = primaryHost,
-                                port = port.toInt(),
-                                shareName = if (smb) share.trim() else "",
-                                basePath = if (!smb) path.trim() else "",
-                                username = if (credentials) username.trim() else "",
-                                password = if (credentials) password else "",
-                                domain = if (smb) domain.trim() else "",
-                                useHttps = web && https,
-                                controlUrl = control.trim().takeIf { protocol == NetworkProtocol.DLNA && it.isNotEmpty() },
-                                knownHosts = listOf(primaryHost),
-                                deviceFingerprint = initial?.deviceFingerprint,
-                                hostname = initial?.hostname,
-                                macAddress = initial?.macAddress,
-                                lastActiveHost = primaryHost,
-                                isFavorite = starOnSave,
-                            )
-                        )
-                    },
-                ) {
-                    Text("Save & Connect", color = if (valid) p.accent else p.textMuted)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun FavoriteHostField(
-    label: String,
-    value: String,
-    type: KeyboardType = KeyboardType.Text,
-    onChange: (String) -> Unit,
-) {
-    val p = RcTheme.palette
-    OutlinedTextField(
-        value = value,
-        onValueChange = onChange,
-        modifier = Modifier.fillMaxWidth(),
-        label = { Text(label) },
-        singleLine = true,
-        keyboardOptions = KeyboardOptions(keyboardType = type),
-        visualTransformation = if (type == KeyboardType.Password) PasswordVisualTransformation() else VisualTransformation.None,
-        colors = OutlinedTextFieldDefaults.colors(
-            focusedTextColor = p.textPrimary,
-            unfocusedTextColor = p.textPrimary,
-            focusedLabelColor = p.accent,
-            unfocusedLabelColor = p.textMuted,
-            cursorColor = p.accent,
-            focusedBorderColor = p.accent,
-            unfocusedBorderColor = p.border,
-        ),
-    )
 }

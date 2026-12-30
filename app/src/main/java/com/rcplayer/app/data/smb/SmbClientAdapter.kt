@@ -10,7 +10,10 @@ import com.hierynomus.protocol.commons.socket.ProxySocketFactory
 import com.hierynomus.smbj.SMBClient
 import com.hierynomus.smbj.SmbConfig
 import com.hierynomus.smbj.auth.AuthenticationContext
+import com.hierynomus.smbj.session.Session
 import com.hierynomus.smbj.share.DiskShare
+import com.rapid7.client.dcerpc.mssrvs.ServerService
+import com.rapid7.client.dcerpc.transport.SMBTransportFactories
 import com.rcplayer.app.core.model.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -20,6 +23,7 @@ import java.io.IOException
 import java.net.ConnectException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 
@@ -58,10 +62,23 @@ internal fun Throwable.asSmbFailure(): SmbOperationException {
             }
             else -> continue
         }
-        return SmbOperationException(error, this)
+        return SmbOperationException(error, this, (cause as? SMBApiException)?.status?.name)
     }
     return SmbOperationException(disconnected ?: SmbError.Unknown(message ?: javaClass.simpleName), this)
 }
+
+/** Accepts `DOMAIN\\user` (or `.\\user`) typed into the username box. */
+internal fun smbLogin(username: String, domain: String): Pair<String, String> {
+    val name = username.trim()
+    if ('\\' !in name) return name to domain.trim()
+    val typedDomain = name.substringBefore('\\').takeUnless { it == "." }.orEmpty()
+    return name.substringAfter('\\') to domain.trim().ifEmpty { typedDomain }
+}
+
+/** With no configured share, the first path segment names the share. */
+internal fun splitSharePath(configuredShare: String, path: String): Pair<String, String> =
+    if (configuredShare.isNotBlank()) configuredShare to path
+    else path.substringBefore('/') to path.substringAfter('/', "")
 
 internal inline fun <T> smbResult(block: () -> T): Result<T> = try {
     Result.success(block())
@@ -80,34 +97,105 @@ class SmbjClientAdapter(
         .withMultiProtocolNegotiate(true)
         .build()
 
-    private fun SMBClient.share(config: SmbShareConfig): DiskShare {
-        val connection = connect(config.host, config.port)
-        fun open(context: AuthenticationContext) =
-            connection.authenticate(context).connectShare(config.shareName) as DiskShare
-        return if (config.username.isBlank()) {
+    private data class Login(
+        val host: String, val port: Int, val username: String, val password: String, val domain: String,
+    )
+
+    private class Live(val client: SMBClient, val session: Session) {
+        fun close() = runCatching { client.close() }
+    }
+
+    // Signing in costs several round trips, so a session is reused for every folder and video.
+    private val live = ConcurrentHashMap<Login, Live>()
+
+    /**
+     * Runs [block] on a signed-in session. A reused session that the server has since dropped is
+     * discarded and the block retried once on a fresh one.
+     */
+    private fun <T> signedIn(config: SmbShareConfig, block: (Session) -> T): T {
+        val login = Login(config.host, config.port, config.username, config.password, config.domain)
+        live[login]?.let { cached ->
             try {
-                open(AuthenticationContext.anonymous())
-            } catch (e: SMBApiException) {
-                if (e.asSmbFailure().error != SmbError.AuthFailed) throw e
-                open(AuthenticationContext.guest())
+                return block(cached.session)
+            } catch (e: Exception) {
+                val error = e.asSmbFailure().error
+                if (error !is SmbError.Disconnected && error != SmbError.HostUnreachable && error !is SmbError.Unknown) throw e
+                live.remove(login, cached)
+                cached.close()
             }
-        } else {
-            open(AuthenticationContext(config.username, config.password.toCharArray(), config.domain))
         }
+        return synchronized(live) {
+            live[login]?.let { return@synchronized block(it.session) }
+            val client = SMBClient(settings)
+            try {
+                val (result, session) = signIn(client, config, block)
+                live[login] = Live(client, session)
+                result
+            } catch (e: Exception) {
+                runCatching { client.close() }
+                throw e
+            }
+        }
+    }
+
+    /** A blank username tries anonymous first, then guest. */
+    private fun <T> signIn(client: SMBClient, config: SmbShareConfig, block: (Session) -> T): Pair<T, Session> {
+        val connection = client.connect(config.host, config.port)
+        fun attempt(context: AuthenticationContext) = connection.authenticate(context).let { block(it) to it }
+        if (config.username.isBlank()) {
+            return try {
+                attempt(AuthenticationContext.anonymous())
+            } catch (e: Exception) {
+                if (!e.isRefusal()) throw e
+                try {
+                    attempt(AuthenticationContext.guest())
+                } catch (second: Exception) {
+                    if (!second.isRefusal()) throw second
+                    throw SmbOperationException(SmbError.GuestRefused, second)
+                }
+            }
+        }
+        val (user, domain) = smbLogin(config.username, config.domain)
+        return attempt(AuthenticationContext(user, config.password.toCharArray(), domain))
+    }
+
+    private fun Exception.isRefusal() =
+        asSmbFailure().error.let { it == SmbError.AuthFailed || it is SmbError.AccessDenied }
+
+    private fun Session.disk(name: String): DiskShare = try {
+        connectShare(name) as DiskShare
+    } catch (e: SMBApiException) {
+        // The login already succeeded, so this is a permission problem rather than a bad password.
+        if (e.status != NtStatus.STATUS_ACCESS_DENIED) throw e
+        throw SmbOperationException(SmbError.AccessDenied(name), e)
+    }
+
+    /** Disk shares offered by the server, without the hidden administrative ones. */
+    private fun Session.diskShares(): List<SmbEntry> = try {
+        ServerService(SMBTransportFactories.SRVSVC.getTransport(this)).shares1
+            .filter { it.type and 0x0FFFFFFF == 0 && !it.netName.endsWith("$") }
+            .map { SmbEntry(name = it.netName, fullPath = it.netName, isDirectory = true) }
+    } catch (e: Exception) {
+        val code = (e as? SMBApiException)?.status?.name ?: e.javaClass.simpleName
+        throw SmbOperationException(SmbError.ShareListFailed(code), e)
     }
 
     override suspend fun testConnection(config: SmbShareConfig): Result<Unit> = withContext(Dispatchers.IO) {
         smbResult {
-            SMBClient(settings).use { it.share(config) }
+            signedIn(config) { session ->
+                if (config.shareName.isBlank()) session.diskShares() else session.disk(config.shareName)
+            }
             Unit
         }
     }
 
     override suspend fun listDirectory(config: SmbShareConfig, relativePath: String) = withContext(Dispatchers.IO) {
         smbResult {
-            SMBClient(settings).use { client ->
-                val parent = relativePath.replace('\\', '/').trim('/')
-                client.share(config).list(parent.replace('/', '\\')).map { file ->
+            val parent = relativePath.replace('\\', '/').trim('/')
+            signedIn(config) { session ->
+                if (config.shareName.isBlank() && parent.isEmpty()) return@signedIn session.diskShares()
+                val (share, inner) = splitSharePath(config.shareName, parent)
+                session.disk(share).list(inner.replace('/', '\\')).map { file ->
                     SmbEntry(
                         name = file.fileName,
                         fullPath = if (parent.isEmpty()) file.fileName else "$parent/" + file.fileName,
@@ -120,14 +208,15 @@ class SmbjClientAdapter(
     }
 
     override fun openFile(config: SmbShareConfig, relativePath: String): SmbFileHandle {
-        // Each handle owns a client, which closes its connections, sessions and shares.
-        val client = SMBClient(settings)
         var openedFile: com.hierynomus.smbj.share.File? = null
         try {
-            val file = client.share(config).openFile(
-                relativePath.replace('/', '\\'), setOf(AccessMask.GENERIC_READ), null,
-                SMB2ShareAccess.ALL, SMB2CreateDisposition.FILE_OPEN, null,
-            )
+            val (share, inner) = splitSharePath(config.shareName, relativePath.replace('\\', '/').trim('/'))
+            val file = signedIn(config) { session ->
+                session.disk(share).openFile(
+                    inner.replace('/', '\\'), setOf(AccessMask.GENERIC_READ), null,
+                    SMB2ShareAccess.ALL, SMB2CreateDisposition.FILE_OPEN, null,
+                )
+            }
             openedFile = file
             val fileLength = file.fileInformation.standardInformation.endOfFile
             return object : SmbFileHandle {
@@ -141,16 +230,11 @@ class SmbjClientAdapter(
                     }
 
                 override fun close() {
-                    try {
-                        file.closeSilently()
-                    } finally {
-                        runCatching { client.close() }
-                    }
+                    file.closeSilently()
                 }
             }
         } catch (e: Exception) {
             runCatching { openedFile?.closeSilently() }
-            runCatching { client.close() }
             throw e.asSmbFailure()
         }
     }

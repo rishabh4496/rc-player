@@ -1,6 +1,9 @@
 package com.rcplayer.app.data.network.discovery
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.os.Build
@@ -27,9 +30,12 @@ import kotlin.coroutines.resume
 import org.w3c.dom.Element
 import org.xml.sax.InputSource
 
+private val lanInterface = Regex("^(wlan|swlan|softap|ap|eth)")
+
 internal fun lanAddress(): Inet4Address? = runCatching {
     NetworkInterface.getNetworkInterfaces().toList()
-        .filter { it.isUp && !it.isLoopback && !it.isPointToPoint && !it.name.startsWith("rmnet") }
+        // Only local-link interfaces: mobile-data and tunnel interfaces also carry private addresses.
+        .filter { it.isUp && !it.isLoopback && !it.isPointToPoint && lanInterface.containsMatchIn(it.name) }
         .sortedBy { if (it.name.startsWith("wlan")) 0 else 1 }
         .firstNotNullOfOrNull { network ->
             network.inetAddresses.toList().filterIsInstance<Inet4Address>()
@@ -37,11 +43,24 @@ internal fun lanAddress(): Inet4Address? = runCatching {
         }
 }.getOrNull()
 
-fun computeSubnetProbeIps(localIp: String): List<String> {
-    val parts = localIp.split('.')
-    if (parts.size != 4 || parts.any { it.toIntOrNull() !in 0..255 }) return emptyList()
-    val prefix = localIp.substringBeforeLast('.')
-    return (1..254).filter { it != parts.last().toInt() }.map { "$prefix.$it" }
+/** One card per device: a computer that serves SMB hides the other services found at its address. */
+internal fun visibleHosts(hosts: Collection<DiscoveredHost>): List<DiscoveredHost> {
+    val smb = hosts.filter { it.protocol == NetworkProtocol.SMB }.mapTo(mutableSetOf()) { it.host }
+    return hosts.filter {
+        it.protocol == NetworkProtocol.SMB || it.protocol == NetworkProtocol.RC_SHARE || it.host !in smb
+    }
+}
+
+/** Every other host on the subnet. Networks larger than /22 are narrowed to the /22 around this device. */
+fun computeSubnetProbeIps(localIp: String, prefixLength: Int = 24): List<String> {
+    val parts = localIp.split('.').map { it.toIntOrNull() }
+    if (parts.size != 4 || parts.any { it == null || it !in 0..255 }) return emptyList()
+    val local = parts.fold(0L) { value, part -> (value shl 8) or part!!.toLong() }
+    val hostBits = 32 - prefixLength.coerceIn(22, 30)
+    val first = (local shr hostBits) shl hostBits
+    return (first + 1 until first + (1L shl hostBits) - 1).filter { it != local }.map { address ->
+        listOf(24, 16, 8, 0).joinToString(".") { shift -> ((address shr shift) and 255).toString() }
+    }
 }
 
 private fun httpUrl(value: String) = runCatching {
@@ -95,12 +114,37 @@ class LanDiscoveryServiceImpl(context: Context) : NetworkDiscoveryService {
     override val isScanningFlow = scanning.asStateFlow()
     private var scan: Job? = null
 
+    private class Lan(val network: Network, val address: String, val prefixLength: Int)
+
+    /** The Wi-Fi or Ethernet network, so probes are not routed through a VPN or mobile data. */
+    @Suppress("DEPRECATION")
+    private fun lanNetwork(): Lan? = runCatching {
+        val manager = app.getSystemService(ConnectivityManager::class.java) ?: return null
+        manager.allNetworks.firstNotNullOfOrNull { network ->
+            val capabilities = manager.getNetworkCapabilities(network) ?: return@firstNotNullOfOrNull null
+            val local = !capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
+                (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                    capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET))
+            if (!local) return@firstNotNullOfOrNull null
+            manager.getLinkProperties(network)?.linkAddresses?.firstNotNullOfOrNull { link ->
+                (link.address as? Inet4Address)?.hostAddress?.let { Lan(network, it, link.prefixLength) }
+            }
+        }
+    }.getOrNull()
+
+    private fun socketOn(network: Network?): Socket = Socket().also { socket ->
+        // Binding can be refused under an always-on VPN; the default route is then the only choice.
+        runCatching { network?.bindSocket(socket) }
+    }
+
     @Synchronized override fun startScan() {
         if (scan != null) return
         hosts.value = emptyList()
         val job = CoroutineScope(SupervisorJob() + Dispatchers.IO).launch(start = CoroutineStart.LAZY) {
             val owner = coroutineContext.job
-            val local = lanAddress()?.hostAddress
+            val lan = lanNetwork()
+            // Without a Wi-Fi network (this phone is the hotspot) fall back to the interface list.
+            val local = lan?.address ?: lanAddress()?.hostAddress
             val results = linkedMapOf<String, DiscoveredHost>()
             val sharedIdentityByIp = ConcurrentHashMap<String, DeviceIdentity>()
             fun publish(host: DiscoveredHost) = synchronized(this@LanDiscoveryServiceImpl) {
@@ -108,19 +152,20 @@ class LanDiscoveryServiceImpl(context: Context) : NetworkDiscoveryService {
                     val merged = results[host.id]?.let { mergeDiscoveredHosts(it, host) } ?: host
                     if (results[host.id] != merged) {
                         results[host.id] = merged
-                        hosts.value = results.values.toList()
+                        hosts.value = visibleHosts(results.values)
                     }
                 }
             }
-            if (local != null) launch { runCatching { probe(local, sharedIdentityByIp, ::publish) } }
+            if (local != null) launch { runCatching { probe(local, lan?.prefixLength ?: 24, lan?.network, sharedIdentityByIp, ::publish) } }
             val lock = runCatching {
                 app.getSystemService(WifiManager::class.java)?.createMulticastLock("rcplayer-discovery")
                     ?.apply { acquire() }
             }.getOrNull()
             try {
-                val search = launch { runCatching { ssdp { publish(it) } } }
-                val services = launch { runCatching { nsd(sharedIdentityByIp) { publish(it) } } }
-                joinAll(search, services)
+                val search = launch { runCatching { ssdp(lan?.network) { publish(it) } } }
+                val services = launch { runCatching { nsd(lan?.network, sharedIdentityByIp) { publish(it) } } }
+                val windows = launch { runCatching { wsDiscovery(lan?.network, sharedIdentityByIp) { publish(it) } } }
+                joinAll(search, services, windows)
             } finally {
                 runCatching { lock?.release() }
             }
@@ -146,53 +191,106 @@ class LanDiscoveryServiceImpl(context: Context) : NetworkDiscoveryService {
 
     private suspend fun probe(
         local: String,
+        prefixLength: Int,
+        network: Network?,
         identityByIp: ConcurrentHashMap<String, DeviceIdentity>,
         publish: (DiscoveredHost) -> Unit,
     ) = coroutineScope {
-        val slots = Semaphore(32)
-        val protocols = listOf(NetworkProtocol.SMB, NetworkProtocol.FTP, NetworkProtocol.SFTP, NetworkProtocol.RC_SHARE)
-        for (ip in computeSubnetProbeIps(local)) launch {
+        val slots = Semaphore(64)
+        for (ip in computeSubnetProbeIps(local, prefixLength)) launch {
             slots.withPermit {
-                for (protocol in protocols) {
+                // FTP, SFTP and WebDAV are found by mDNS only; port-scanning them lists routers and
+                // other machines that hold no media.
+                for (protocol in listOf(NetworkProtocol.SMB, NetworkProtocol.RC_SHARE)) {
                     ensureActive()
                     val port = protocol.defaultPort
-                    runCatching { Socket().use { it.connect(InetSocketAddress(ip, port), 250) } }
-                        .onSuccess {
-                            runCatching {
-                                val identity = probeHostIdentity(ip, port, protocol, identityByIp[ip])
-                                identityByIp.putIfAbsent(ip, identity)
-                                val displayName = identity.friendlyName?.takeIf { it.isNotBlank() }
-                                    ?: identity.hostname?.takeIf { it.isNotBlank() } ?: ip
-                                val detail = buildList {
-                                    add(identity.deviceTypeHint)
-                                    identity.workgroup?.takeIf { it.isNotBlank() }?.let { add("Workgroup $it") }
-                                    identity.macAddress?.let { add("MAC $it") }
-                                    identity.smbServerGuid?.let { add("SMB $it") }
-                                    identity.rcDeviceId?.let { add("RC device $it") }
-                                }.joinToString(" · ")
-                                publish(DiscoveredHost(
-                                    id = "$protocol:$ip:$port",
-                                    displayName = displayName,
-                                    host = ip,
-                                    port = port,
-                                    protocol = protocol,
-                                    detail = detail,
-                                    hostname = identity.hostname,
-                                    deviceTypeHint = identity.deviceTypeHint,
-                                    macAddress = identity.macAddress,
-                                    deviceFingerprint = identity.deviceFingerprint,
-                                ))
-                            }
-                        }
+                    val verified = if (protocol == NetworkProtocol.SMB) {
+                        probeSmbServer(ip, port) { socketOn(network) } != null
+                    } else {
+                        isOpen(network, ip, port) && queryRcShareInfo(ip, port) { url ->
+                            network?.openConnection(url) ?: url.openConnection()
+                        } != null
+                    }
+                    if (!verified) continue
+                    runCatching {
+                        val identity = probeHostIdentity(ip, port, protocol, identityByIp[ip])
+                        identityByIp.putIfAbsent(ip, identity)
+                        val displayName = identity.friendlyName?.takeIf { it.isNotBlank() }
+                            ?: identity.hostname?.takeIf { it.isNotBlank() } ?: ip
+                        publish(DiscoveredHost(
+                            id = "$protocol:$ip:$port",
+                            displayName = displayName,
+                            host = ip,
+                            port = port,
+                            protocol = protocol,
+                            detail = identity.deviceTypeHint,
+                            hostname = identity.hostname,
+                            deviceTypeHint = identity.deviceTypeHint,
+                            macAddress = identity.macAddress,
+                            deviceFingerprint = identity.deviceFingerprint,
+                        ))
+                    }
                 }
             }
         }
     }
 
-    private suspend fun ssdp(publish: (DiscoveredHost) -> Unit) = coroutineScope {
+    private fun isOpen(network: Network?, ip: String, port: Int): Boolean =
+        runCatching { socketOn(network).use { it.connect(InetSocketAddress(ip, port), 600) } }.isSuccess
+
+    private suspend fun wsDiscovery(
+        network: Network?,
+        identityByIp: ConcurrentHashMap<String, DeviceIdentity>,
+        publish: (DiscoveredHost) -> Unit,
+    ) = coroutineScope {
+        val seen = mutableSetOf<String>()
+        DatagramSocket().use { socket ->
+            runCatching { network?.bindSocket(socket) }
+            socket.soTimeout = 150
+            val probe = wsdProbe()
+            val group = InetAddress.getByName(WSD_GROUP)
+            repeat(2) { socket.send(DatagramPacket(probe, probe.size, group, WSD_PORT)) }
+            val start = System.nanoTime()
+            val buffer = ByteArray(16 * 1024)
+            while (isActive && System.nanoTime() - start < 3_000_000_000L && seen.size < 64) {
+                val packet = DatagramPacket(buffer, buffer.size)
+                try {
+                    socket.receive(packet)
+                } catch (_: SocketTimeoutException) {
+                    continue
+                }
+                val device = parseWsdProbeMatch(String(buffer, 0, packet.length)) ?: continue
+                val ip = packet.address.hostAddress ?: continue
+                if (!seen.add(ip)) continue
+                launch {
+                    // Printers answer WS-Discovery too, so only list machines that serve SMB.
+                    val port = NetworkProtocol.SMB.defaultPort
+                    probeSmbServer(ip, port) { socketOn(network) } ?: return@launch
+                    val name = queryWsdComputerName(device, ip) { url -> network?.openConnection(url) ?: url.openConnection() }
+                    val identity = probeHostIdentity(ip, port, NetworkProtocol.SMB, identityByIp[ip])
+                    val shown = name ?: identity.friendlyName ?: identity.hostname
+                    publish(DiscoveredHost(
+                        id = "${NetworkProtocol.SMB}:$ip:$port",
+                        displayName = shown ?: ip,
+                        host = ip,
+                        port = port,
+                        protocol = NetworkProtocol.SMB,
+                        detail = identity.deviceTypeHint,
+                        hostname = name ?: identity.hostname,
+                        deviceTypeHint = identity.deviceTypeHint,
+                        macAddress = identity.macAddress,
+                        deviceFingerprint = identity.deviceFingerprint,
+                    ))
+                }
+            }
+        }
+    }
+
+    private suspend fun ssdp(network: Network?, publish: (DiscoveredHost) -> Unit) = coroutineScope {
         val seen = mutableSetOf<String>()
         val slots = Semaphore(4)
         DatagramSocket().use { socket ->
+            runCatching { network?.bindSocket(socket) }
             socket.soTimeout = 150
             val group = InetAddress.getByName("239.255.255.250")
             for (target in listOf("urn:schemas-upnp-org:device:MediaServer:1", "ssdp:all")) {
@@ -244,6 +342,7 @@ class LanDiscoveryServiceImpl(context: Context) : NetworkDiscoveryService {
     }
 
     private suspend fun nsd(
+        network: Network?,
         identityByIp: ConcurrentHashMap<String, DeviceIdentity>,
         publish: (DiscoveredHost) -> Unit,
     ) = coroutineScope {
@@ -260,6 +359,13 @@ class LanDiscoveryServiceImpl(context: Context) : NetworkDiscoveryService {
                 val serviceInfo = resolved.info
                 val serviceName = serviceInfo.serviceName.trim().trimEnd('.').ifBlank { ip }
                 val port = serviceInfo.port
+                // mDNS answers can be cached after a device has left, so check it before listing it.
+                val alive = if (protocol == NetworkProtocol.SMB) {
+                    probeSmbServer(ip, port) { socketOn(network) } != null
+                } else {
+                    isOpen(network, ip, port)
+                }
+                if (!alive) continue
                 val quickHint = when (protocol) {
                     NetworkProtocol.SMB -> "Windows / Samba PC"
                     NetworkProtocol.DLNA -> "DLNA Media Server"

@@ -197,6 +197,7 @@ class NetworkHubViewModel(
                     directoryCache.invalidateHost(profile.id)
                 }
                 profileStore.saveProfile(profile)
+                if (previous != null) movePinnedFolders(previous, profile)
                 updateTabsForProfile(profile.id) { tab ->
                     tab.copy(
                         profile = profile,
@@ -215,6 +216,21 @@ class NetworkHubViewModel(
                 ensureActive()
                 state.update { it.copy(errorMessage = "Could not save host: ${e.message}", isLoading = false) }
             }
+        }
+    }
+
+    /** Pinned paths are relative to the configured share, or start with the share when none is set. */
+    private suspend fun movePinnedFolders(old: NetworkHostProfile, new: NetworkHostProfile) {
+        if (old.protocol != NetworkProtocol.SMB || old.shareName == new.shareName) return
+        for (folder in state.value.favoriteFolders.filter { it.hostId == old.id }) {
+            val full = if (old.shareName.isBlank()) folder.fullPath else "${old.shareName}/${folder.fullPath}"
+            val path = when {
+                new.shareName.isBlank() -> full
+                full.startsWith(new.shareName + "/", ignoreCase = true) -> full.substring(new.shareName.length + 1)
+                else -> continue // another share, or the share root itself: leave the pin as it is
+            }
+            profileStore.deleteFavoriteFolder(folder.id)
+            profileStore.saveFavoriteFolder(folder.copy(id = "${old.id}:$path", fullPath = path))
         }
     }
 

@@ -41,6 +41,7 @@ androidx-media3-effect = { group = "androidx.media3", name = "media3-effect", ve
 androidx-media3-session = { group = "androidx.media3", name = "media3-session", version.ref = "media3" }
 jellyfin-media3-ffmpeg = { group = "org.jellyfin.media3", name = "media3-ffmpeg-decoder", version = "1.8.0+1" }
 
+dcerpc = { group = "com.rapid7.client", name = "dcerpc", version = "0.12.13" }
 smbj = { group = "com.hierynomus", name = "smbj", version.ref = "smbj" }
 commons-net = { group = "commons-net", name = "commons-net", version.ref = "commonsNet" }
 jsch = { group = "com.github.mwiede", name = "jsch", version.ref = "jsch" }

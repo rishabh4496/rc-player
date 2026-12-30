@@ -10,6 +10,7 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.URL
+import java.net.URLConnection
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ThreadLocalRandom
@@ -150,19 +151,19 @@ fun queryNbns(ip: String, timeoutMs: Int = 350): NbnsIdentity? = runCatching {
 }.getOrNull()
 
 fun buildSmb2NegotiateRequest(): ByteArray {
-    val payload = ByteArray(64 + 36 + 10)
+    val payload = ByteArray(64 + 36 + 8)
     SMB2_SIGNATURE.copyInto(payload)
     payload[4] = 64
     payload[12] = 0 // SMB2 NEGOTIATE command
     val body = 64
     payload[body] = 36
-    payload[body + 2] = 5
+    payload[body + 2] = 4
     payload[body + 4] = 1 // signing enabled
     UUID.randomUUID().let { uuid ->
         val parts = uuid.toString().replace("-", "").chunked(2).map { it.toInt(16).toByte() }
         parts.forEachIndexed { index, byte -> payload[body + 12 + index] = byte }
     }
-    val dialects = intArrayOf(0x0202, 0x0210, 0x0300, 0x0302, 0x0311)
+    val dialects = intArrayOf(0x0202, 0x0210, 0x0300, 0x0302)
     dialects.forEachIndexed { index, dialect ->
         payload[body + 36 + index * 2] = dialect.toByte()
         payload[body + 37 + index * 2] = (dialect ushr 8).toByte()
@@ -205,10 +206,22 @@ private fun u16LittleEndian(bytes: ByteArray, offset: Int, end: Int): Int? =
     if (offset < 0 || offset + 2 > end) null
     else (bytes[offset].toInt() and 0xff) or ((bytes[offset + 1].toInt() and 0xff) shl 8)
 
-fun querySmb2ServerGuid(ip: String, port: Int = 445, timeoutMs: Int = 400): String? = runCatching {
-    Socket().use { socket ->
-        socket.connect(InetSocketAddress(ip, port), timeoutMs.coerceAtLeast(1))
-        socket.soTimeout = timeoutMs.coerceAtLeast(1)
+data class SmbProbe(val serverGuid: String?)
+
+/**
+ * Null unless [ip] really answers as an SMB server. An open TCP port is not enough: VPNs, proxies and
+ * some routers accept connections for addresses where no device exists.
+ */
+fun probeSmbServer(
+    ip: String,
+    port: Int = 445,
+    connectTimeoutMs: Int = 600,
+    readTimeoutMs: Int = 1000,
+    newSocket: () -> Socket = ::Socket,
+): SmbProbe? = runCatching {
+    newSocket().use { socket ->
+        socket.connect(InetSocketAddress(ip, port), connectTimeoutMs.coerceAtLeast(1))
+        socket.soTimeout = readTimeoutMs.coerceAtLeast(1)
         socket.getOutputStream().write(buildSmb2NegotiateRequest())
         socket.getOutputStream().flush()
         val input = socket.getInputStream()
@@ -216,13 +229,18 @@ fun querySmb2ServerGuid(ip: String, port: Int = 445, timeoutMs: Int = 400): Stri
         if (!readFully(input, netbios)) return@runCatching null
         val frameLength = ((netbios[1].toInt() and 0xff) shl 16) or
             ((netbios[2].toInt() and 0xff) shl 8) or (netbios[3].toInt() and 0xff)
-        if (frameLength !in 88..65535) return@runCatching null
+        if (netbios[0].toInt() != 0 || frameLength !in 32..65535) return@runCatching null
         val response = ByteArray(4 + frameLength)
         netbios.copyInto(response)
         if (!readFully(input, response, 4, frameLength)) return@runCatching null
-        parseSmb2NegotiateServerGuid(response)
+        val smbHeader = (response[4] == 0xfe.toByte() || response[4] == 0xff.toByte()) &&
+            String(response, 5, 3, Charsets.US_ASCII) == "SMB"
+        if (smbHeader) SmbProbe(parseSmb2NegotiateServerGuid(response)) else null
     }
 }.getOrNull()
+
+fun querySmb2ServerGuid(ip: String, port: Int = 445, timeoutMs: Int = 400): String? =
+    probeSmbServer(ip, port, timeoutMs, timeoutMs)?.serverGuid
 
 private fun readFully(input: InputStream, target: ByteArray, offset: Int = 0, size: Int = target.size): Boolean {
     var cursor = offset
@@ -274,8 +292,13 @@ private fun jsonStringField(json: String, field: String): String? {
     return out.toString()
 }
 
-fun queryRcShareInfo(ip: String, port: Int = 8090, timeoutMs: Int = 400): RcShareInfo? = runCatching {
-    val connection = URL("http://$ip:$port/api/info").openConnection() as HttpURLConnection
+fun queryRcShareInfo(
+    ip: String,
+    port: Int = 8090,
+    timeoutMs: Int = 400,
+    open: (URL) -> URLConnection = URL::openConnection,
+): RcShareInfo? = runCatching {
+    val connection = open(URL("http://$ip:$port/api/info")) as HttpURLConnection
     try {
         connection.connectTimeout = timeoutMs.coerceAtLeast(1)
         connection.readTimeout = timeoutMs.coerceAtLeast(1)

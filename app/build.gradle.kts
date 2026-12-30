@@ -14,8 +14,8 @@ android {
         applicationId = "com.rcplayer.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 5
-        versionName = "0.5.0"
+        versionCode = 6
+        versionName = "0.5.1-beta1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -108,6 +108,7 @@ dependencies {
     implementation(libs.jellyfin.media3.ffmpeg)
 
     implementation(libs.smbj)
+    implementation(libs.dcerpc) // lists a server's shares (SRVSVC)
     implementation(libs.commons.net)
     implementation(libs.jsch)
     implementation(libs.bouncycastle.bcprov)

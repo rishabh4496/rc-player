@@ -83,10 +83,10 @@ class LanDiscoveryParserTest {
 
         assertEquals("00112233-4455-6677-8899-aabbccddeeff", parseSmb2NegotiateServerGuid(response))
         val request = buildSmb2NegotiateRequest()
-        assertEquals(114, request.size)
+        assertEquals(112, request.size)
         assertEquals(0xFE, request[4].toInt() and 0xff)
-        assertArrayEquals(byteArrayOf(0x02, 0x02, 0x10, 0x02, 0x00, 0x03, 0x02, 0x03, 0x11, 0x03),
-            request.copyOfRange(104, 114))
+        assertArrayEquals(byteArrayOf(0x02, 0x02, 0x10, 0x02, 0x00, 0x03, 0x02, 0x03),
+            request.copyOfRange(104, 112))
     }
 
     @Test fun parsesRcShareInfoIdentityFields() {
