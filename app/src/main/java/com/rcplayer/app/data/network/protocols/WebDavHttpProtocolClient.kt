@@ -1,0 +1,242 @@
+package com.rcplayer.app.data.network.protocols
+
+import com.rcplayer.app.core.model.*
+import java.io.*
+import java.net.HttpURLConnection
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.net.URI
+import java.util.Base64
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.SSLSocketFactory
+
+class WebDavHttpProtocolClient {
+    suspend fun listDirectory(profile: NetworkHostProfile, path: String = "") = browse {
+        val directory = URI(profile.httpUri(path).toASCIIString().trimEnd('/') + "/")
+        val auth = profile.authorization()
+        when (profile.protocol) {
+            NetworkProtocol.WEBDAV -> {
+                val xml = propfind(directory, auth)
+                xml.elements("response").toList().mapNotNull {
+                    link(profile, directory, it.value.tag("href"), it.value.hasTag("collection"),
+                        it.value.tag("getcontentlength").toLongOrNull() ?: 0)
+                }
+            }
+            NetworkProtocol.RC_SHARE -> {
+                val videos = if (path.isEmpty()) try {
+                    shareVideos(directory, request(directory.resolve("/api/videos")))
+                } catch (e: HttpFailure) {
+                    if (e.status in listOf(401, 403)) throw e
+                    null
+                } catch (_: IllegalArgumentException) {
+                    null
+                } else null
+                videos ?: html(profile, directory, null)
+            }
+            NetworkProtocol.HTTP -> html(profile, directory, auth)
+            else -> error("Unsupported HTTP protocol")
+        }
+    }
+
+    private fun html(profile: NetworkHostProfile, directory: URI, auth: String?) =
+        Regex("""<a\s+[^>]*?\bhref\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+            .findAll(request(directory, auth)).mapNotNull {
+                link(profile, directory, it.groupValues[1].unescapeXml(), false, 0)
+            }.distinctBy { it.fullPath }.toList()
+
+    private fun link(profile: NetworkHostProfile, directory: URI, href: String, collection: Boolean, size: Long): NetworkEntry? {
+        if (href.isBlank() || href.startsWith('?') || href.startsWith('#')) return null
+        val url = directory.webLink(href) ?: return null
+        if (url.host != directory.host || url.scheme != directory.scheme ||
+            url.toURL().let { if (it.port < 0) it.defaultPort else it.port } != directory.port ||
+            !url.path.startsWith(directory.path)
+        ) return null
+        val name = url.path.removePrefix(directory.path).trimEnd('/')
+        val folder = collection || url.path.endsWith('/')
+        if (name.isEmpty() || name == "." || name == ".." || '/' in name || (!folder && !name.isVideo())) return null
+        val path = url.path.removePrefix(profile.httpUri("").path.trimEnd('/') + "/").trimEnd('/')
+        return NetworkEntry("${profile.id}/$path", name, path, folder, size, if (folder) null else url.toASCIIString())
+    }
+
+    private fun shareVideos(directory: URI, body: String): List<NetworkEntry>? {
+        val root = JsonReader(body).value()
+        val videos = (if (root is Map<*, *>) root["videos"] else root) as? List<*> ?: return null
+        return videos.mapNotNull { row ->
+            val video = row as? Map<*, *> ?: return@mapNotNull null
+            val id = video["id"]?.toString()
+            val href = video["streamUrl"] ?: video["streamUri"] ?: video["url"] ?: video["streamPath"]
+                ?: id?.let { "/stream/" + encodePath(it) } ?: return@mapNotNull null
+            val uri = directory.webLink(href.toString()) ?: return@mapNotNull null
+            val name = video["title"] ?: video["name"] ?: uri.path.substringAfterLast('/')
+            NetworkEntry(id ?: uri.toString(), name.toString(), uri.path, false,
+                video["sizeBytes"].toString().toLongOrNull() ?: 0, uri.toASCIIString(),
+                video["durationMs"].toString().toLongOrNull() ?: 0, video["mimeType"] as? String)
+        }
+    }
+}
+
+internal fun NetworkHostProfile.httpUri(path: String) =
+    URI(if (useHttps) "https" else "http", null, host, port, remotePath(path), null, null)
+
+internal fun NetworkHostProfile.authorization(): String? = if (username.isBlank()) null else
+    "Basic " + Base64.getEncoder().encodeToString("$username:$password".toByteArray())
+
+internal fun URI.webLink(href: String): URI? = runCatching { resolve(href.trim().replace(" ", "%20")) }
+    .getOrNull()?.takeIf { it.scheme in listOf("http", "https") && it.host != null && it.userInfo == null }
+
+private class HttpFailure(val status: Int) : IOException(
+    if (status == 401 || status == 403) "Authentication failed (HTTP $status). Check credentials and access permissions."
+    else "HTTP $status. Check the server address and folder path."
+)
+
+internal fun request(uri: URI, auth: String? = null, soap: String? = null): String {
+    val connection = uri.toURL().openConnection() as HttpURLConnection
+    try {
+        connection.connectTimeout = 8_000
+        connection.readTimeout = 10_000
+        connection.instanceFollowRedirects = auth == null
+        if (auth != null) connection.setRequestProperty("Authorization", auth)
+        if (soap != null) {
+            connection.requestMethod = "POST"
+            connection.setRequestProperty("Content-Type", "text/xml; charset=utf-8")
+            connection.setRequestProperty("SOAPAction", "\"urn:schemas-upnp-org:service:ContentDirectory:1#Browse\"")
+            connection.doOutput = true
+            connection.outputStream.use { it.write(soap.toByteArray()) }
+        }
+        val status = connection.responseCode
+        if (status !in 200..299) throw HttpFailure(status)
+        return connection.inputStream.bufferedReader().use { it.readText() }
+    } finally {
+        connection.disconnect()
+    }
+}
+
+private fun DataInputStream.headerLine(): String = buildString {
+    while (length < 8192) {
+        when (val byte = read()) {
+            -1 -> throw EOFException("Incomplete WebDAV response")
+            10 -> return@buildString
+            13 -> continue
+            else -> append(byte.toChar())
+        }
+    }
+    throw IOException("WebDAV header too long")
+}
+
+// HttpURLConnection rejects PROPFIND on the JVM. An empty request body means allprop (RFC 4918).
+private fun propfind(uri: URI, auth: String?): String = Socket().use { tcp ->
+    tcp.connect(InetSocketAddress(uri.host, uri.port), 8_000)
+    tcp.soTimeout = 10_000
+    val socket = if (uri.scheme == "https") {
+        val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
+        (factory.createSocket(tcp, uri.host, uri.port, true) as SSLSocket).apply {
+            sslParameters = sslParameters.apply { endpointIdentificationAlgorithm = "HTTPS" }
+            startHandshake()
+        }
+    } else tcp
+    socket.use {
+        val headers = buildString {
+            append("PROPFIND ${uri.rawPath} HTTP/1.1\r\nHost: ${uri.rawAuthority}\r\nDepth: 1\r\n")
+            if (auth != null) append("Authorization: $auth\r\n")
+            append("Content-Length: 0\r\nConnection: close\r\n\r\n")
+        }
+        it.getOutputStream().write(headers.toByteArray())
+        val input = DataInputStream(it.getInputStream().buffered())
+        val status = input.headerLine().split(' ').getOrNull(1)?.toIntOrNull() ?: throw IOException("Invalid WebDAV response")
+        if (status !in 200..299) throw HttpFailure(status)
+        val fields = generateSequence { input.headerLine() }.takeWhile(String::isNotEmpty)
+            .associate { line -> line.substringBefore(':').lowercase() to line.substringAfter(':').trim() }
+        val body = ByteArrayOutputStream()
+        fun readBlock(length: Long) {
+            val buffer = ByteArray(8192)
+            var left = length
+            while (left > 0) {
+                val count = minOf(left, buffer.size.toLong()).toInt()
+                input.readFully(buffer, 0, count)
+                body.write(buffer, 0, count)
+                left -= count
+            }
+        }
+        when {
+            fields["transfer-encoding"].equals("chunked", true) -> while (true) {
+                val size = input.headerLine().substringBefore(';').trim().toLong(16)
+                if (size == 0L) break
+                readBlock(size)
+                input.headerLine()
+            }
+            "content-length" in fields -> readBlock(fields.getValue("content-length").toLong())
+            else -> input.copyTo(body)
+        }
+        body.toString("UTF-8")
+    }
+}
+
+// Small JSON reader for the share manifest. Bound recursion for untrusted listings.
+private class JsonReader(private val text: String) {
+    private var index = 0
+    private fun peek(): Char {
+        while (text.getOrNull(index)?.isWhitespace() == true) index++
+        return requireNotNull(text.getOrNull(index))
+    }
+
+    private fun consume(c: Char): Boolean {
+        if (peek() != c) return false
+        index++
+        return true
+    }
+
+    fun value(depth: Int = 0): Any? {
+        require(depth < 32)
+        return when {
+            consume('{') -> {
+                val map = mutableMapOf<String, Any?>()
+                if (!consume('}')) {
+                    do {
+                        val key = string()
+                        require(consume(':'))
+                        map[key] = value(depth + 1)
+                    } while (consume(','))
+                    require(consume('}'))
+                }
+                map
+            }
+            consume('[') -> {
+                val list = mutableListOf<Any?>()
+                if (!consume(']')) {
+                    do { list.add(value(depth + 1)) } while (consume(','))
+                    require(consume(']'))
+                }
+                list
+            }
+            peek() == '"' -> string()
+            else -> {
+                val start = index
+                while (index < text.length && text[index] !in ",]} \r\n\t") index++
+                val token = text.substring(start, index)
+                require(token in listOf("true", "false", "null") || token.toDoubleOrNull() != null)
+                token.takeUnless { it == "null" }
+            }
+        }
+    }
+
+    private fun string(): String = buildString {
+        require(consume('"'))
+        while (true) {
+            val c = requireNotNull(text.getOrNull(index++))
+            if (c == '"') break
+            append(if (c != '\\') c else when (val escape = requireNotNull(text.getOrNull(index++))) {
+                'u' -> {
+                    require(index + 4 <= text.length)
+                    text.substring(index, index + 4).toInt(16).toChar().also { index += 4 }
+                }
+                'n' -> '\n'
+                'r' -> '\r'
+                't' -> '\t'
+                'b' -> '\b'
+                'f' -> '\u000c'
+                '"', '/', '\\' -> escape
+                else -> throw IllegalArgumentException("Invalid JSON escape")
+            })
+        }
+    }
+}

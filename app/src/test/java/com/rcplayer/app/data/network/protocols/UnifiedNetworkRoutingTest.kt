@@ -1,0 +1,105 @@
+package com.rcplayer.app.data.network.protocols
+
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSource
+import com.rcplayer.app.core.model.*
+import com.rcplayer.app.data.smb.SmbRepositoryImpl
+import com.rcplayer.app.data.smb.SmbjClientAdapter
+import org.junit.Assert.*
+import org.junit.Test
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
+
+@androidx.annotation.OptIn(UnstableApi::class)
+class UnifiedNetworkRoutingTest {
+    private val repository = UnifiedNetworkRepository(SmbRepositoryImpl(SmbjClientAdapter()))
+    private val entry = NetworkEntry("1", "a.mp4", "TV shows/a+#%?.mp4", false, 98, "http://host/live")
+
+    @Test fun profileUrisRoundTripAndPreserveMetadata() {
+        for ((protocol, scheme) in mapOf(
+            NetworkProtocol.SMB to "smb", NetworkProtocol.HTTP to "rchttp", NetworkProtocol.WEBDAV to "rchttp",
+            NetworkProtocol.FTP to "rcftp", NetworkProtocol.SFTP to "rcsftp",
+        )) {
+            val host = NetworkHostProfile("my id", "Test", protocol, "host", username = "me", password = "secret")
+            val item = repository.toVideoItem(host, entry)
+            assertEquals("$scheme://my%20id/TV%20shows/a%2B%23%25%3F.mp4", item.uri)
+            assertEquals(Triple(scheme, host.id, entry.fullPath), parseProfileUri(item.uri))
+            assertEquals(host.id, item.smbShareId)
+            assertEquals(98L, item.sizeBytes)
+            assertEquals(if (protocol == NetworkProtocol.SMB) MediaSourceType.SMB else MediaSourceType.NETWORK, item.sourceType)
+        }
+        assertNull(parseProfileUri("rcftp:///missing"))
+        assertNull(parseProfileUri("rchttp://id/%zz"))
+    }
+
+    @Test fun publicStreamsStayDirect() {
+        for (protocol in listOf(NetworkProtocol.DLNA, NetworkProtocol.HTTP, NetworkProtocol.RC_SHARE)) {
+            val host = NetworkHostProfile("id", "Test", protocol, "host")
+            val item = repository.toVideoItem(host, entry)
+            assertEquals(entry.streamUri, item.uri)
+            assertEquals(MediaSourceType.NETWORK, item.sourceType)
+            assertEquals("id", item.smbShareId)
+            assertNull(parseProfileUri(item.uri))
+        }
+    }
+
+    @Test fun anonymousFtpSeeksBeforeRetrievingAndClosesControlConnection() {
+        val loopback = InetAddress.getByName("127.0.0.1")
+        ServerSocket(0, 1, loopback).use { control ->
+            ServerSocket(0, 1, loopback).use { data ->
+                control.soTimeout = 5000
+                data.soTimeout = 5000
+                val commands = CompletableFuture.supplyAsync {
+                    control.accept().use { socket ->
+                        socket.soTimeout = 5000
+                        val input = socket.getInputStream().bufferedReader()
+                        val output = socket.getOutputStream().bufferedWriter()
+                        fun reply(line: String) {
+                            output.write(line + "\r\n")
+                            output.flush()
+                        }
+                        reply("220 Ready")
+                        val seen = mutableListOf<String>()
+                        while (true) {
+                            val command = input.readLine() ?: break
+                            seen.add(command)
+                            when (command) {
+                                "USER anonymous" -> reply("230 Welcome")
+                                "TYPE I" -> reply("200 Binary")
+                                "PASV" -> reply("227 Passive (127,0,0,1,${data.localPort / 256},${data.localPort % 256})")
+                                "REST 3" -> reply("350 Restart accepted")
+                                "RETR /films/a.mp4" -> {
+                                    reply("150 Opening stream")
+                                    data.accept().use { it.getOutputStream().write("def".toByteArray()) }
+                                    reply("226 Complete")
+                                }
+                                else -> reply("500 Unexpected command")
+                            }
+                        }
+                        seen
+                    }
+                }
+                val profile = NetworkHostProfile("id", "Test", NetworkProtocol.FTP, "127.0.0.1", control.localPort)
+                FtpConnection().use { ftp ->
+                    ftp.connect(profile)
+                    ftp.retrieve("/films/a.mp4", 3).use { assertEquals("def", it.reader().readText()) }
+                }
+                assertEquals(listOf("USER anonymous", "TYPE I", "PASV", "REST 3", "RETR /films/a.mp4"),
+                    commands.get(6, TimeUnit.SECONDS))
+            }
+        }
+    }
+
+    @Test fun selectsActualDataSourcesByScheme() {
+        val smb = FtpDataSource { null }
+        val default = SftpDataSource { null }
+        val factory = UnifiedNetworkDataSourceFactory({ null }, DataSource.Factory { smb }, DataSource.Factory { default })
+        assertSame(smb, factory.sourceFor("smb"))
+        assertTrue(factory.sourceFor("rcftp") is FtpDataSource)
+        assertTrue(factory.sourceFor("rcsftp") is SftpDataSource)
+        assertTrue(factory.sourceFor("rchttp") is AuthHttpDataSource)
+        for (scheme in listOf("http", "https", "content", "file")) assertSame(default, factory.sourceFor(scheme))
+    }
+}

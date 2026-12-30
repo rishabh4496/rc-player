@@ -1,0 +1,92 @@
+package com.rcplayer.app.data.network.protocols
+
+import com.rcplayer.app.core.contracts.NetworkBrowserRepository
+import com.rcplayer.app.core.contracts.SmbRepository
+import com.rcplayer.app.core.model.*
+import com.rcplayer.app.core.model.NetworkProtocol.*
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.IOException
+import java.net.URI
+import java.net.URLEncoder
+
+class UnifiedNetworkRepository(
+    private val smbRepository: SmbRepository,
+    private val http: WebDavHttpProtocolClient = WebDavHttpProtocolClient(),
+    private val dlna: DlnaProtocolClient = DlnaProtocolClient(),
+    private val ftp: FtpProtocolClient = FtpProtocolClient(),
+    private val sftp: SftpProtocolClient = SftpProtocolClient(),
+) : NetworkBrowserRepository {
+    override suspend fun testConnection(profile: NetworkHostProfile): Result<Unit> =
+        if (profile.protocol == SMB) smbRepository.testConnection(profile.toSmbShareConfig())
+        else listDirectory(profile).map { Unit }
+
+    override suspend fun listDirectory(profile: NetworkHostProfile, path: String) = when (profile.protocol) {
+        SMB -> smbRepository.listDirectory(profile.toSmbShareConfig(), path).map { entries ->
+            entries.map {
+                NetworkEntry(smbRepository.buildSmbUri(profile.id, it.fullPath), it.name, it.fullPath,
+                    it.isDirectory, it.sizeBytes, itemCountHint = it.itemCountHint)
+            }
+        }
+        DLNA -> dlna.listDirectory(profile, path)
+        WEBDAV, HTTP, RC_SHARE -> http.listDirectory(profile, path)
+        FTP -> ftp.listDirectory(profile, path)
+        SFTP -> sftp.listDirectory(profile, path)
+    }
+
+    override fun toVideoItem(profile: NetworkHostProfile, entry: NetworkEntry): VideoItem {
+        if (profile.protocol == SMB) {
+            return smbRepository.toVideoItem(profile.toSmbShareConfig(),
+                SmbEntry(entry.name, entry.fullPath, entry.isDirectory, entry.sizeBytes, entry.itemCountHint))
+                .copy(durationMs = entry.durationMs)
+        }
+        val scheme = when (profile.protocol) {
+            FTP -> "rcftp"
+            SFTP -> "rcsftp"
+            WEBDAV -> "rchttp"
+            HTTP -> if (profile.username.isNotBlank()) "rchttp" else null
+            else -> null
+        }
+        val uri = if (scheme != null) "$scheme://${encode(profile.id)}/${encodePath(entry.fullPath)}"
+            else entry.streamUri ?: profile.httpUri(entry.fullPath).toASCIIString()
+        return VideoItem(
+            id = uri, title = entry.name, uri = uri, sourceType = MediaSourceType.NETWORK,
+            smbShareId = profile.id, sizeBytes = entry.sizeBytes, durationMs = entry.durationMs,
+            folderPath = entry.fullPath.substringBeforeLast('/', ""),
+        )
+    }
+}
+
+fun parseProfileUri(uri: String): Triple<String, String, String>? {
+    val parsed = runCatching { URI(uri) }.getOrNull() ?: return null
+    val scheme = parsed.scheme?.lowercase() ?: return null
+    if (scheme !in setOf("smb", "rcftp", "rcsftp", "rchttp") || parsed.query != null ||
+        parsed.fragment != null || parsed.authority.isNullOrBlank() || parsed.path.isNullOrEmpty()
+    ) return null
+    return Triple(scheme, parsed.authority, parsed.path.removePrefix("/"))
+}
+
+private fun encode(value: String) = URLEncoder.encode(value, "UTF-8").replace("+", "%20")
+internal fun encodePath(path: String) = path.trimStart('/').split('/').joinToString("/") { encode(it) }
+internal fun NetworkHostProfile.remotePath(path: String) =
+    "/" + listOf(basePath.trim('/'), path.trimStart('/')).filter { it.isNotEmpty() }.joinToString("/")
+
+private val videos = setOf("mp4", "mkv", "webm", "mov", "avi", "ts", "m2ts", "m4v", "3gp", "flv", "wmv")
+internal fun String.isVideo() = substringAfterLast('.', "").lowercase() in videos
+
+internal suspend fun browse(block: () -> List<NetworkEntry>): Result<List<NetworkEntry>> = withContext(Dispatchers.IO) {
+    try {
+        Result.success(block().sortedWith(compareByDescending<NetworkEntry> { it.isDirectory }
+            .thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }))
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        val message = when (e) {
+            is java.net.SocketTimeoutException, is java.net.UnknownHostException, is java.net.ConnectException ->
+                "Host unreachable. Check the address, port and Wi-Fi connection."
+            else -> e.message ?: "Unable to list this folder. Check the network profile."
+        }
+        Result.failure(IOException(message, e))
+    }
+}
