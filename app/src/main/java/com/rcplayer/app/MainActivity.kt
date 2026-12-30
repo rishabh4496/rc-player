@@ -15,18 +15,24 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.rcplayer.app.core.model.HdrFormat
+import com.rcplayer.app.core.model.HdrUiState
 import com.rcplayer.app.core.model.OrientationPreference
 import com.rcplayer.app.core.model.PlayerSettings
 import com.rcplayer.app.platform.RcShortcutsManager
+import com.rcplayer.app.player.RcMediaSessionService
 import com.rcplayer.app.ui.navigation.RcNavHost
 import com.rcplayer.app.ui.theme.RcPlayerTheme
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 class MainActivity : ComponentActivity() {
     private val container get() = (application as RcPlayerApplication).container
@@ -81,7 +87,6 @@ class MainActivity : ComponentActivity() {
             val settings by container.settingsStore.settingsFlow.collectAsStateWithLifecycle(
                 initialValue = PlayerSettings(),
             )
-            val playbackState by container.playbackEngine.stateFlow.collectAsStateWithLifecycle()
             val playerVisible = playerVisibleState
             backgroundAudioAllowed = settings.backgroundAudioEnabled
 
@@ -89,25 +94,10 @@ class MainActivity : ComponentActivity() {
                 applyOrientationPreference(settings.orientationPreference, playerVisible)
             }
 
-            LaunchedEffect(playbackState.hdrUiState, playerVisible) {
-                val hdrActive = playerVisible &&
-                    playbackState.hdrUiState.deviceSupportsHdr &&
-                    playbackState.hdrUiState.activeFormat != HdrFormat.SDR
-                window.colorMode = if (hdrActive) {
-                    ActivityInfo.COLOR_MODE_HDR
-                } else {
-                    ActivityInfo.COLOR_MODE_DEFAULT
-                }
-            }
-
-            LaunchedEffect(playbackState.isPlaying, playerVisible) {
-                if (playerVisible && playbackState.isPlaying) {
-                    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                } else {
-                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                }
-                updateAutoPipParams(playerVisible && playbackState.isPlaying)
-            }
+            PlaybackWindowEffects(
+                playerVisible = playerVisible,
+                backgroundAudioEnabled = settings.backgroundAudioEnabled,
+            )
 
             RcPlayerTheme(themeId = settings.themeId, uiStyle = settings.uiStyle) {
                 RcNavHost(
@@ -151,13 +141,50 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    @Composable
+    private fun PlaybackWindowEffects(playerVisible: Boolean, backgroundAudioEnabled: Boolean) {
+        val hdrFlow = remember(container) {
+            container.playbackEngine.stateFlow.map { it.hdrUiState }.distinctUntilChanged()
+        }
+        val playingFlow = remember(container) {
+            container.playbackEngine.stateFlow.map { it.isPlaying }.distinctUntilChanged()
+        }
+        val hdrUiState by hdrFlow.collectAsStateWithLifecycle(initialValue = HdrUiState.sdrFallback())
+        val isPlaying by playingFlow.collectAsStateWithLifecycle(initialValue = false)
+
+        LaunchedEffect(hdrUiState, playerVisible) {
+            val hdrActive = playerVisible &&
+                hdrUiState.deviceSupportsHdr &&
+                hdrUiState.activeFormat != HdrFormat.SDR
+            window.colorMode = if (hdrActive) {
+                ActivityInfo.COLOR_MODE_HDR
+            } else {
+                ActivityInfo.COLOR_MODE_DEFAULT
+            }
+        }
+
+        LaunchedEffect(isPlaying, playerVisible, backgroundAudioEnabled) {
+            if (playerVisible && isPlaying) {
+                window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            } else {
+                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            }
+            updateAutoPipParams(playerVisible && isPlaying)
+            // Start foreground MediaSessionService while app is visible (API 31+ forbids background FGS starts).
+            if (isPlaying && backgroundAudioEnabled) {
+                RcMediaSessionService.ensureRunning(this@MainActivity)
+            } else if (!isPlaying) {
+                RcMediaSessionService.stopIfIdle(this@MainActivity)
+            }
+        }
+    }
+
     override fun onStop() {
         super.onStop()
-        if (!isInPictureInPictureMode &&
-            !backgroundAudioAllowed &&
-            container.playbackEngine.stateFlow.value.isPlaying
-        ) {
+        val isPlaying = container.playbackEngine.stateFlow.value.isPlaying
+        if (!isInPictureInPictureMode && isPlaying && !backgroundAudioAllowed) {
             container.playbackEngine.playPause()
+            RcMediaSessionService.stopIfIdle(this)
         }
     }
 

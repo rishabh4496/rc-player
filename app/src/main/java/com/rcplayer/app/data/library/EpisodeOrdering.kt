@@ -32,24 +32,30 @@ object EpisodeOrdering {
         if (base.isBlank()) return null
 
         seasonEpisodePattern.find(base)?.let { match ->
+            val showKey = normalizeShowKey(match.groupValues[1])
+            if (showKey.isBlank()) return null
             return EpisodeKey(
-                showKey = normalizeShowKey(match.groupValues[1]),
+                showKey = showKey,
                 season = match.groupValues[2].toInt(),
                 episode = match.groupValues[3].toInt(),
             )
         }
 
         crossPattern.find(base)?.let { match ->
+            val showKey = normalizeShowKey(match.groupValues[1])
+            if (showKey.isBlank()) return null
             return EpisodeKey(
-                showKey = normalizeShowKey(match.groupValues[1]),
+                showKey = showKey,
                 season = match.groupValues[2].toInt(),
                 episode = match.groupValues[3].toInt(),
             )
         }
 
         epWordPattern.find(base)?.let { match ->
+            val showKey = normalizeShowKey(match.groupValues[1])
+            if (showKey.isBlank()) return null
             return EpisodeKey(
-                showKey = normalizeShowKey(match.groupValues[1]),
+                showKey = showKey,
                 season = 1,
                 episode = match.groupValues[2].toInt(),
             )
@@ -58,8 +64,10 @@ object EpisodeOrdering {
         dashNumberPattern.find(base)?.let { match ->
             val episode = match.groupValues[2].toInt()
             if (episode in 1900..2099) return null
+            val showKey = normalizeShowKey(match.groupValues[1])
+            if (showKey.isBlank()) return null
             return EpisodeKey(
-                showKey = normalizeShowKey(match.groupValues[1]),
+                showKey = showKey,
                 season = 1,
                 episode = episode,
             )

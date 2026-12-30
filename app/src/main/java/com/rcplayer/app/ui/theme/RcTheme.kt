@@ -8,6 +8,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import com.rcplayer.app.core.contracts.LocalRcPalette
 import com.rcplayer.app.core.contracts.LocalRcStyle
@@ -18,13 +19,14 @@ import com.rcplayer.app.core.model.RcUiStyle
 
 @Composable
 fun rememberThemePalette(themeId: RcThemeId): RcPalette {
-    val dynamicScheme = if (themeId == RcThemeId.MATERIAL_YOU && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        dynamicDarkColorScheme(LocalContext.current)
-    } else {
-        null
-    }
-    return remember(themeId, dynamicScheme) {
-        if (dynamicScheme != null) paletteFromDynamicScheme(dynamicScheme) else paletteFor(themeId)
+    val context = LocalContext.current
+    val uiMode = LocalConfiguration.current.uiMode
+    return remember(themeId, context, uiMode) {
+        if (themeId == RcThemeId.MATERIAL_YOU && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            paletteFromDynamicScheme(dynamicDarkColorScheme(context))
+        } else {
+            paletteFor(themeId)
+        }
     }
 }
 

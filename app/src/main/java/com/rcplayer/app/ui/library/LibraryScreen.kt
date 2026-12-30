@@ -39,6 +39,7 @@ import com.rcplayer.app.core.model.MediaSourceType
 import com.rcplayer.app.core.model.VideoItem
 import com.rcplayer.app.ui.adaptive.rememberDeviceLayoutProfile
 import com.rcplayer.app.ui.components.RcBrandLogo
+import com.rcplayer.app.ui.components.rcFocusableRing
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -75,6 +76,7 @@ internal fun MediaCard(
     val fill = (if (highlighted) p.cardElevated else p.card).copy(alpha = s.cardAlpha)
     Column(
         modifier
+            .rcFocusableRing(s.cardCornerRadius, addFocusable = false)
             .clip(shape)
             .background(fill)
             .border(s.cardBorderWidth, border, shape)
@@ -211,11 +213,11 @@ fun HomeLibraryScreen(
                 }
             }
         }
-        val showFolders = !searching && state.folderViewEnabled && state.selectedFolder == null
-        val showFolderBreadcrumb = !searching && state.folderViewEnabled && state.selectedFolder != null
-        if (showFolderBreadcrumb) {
-            val folderName = state.folders.firstOrNull { it.path == state.selectedFolder }?.displayName
-                ?: state.selectedFolder!!.substringAfterLast('/').substringAfterLast('\\').ifBlank { "Root" }
+        val activeFolder = state.selectedFolder
+        val showFolders = !searching && state.folderViewEnabled && activeFolder == null
+        if (!searching && state.folderViewEnabled && activeFolder != null) {
+            val folderName = state.folders.firstOrNull { it.path == activeFolder }?.displayName
+                ?: activeFolder.substringAfterLast('/').substringAfterLast('\\').ifBlank { "Root" }
             fullRow {
                 Row(
                     Modifier

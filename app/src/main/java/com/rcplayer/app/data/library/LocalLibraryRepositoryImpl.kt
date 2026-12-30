@@ -60,19 +60,29 @@ class LocalLibraryRepositoryImpl(
 
     private fun queryVideos(): List<VideoItem> {
         val collection = Media.EXTERNAL_CONTENT_URI
-        val columns = arrayOf(Media._ID, Media.DISPLAY_NAME, Media.SIZE, Media.DURATION, Media.WIDTH, Media.HEIGHT)
+        val columns = arrayOf(
+            Media._ID,
+            Media.DISPLAY_NAME,
+            Media.SIZE,
+            Media.DURATION,
+            Media.WIDTH,
+            Media.HEIGHT,
+            Media.BUCKET_DISPLAY_NAME,
+        )
         return contentResolver.query(collection, columns, null, null, "${Media.DATE_ADDED} DESC")?.use { cursor ->
             buildList {
                 while (cursor.moveToNext()) {
                     val uri = ContentUris.withAppendedId(collection, cursor.getLong(0)).toString()
                     val width = cursor.getInt(4)
                     val height = cursor.getInt(5)
+                    val bucket = cursor.getString(6)?.trim()?.takeIf { it.isNotEmpty() }
                     add(
                         VideoItem(
                             id = uri, title = cursor.getString(1) ?: uri, uri = uri,
                             sourceType = MediaSourceType.LOCAL, sizeBytes = cursor.getLong(2),
                             durationMs = cursor.getLong(3),
                             resolutionLabel = if (width > 0 && height > 0) "${width}x$height" else null,
+                            folderPath = bucket,
                         ),
                     )
                 }

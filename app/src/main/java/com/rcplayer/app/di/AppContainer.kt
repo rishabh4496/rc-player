@@ -27,14 +27,17 @@ import com.rcplayer.app.data.smb.SmbDataSourceFactory
 import com.rcplayer.app.data.smb.SmbPrefetchCache
 import com.rcplayer.app.data.smb.SmbRepositoryImpl
 import com.rcplayer.app.data.smb.SmbjClientAdapter
+import com.rcplayer.app.data.subtitles.OnlineSubtitleSearchClient
 import com.rcplayer.app.platform.RcShortcutsManager
 import com.rcplayer.app.player.AndroidHdrCapabilityChecker
+import com.rcplayer.app.player.RcMediaSessionService
 import com.rcplayer.app.player.RcPlaybackEngine
 import com.rcplayer.app.ui.lab.PictureLabViewModel
 import com.rcplayer.app.ui.library.LibraryViewModel
 import com.rcplayer.app.ui.network.NetworkHubViewModel
 import com.rcplayer.app.ui.player.PlayerViewModel
 import com.rcplayer.app.ui.smb.SmbBrowserViewModel
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -51,7 +54,8 @@ import java.util.concurrent.atomic.AtomicReference
 @OptIn(UnstableApi::class)
 class AppContainer(appContext: Context) {
     private val context = appContext.applicationContext
-    val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val exceptionHandler = CoroutineExceptionHandler { _, _ -> }
+    val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + exceptionHandler)
 
     val settingsStore = SettingsStoreImpl(context)
     val networkProfileStore = NetworkProfileStoreImpl(
@@ -99,6 +103,7 @@ class AppContainer(appContext: Context) {
     val thumbnailProvider = ThumbnailCacheManager(context)
     val hdrCapabilityChecker = AndroidHdrCapabilityChecker(context)
     val aiModelManager = AiModelManagerImpl(context, appScope)
+    val onlineSubtitleSearchService = OnlineSubtitleSearchClient(context)
 
     val playlistManager = PlaylistManager(
         onNextItemChanged = { nextItem -> scheduleNextSmbPrefetch(nextItem) },
@@ -146,6 +151,7 @@ class AppContainer(appContext: Context) {
         settingsStore = settingsStore,
         scope = appScope,
         aiModelManager = aiModelManager,
+        onlineSubtitleService = onlineSubtitleSearchService,
     )
 
     val pictureLabViewModel = PictureLabViewModel(
@@ -186,6 +192,24 @@ class AppContainer(appContext: Context) {
                     } else {
                         scheduleNextSmbPrefetch(playlistManager.peekNext())
                     }
+                }
+        }
+        appScope.launch {
+            settingsStore.settingsFlow
+                .map { Triple(it.decoderMode, it.eqPreset, it.eqBandLevelsMb) }
+                .distinctUntilChanged()
+                .collect { (decoder, eqPreset, eqBands) ->
+                    playbackEngine.setDecoderMode(decoder)
+                    playbackEngine.setEqPreset(eqPreset, eqBands)
+                }
+        }
+        appScope.launch {
+            settingsStore.settingsFlow
+                .map { Pair(it.audioDelayMs, it.subtitleDelayMs) }
+                .distinctUntilChanged()
+                .collect { (audioDelay, subDelay) ->
+                    playbackEngine.setAudioDelayMs(audioDelay)
+                    playbackEngine.setSubtitleDelayMs(subDelay)
                 }
         }
         appScope.launch {
@@ -289,7 +313,7 @@ class AppContainer(appContext: Context) {
                     } else {
                         item
                     }
-                    mediaLibraryRepository.recordPlayback(updatedItem, pos)
+                    runCatching { mediaLibraryRepository.recordPlayback(updatedItem, pos) }
                 }
             }
         }
@@ -332,6 +356,7 @@ class AppContainer(appContext: Context) {
         prefetchJob?.cancel()
         discoveryService.stopScan()
         localShareServer.stop()
+        RcMediaSessionService.stopIfIdle(context)
         appScope.cancel()
         smbPrefetchCache.clear()
         playbackEngine.release()

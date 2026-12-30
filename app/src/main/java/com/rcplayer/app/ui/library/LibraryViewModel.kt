@@ -104,13 +104,14 @@ class LibraryViewModel(
                 )
             }
             .sortedBy { it.displayName.lowercase() }
-        val activeFolder = selectedFolder?.takeIf { folderViewEnabled }
+        val query = searchQuery.trim()
+        val activeFolder = selectedFolder?.takeIf { folderViewEnabled && query.isEmpty() }
         val folderScoped = if (activeFolder != null) {
             videos.filter { normalizeFolderPath(it.folderPath) == activeFolder }
         } else {
             videos
         }
-        val matches = folderScoped.filter { it.title.contains(searchQuery.trim(), ignoreCase = true) }
+        val matches = folderScoped.filter { it.title.contains(query, ignoreCase = true) }
         return copy(
             localVideos = if (sortByName) matches.sortedBy { it.title.lowercase() } else matches,
             totalLocalVideoCount = videos.size,
