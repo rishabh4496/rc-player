@@ -9,6 +9,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -24,8 +27,10 @@ import com.rcplayer.app.core.contracts.RcTheme
 import com.rcplayer.app.core.model.SmbShareConfig
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalHapticFeedback
 import com.rcplayer.app.core.model.MediaSourceType
 import com.rcplayer.app.core.model.VideoItem
 import com.rcplayer.app.ui.adaptive.rememberDeviceLayoutProfile
@@ -86,6 +91,7 @@ internal fun PlaybackActions(play: () -> Unit, enqueue: () -> Unit) {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeLibraryScreen(
     viewModel: LibraryViewModel,
@@ -96,9 +102,29 @@ fun HomeLibraryScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val p = RcTheme.palette
+    val haptics = LocalHapticFeedback.current
+    val pullToRefreshState = rememberPullToRefreshState()
     var searching by rememberSaveable { mutableStateOf(state.searchQuery.isNotEmpty()) }
     LaunchedEffect(viewModel) { viewModel.refresh() }
-    MediaGrid(modifier) {
+    PullToRefreshBox(
+        isRefreshing = state.isRefreshing,
+        onRefresh = {
+            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+            viewModel.refresh()
+        },
+        modifier = modifier.fillMaxSize(),
+        state = pullToRefreshState,
+        indicator = {
+            PullToRefreshDefaults.Indicator(
+                state = pullToRefreshState,
+                isRefreshing = state.isRefreshing,
+                modifier = Modifier.align(Alignment.TopCenter),
+                containerColor = p.cardElevated,
+                color = p.accent,
+            )
+        },
+    ) {
+        MediaGrid(Modifier.fillMaxSize()) {
         fullRow {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 RcBrandLogo(size = 38.dp)
@@ -189,6 +215,7 @@ fun HomeLibraryScreen(
             }
         } else {
             videoRows(state.localVideos, state, viewModel, onOpenPlayer, recent = false)
+        }
         }
     }
 }

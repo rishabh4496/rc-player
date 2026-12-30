@@ -423,6 +423,13 @@ private fun Options(state: SettingsLabUiState, vm: PictureLabViewModel, manage: 
         )
         Toggle("SMB Next-Video Prefetch", "4 MB read-ahead buffer", settings.smbPrefetchEnabled, vm::setSmbPrefetchEnabled)
         Toggle("Timeline Scrub Previews", "Show a frame while dragging", settings.scrubPreviewEnabled, vm::setScrubPreviewEnabled)
+        SubtitleSizeRow(settings.subtitleSize, vm::selectSubtitleSize)
+        Toggle(
+            "Background Audio Playback",
+            "Keep audio playing when minimized",
+            settings.backgroundAudioEnabled,
+            vm::setBackgroundAudioEnabled,
+        )
         Row(
             Modifier
                 .fillMaxWidth()
@@ -502,6 +509,67 @@ private fun <T> Choice(title: String, detail: String, items: List<T>, label: (T)
                     expanded = false
                     select(item)
                 })
+            }
+        }
+    }
+    HorizontalDivider(color = p.border)
+}
+
+@Composable
+private fun SubtitleSizeRow(selected: SubtitleSizePreset, onSelect: (SubtitleSizePreset) -> Unit) {
+    val p = RcTheme.palette
+    val s = RcTheme.style
+    val pillShape = RoundedCornerShape(s.buttonCornerRadius)
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "Subtitle Size",
+                Modifier.weight(1f),
+                color = p.textPrimary,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                "${selected.label} · ${selected.textSizeSp.roundToInt()}sp",
+                color = p.accent,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+            )
+        }
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            SubtitleSizePreset.entries.forEach { preset ->
+                val isSelected = preset == selected
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .clip(pillShape)
+                        .background(if (isSelected) p.accent.copy(alpha = 0.16f) else p.cardElevated)
+                        .border(
+                            if (isSelected) 1.25.dp else s.cardBorderWidth,
+                            if (isSelected) p.accent else p.border,
+                            pillShape,
+                        )
+                        .selectable(isSelected, role = Role.RadioButton) { onSelect(preset) }
+                        .padding(vertical = 7.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        preset.label,
+                        color = if (isSelected) p.accent else p.textPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
     }

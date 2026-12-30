@@ -12,6 +12,7 @@ import com.rcplayer.app.core.model.OrientationPreference
 import com.rcplayer.app.core.model.PlayerSettings
 import com.rcplayer.app.core.model.RcThemeId
 import com.rcplayer.app.core.model.RcUiStyle
+import com.rcplayer.app.core.model.SubtitleSizePreset
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -128,6 +129,14 @@ class PictureLabViewModel(
 
     fun setScrubPreviewEnabled(enabled: Boolean) {
         scope.launch { settingsStore.setScrubPreviewEnabled(enabled) }
+    }
+
+    fun selectSubtitleSize(preset: SubtitleSizePreset) {
+        scope.launch { settingsStore.setSubtitleSize(preset) }
+    }
+
+    fun setBackgroundAudioEnabled(enabled: Boolean) {
+        scope.launch { settingsStore.setBackgroundAudioEnabled(enabled) }
     }
 
     fun selectAiModel(modelId: String?) {
