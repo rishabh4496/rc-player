@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.*
 import org.junit.Assert.*
 import org.junit.Test
+import java.io.File
 
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class PlayerViewModelTest {
@@ -21,6 +22,34 @@ class PlayerViewModelTest {
         }
         override suspend fun setBackgroundAudioEnabled(enabled: Boolean) {
             memorySettings.settingsFlow.value = memorySettings.settingsFlow.value.copy(backgroundAudioEnabled = enabled)
+        }
+        override suspend fun setDecoderMode(mode: DecoderMode) {
+            memorySettings.settingsFlow.value = memorySettings.settingsFlow.value.copy(decoderMode = mode)
+        }
+        override suspend fun setEqPreset(preset: EqPreset, bandLevelsMb: List<Int>) {
+            memorySettings.settingsFlow.value = memorySettings.settingsFlow.value.copy(
+                eqPreset = preset,
+                eqBandLevelsMb = bandLevelsMb,
+            )
+        }
+        override suspend fun setAudioDelayMs(delayMs: Int) {
+            memorySettings.settingsFlow.value = memorySettings.settingsFlow.value.copy(audioDelayMs = delayMs)
+        }
+        override suspend fun setSubtitleDelayMs(delayMs: Int) {
+            memorySettings.settingsFlow.value = memorySettings.settingsFlow.value.copy(subtitleDelayMs = delayMs)
+        }
+        override suspend fun setSubtitleStyle(
+            textColorArgb: Long,
+            bgOpacity: Float,
+            edgeOutline: Boolean,
+            verticalOffsetFraction: Float,
+        ) {
+            memorySettings.settingsFlow.value = memorySettings.settingsFlow.value.copy(
+                subtitleTextColorArgb = textColorArgb,
+                subtitleBgOpacity = bgOpacity,
+                subtitleEdgeOutline = edgeOutline,
+                subtitleVerticalOffsetFraction = verticalOffsetFraction,
+            )
         }
     }
     private val playlist = object : PlaylistController {
@@ -47,6 +76,10 @@ class PlayerViewModelTest {
         var audioBoostDb: Int? = null
         var abLoop: Pair<Long?, Long?>? = null
         var externalSubtitleUri: String? = null
+        var appliedDecoderMode: DecoderMode? = null
+        var appliedEq: Pair<EqPreset, List<Int>>? = null
+        var appliedAudioDelayMs: Int? = null
+        var appliedSubtitleDelayMs: Int? = null
         private fun update(change: PlaybackState.() -> PlaybackState) {
             stateFlow.value = stateFlow.value.change()
         }
@@ -78,6 +111,22 @@ class PlayerViewModelTest {
         override fun loadExternalSubtitle(uri: String, mimeType: String?) {
             externalSubtitleUri = uri
             update { copy(externalSubtitleUri = uri) }
+        }
+        override fun setDecoderMode(mode: DecoderMode) {
+            appliedDecoderMode = mode
+            update { copy(decoderMode = mode) }
+        }
+        override fun setEqPreset(preset: EqPreset, bandLevelsMb: List<Int>) {
+            appliedEq = preset to bandLevelsMb
+            update { copy(eqPreset = preset, eqBandLevelsMb = bandLevelsMb) }
+        }
+        override fun setAudioDelayMs(delayMs: Int) {
+            appliedAudioDelayMs = delayMs
+            update { copy(audioDelayMs = delayMs) }
+        }
+        override fun setSubtitleDelayMs(delayMs: Int) {
+            appliedSubtitleDelayMs = delayMs
+            update { copy(subtitleDelayMs = delayMs) }
         }
         override fun setHdrPreference(preference: HdrModePreference) = error("unused")
         override fun setAiEnhancement(model: AiModelSpec?, shaderSource: String?, strengthPercent: Int) = Unit
@@ -288,5 +337,107 @@ class PlayerViewModelTest {
 
         assertFalse(vm.uiState.value.sleepTimerEndOfVideo)
         assertFalse(engine.stateFlow.value.isPlaying)
+    }
+
+    @Test fun decoderModeUpdatesEngineAndPersistsSetting() = runTest {
+        val vm = player()
+
+        vm.setDecoderMode(DecoderMode.SOFTWARE_FFMPEG)
+        runCurrent()
+
+        assertEquals(DecoderMode.SOFTWARE_FFMPEG, engine.appliedDecoderMode)
+        assertEquals(DecoderMode.SOFTWARE_FFMPEG, engine.stateFlow.value.decoderMode)
+        assertEquals(DecoderMode.SOFTWARE_FFMPEG, memorySettings.settingsFlow.value.decoderMode)
+    }
+
+    @Test fun eqPresetAndBandEditApplyAndPersistFiveBandLevels() = runTest {
+        val vm = player()
+
+        vm.selectEqPreset(EqPreset.CINEMA)
+        runCurrent()
+        assertEquals(EqPreset.CINEMA to EqPreset.CINEMA.bandLevelsMb, engine.appliedEq)
+        assertEquals(EqPreset.CINEMA, memorySettings.settingsFlow.value.eqPreset)
+
+        vm.setEqBand(2, 725)
+        runCurrent()
+        val expectedBands = listOf(350, 150, 600, 200, 300)
+        assertEquals(EqPreset.CUSTOM to expectedBands, engine.appliedEq)
+        assertEquals(expectedBands, engine.stateFlow.value.eqBandLevelsMb)
+        assertEquals(EqPreset.CUSTOM, memorySettings.settingsFlow.value.eqPreset)
+        assertEquals(expectedBands, memorySettings.settingsFlow.value.eqBandLevelsMb)
+
+        vm.setEqBand(5, 400)
+        runCurrent()
+        assertEquals(expectedBands, engine.stateFlow.value.eqBandLevelsMb)
+        assertEquals(expectedBands, memorySettings.settingsFlow.value.eqBandLevelsMb)
+    }
+
+    @Test fun audioAndSubtitleDelayChangesClampAndReset() = runTest {
+        val vm = player()
+
+        vm.adjustAudioDelay(5_500)
+        vm.adjustSubtitleDelay(-5_500)
+        runCurrent()
+        assertEquals(5_000, engine.appliedAudioDelayMs)
+        assertEquals(-5_000, engine.appliedSubtitleDelayMs)
+        assertEquals(5_000, memorySettings.settingsFlow.value.audioDelayMs)
+        assertEquals(-5_000, memorySettings.settingsFlow.value.subtitleDelayMs)
+
+        vm.resetAudioDelay()
+        vm.resetSubtitleDelay()
+        runCurrent()
+        assertEquals(0, engine.appliedAudioDelayMs)
+        assertEquals(0, engine.appliedSubtitleDelayMs)
+        assertEquals(0, memorySettings.settingsFlow.value.audioDelayMs)
+        assertEquals(0, memorySettings.settingsFlow.value.subtitleDelayMs)
+    }
+
+    @Test fun subtitleStylePersistsAndFlowsIntoPlayerUiState() = runTest {
+        val vm = player()
+
+        vm.updateSubtitleStyle(0xFFFFFF00L, 0.7f, false, 0.2f)
+        runCurrent()
+
+        assertEquals(0xFFFFFF00L, memorySettings.settingsFlow.value.subtitleTextColorArgb)
+        assertEquals(0.7f, memorySettings.settingsFlow.value.subtitleBgOpacity)
+        assertFalse(memorySettings.settingsFlow.value.subtitleEdgeOutline)
+        assertEquals(0.2f, memorySettings.settingsFlow.value.subtitleVerticalOffsetFraction)
+        assertEquals(0xFFFFFF00L, vm.uiState.value.subtitleStyle.textColorArgb)
+        assertEquals(0.7f, vm.uiState.value.subtitleStyle.backgroundOpacity)
+        assertFalse(vm.uiState.value.subtitleStyle.edgeOutline)
+        assertEquals(0.2f, vm.uiState.value.subtitleStyle.bottomPaddingFraction)
+    }
+
+    @Test fun onlineSubtitleSearchAndApplyDownloadAndLoadCandidate() = runTest {
+        val candidate = OnlineSubtitleCandidate("s1", "Movie English", "en", "srt", "https://example.test/sub.srt", "Fixture")
+        val cachedFile = File.createTempFile("rc-player-subtitle", ".srt")
+        var searched: Pair<String, String>? = null
+        var downloaded: OnlineSubtitleCandidate? = null
+        val service = object : OnlineSubtitleSearchService {
+            override suspend fun search(query: String, language: String): Result<List<OnlineSubtitleCandidate>> {
+                searched = query to language
+                return Result.success(listOf(candidate))
+            }
+
+            override suspend fun downloadToCache(candidate: OnlineSubtitleCandidate): Result<File> {
+                downloaded = candidate
+                return Result.success(cachedFile)
+            }
+        }
+        val vm = PlayerViewModel(engine, playlist, frames, store, backgroundScope, onlineSubtitleService = service)
+        runCurrent()
+
+        vm.searchOnlineSubtitles("Current Movie")
+        runCurrent()
+        assertEquals("Current Movie" to "en", searched)
+        assertFalse(vm.uiState.value.isSearchingSubtitles)
+        assertEquals(listOf(candidate), vm.uiState.value.onlineSubtitles)
+        assertNull(vm.uiState.value.subtitleSearchError)
+
+        vm.applyOnlineSubtitle(candidate)
+        runCurrent()
+        assertEquals(candidate, downloaded)
+        assertEquals(cachedFile.toURI().toString(), engine.externalSubtitleUri)
+        cachedFile.delete()
     }
 }

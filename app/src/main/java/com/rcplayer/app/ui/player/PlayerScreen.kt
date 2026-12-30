@@ -1,6 +1,7 @@
 package com.rcplayer.app.ui.player
 
 import android.content.res.Configuration
+import android.graphics.Color as PlatformColor
 import android.media.AudioManager
 import android.graphics.BitmapFactory
 import android.provider.Settings
@@ -49,6 +50,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
 import com.rcplayer.app.core.contracts.RcTheme
 import com.rcplayer.app.core.model.*
@@ -62,7 +64,7 @@ import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 private enum class Picker(val title: String) {
-    SPEED("Playback speed"), SUBS("Subtitles"), AUDIO("Audio"), HDR("HDR output"), AI("AI Enhancement"),
+    SPEED("Playback speed"), SUBS("Subtitles"), AUDIO("Audio"), DECODER("Decoder mode"), HDR("HDR output"), AI("AI Enhancement"),
     SLEEP("Sleep timer"), LOOP("Repeat & A-B loop"), STATS("Media info / stream stats"),
 }
 
@@ -155,7 +157,7 @@ fun PlayerScreen(
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
-private fun Video(exo: ExoPlayer?, mode: ResizeMode, subtitleSize: SubtitleSizePreset) {
+private fun Video(exo: ExoPlayer?, mode: ResizeMode, subtitleStyle: SubtitleStyleConfig) {
     AndroidView(
         modifier = Modifier.fillMaxSize(),
         factory = { context ->
@@ -172,7 +174,20 @@ private fun Video(exo: ExoPlayer?, mode: ResizeMode, subtitleSize: SubtitleSizeP
                 ResizeMode.CINEMA_21_9 -> AspectRatioFrameLayout.RESIZE_MODE_FIXED_WIDTH
                 ResizeMode.STRETCH -> AspectRatioFrameLayout.RESIZE_MODE_FILL
             }
-            view.subtitleView?.setFixedTextSize(TypedValue.COMPLEX_UNIT_SP, subtitleSize.textSizeSp)
+            view.subtitleView?.apply {
+                setFixedTextSize(TypedValue.COMPLEX_UNIT_SP, subtitleStyle.sizePreset.textSizeSp)
+                setStyle(
+                    CaptionStyleCompat(
+                        subtitleStyle.textColorArgb.toInt(),
+                        PlatformColor.argb((subtitleStyle.backgroundOpacity * 255).roundToInt(), 0, 0, 0),
+                        PlatformColor.TRANSPARENT,
+                        if (subtitleStyle.edgeOutline) CaptionStyleCompat.EDGE_TYPE_OUTLINE else CaptionStyleCompat.EDGE_TYPE_NONE,
+                        subtitleStyle.textColorArgb.toInt(),
+                        null,
+                    ),
+                )
+                setBottomPaddingFraction(subtitleStyle.bottomPaddingFraction)
+            }
         },
     )
 }
@@ -227,7 +242,7 @@ private fun PlayerVideoSurface(
     }
 
     Box(Modifier.fillMaxSize()) {
-        Video(exoPlayer, state.playback.resizeMode, state.subtitleSize)
+        Video(exoPlayer, state.playback.resizeMode, state.subtitleStyle)
         Box(
             Modifier.matchParentSize()
                 .pointerInput(enabled) {
@@ -718,6 +733,7 @@ private fun Tools(state: PlayerUiState, vm: PlayerViewModel, pick: (Picker) -> U
             Tool(if (wide) "${playback.speed}×" else "Speed", Icons.Default.Speed, wide) { pick(Picker.SPEED) }
             Tool("Subs", Icons.Default.Subtitles, wide) { pick(Picker.SUBS) }
             Tool("Audio", Icons.Default.Audiotrack, wide) { pick(Picker.AUDIO) }
+            Tool(playback.activeDecoderLabel, Icons.Default.Memory, wide) { pick(Picker.DECODER) }
             Tool("HDR", Icons.Default.HdrOn, wide) { pick(Picker.HDR) }
             AiChipButton(playback.aiStatusBadge, playback.activeAiModelId != null) { pick(Picker.AI) }
             Tool(sleepLabel, Icons.Default.Bedtime, wide) { pick(Picker.SLEEP) }
@@ -787,6 +803,7 @@ private fun SelectionDialog(
 ) {
     val playback = state.playback
     val p = RcTheme.palette
+    var subtitleQuery by remember(playback.currentItem?.id) { mutableStateOf(playback.currentItem?.title.orEmpty()) }
     AlertDialog(
         onDismissRequest = close,
         containerColor = p.card,
@@ -808,6 +825,40 @@ private fun SelectionDialog(
                         playback.audioTracks.forEach { track ->
                             Option(track.label, track.selected, close) { vm.selectAudioTrack(track) }
                         }
+                        if (playback.spatialAudioSupported) {
+                            Pill(if (playback.spatialAudioActive) "SPATIAL ACTIVE" else "SPATIAL READY")
+                            Spacer(Modifier.height(8.dp))
+                        }
+                        Text("5-Band Equalizer", Modifier.padding(top = 8.dp), p.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        Row(
+                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            EqPreset.entries.filter { it != EqPreset.CUSTOM }.forEach { preset ->
+                                FilterChip(
+                                    selected = playback.eqPreset == preset,
+                                    onClick = { vm.selectEqPreset(preset) },
+                                    label = { Text(preset.label) },
+                                )
+                            }
+                        }
+                        listOf("60Hz", "230Hz", "910Hz", "3.6kHz", "14kHz").forEachIndexed { index, band ->
+                            val levelMb = playback.eqBandLevelsMb.getOrElse(index) { 0 }.coerceIn(-600, 600)
+                            Text("$band  ·  ${if (levelMb > 0) "+" else ""}${levelMb / 100f} dB", color = p.textPrimary, fontSize = 11.sp)
+                            Slider(
+                                value = levelMb.toFloat(),
+                                onValueChange = { vm.setEqBand(index, it.roundToInt()) },
+                                valueRange = -600f..600f,
+                                colors = SliderDefaults.colors(thumbColor = p.accent, activeTrackColor = p.accent, inactiveTrackColor = p.border),
+                            )
+                        }
+                        Text("Audio delay sync", Modifier.padding(top = 8.dp), p.textPrimary, fontSize = 12.sp)
+                        DelaySyncRow(
+                            delayMs = playback.audioDelayMs,
+                            onMinus = { vm.adjustAudioDelay(-50) },
+                            onReset = vm::resetAudioDelay,
+                            onPlus = { vm.adjustAudioDelay(50) },
+                        )
                         Spacer(Modifier.height(12.dp))
                         Text(
                             if (playback.audioBoostDb > 0) "Audio booster · +${playback.audioBoostDb} dB" else "Audio booster · Off",
@@ -836,6 +887,9 @@ private fun SelectionDialog(
                             )
                         }
                     }
+                    Picker.DECODER -> DecoderMode.entries.forEach { mode ->
+                        Option(mode.label, playback.decoderMode == mode, close) { vm.setDecoderMode(mode) }
+                    }
                     Picker.SUBS -> {
                         Option("Off", playback.subtitleTracks.none { it.selected }, close) { vm.selectSubtitleTrack(null) }
                         playback.subtitleTracks.forEach { track ->
@@ -858,6 +912,99 @@ private fun SelectionDialog(
                             enabled = onPickExternalSubtitle != null,
                             onClick = { onPickExternalSubtitle?.invoke(); close() },
                         ) { Text("Load .SRT / .VTT / .ASS", color = p.accent) }
+                        Text("Text color", Modifier.padding(top = 10.dp), p.textPrimary, fontSize = 12.sp)
+                        Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                            listOf(
+                                "White" to PlatformColor.WHITE,
+                                "Yellow" to PlatformColor.YELLOW,
+                                "Cyan" to PlatformColor.CYAN,
+                                "Green" to PlatformColor.GREEN,
+                            ).forEach { (name, color) ->
+                                val argb = color.toLong() and 0xFFFFFFFFL
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Box(
+                                        Modifier.size(30.dp).clip(RoundedCornerShape(50)).background(Color(color))
+                                            .border(if (state.subtitleStyle.textColorArgb == argb) 2.dp else 1.dp,
+                                                if (state.subtitleStyle.textColorArgb == argb) p.accent else p.border,
+                                                RoundedCornerShape(50))
+                                            .clickable {
+                                                vm.updateSubtitleStyle(
+                                                    argb,
+                                                    state.subtitleStyle.backgroundOpacity,
+                                                    state.subtitleStyle.edgeOutline,
+                                                    state.subtitleStyle.bottomPaddingFraction,
+                                                )
+                                            },
+                                    )
+                                    Text(name, color = p.textMuted, fontSize = 10.sp, modifier = Modifier.padding(top = 3.dp))
+                                }
+                            }
+                        }
+                        Text("Background opacity · ${(state.subtitleStyle.backgroundOpacity * 100).roundToInt()}%", Modifier.padding(top = 10.dp), p.textPrimary, fontSize = 12.sp)
+                        Slider(
+                            value = state.subtitleStyle.backgroundOpacity,
+                            onValueChange = {
+                                vm.updateSubtitleStyle(state.subtitleStyle.textColorArgb, it, state.subtitleStyle.edgeOutline, state.subtitleStyle.bottomPaddingFraction)
+                            },
+                            valueRange = 0f..1f,
+                            colors = SliderDefaults.colors(thumbColor = p.accent, activeTrackColor = p.accent, inactiveTrackColor = p.border),
+                        )
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text("Outline edge", Modifier.weight(1f), color = p.textPrimary, fontSize = 12.sp)
+                            Switch(
+                                checked = state.subtitleStyle.edgeOutline,
+                                onCheckedChange = {
+                                    vm.updateSubtitleStyle(state.subtitleStyle.textColorArgb, state.subtitleStyle.backgroundOpacity, it, state.subtitleStyle.bottomPaddingFraction)
+                                },
+                                colors = SwitchDefaults.colors(checkedThumbColor = p.onAccent, checkedTrackColor = p.accent),
+                            )
+                        }
+                        Text("Vertical position · ${(state.subtitleStyle.bottomPaddingFraction * 100).roundToInt()}%", color = p.textPrimary, fontSize = 12.sp)
+                        Slider(
+                            value = state.subtitleStyle.bottomPaddingFraction,
+                            onValueChange = {
+                                vm.updateSubtitleStyle(state.subtitleStyle.textColorArgb, state.subtitleStyle.backgroundOpacity, state.subtitleStyle.edgeOutline, it)
+                            },
+                            valueRange = 0f..0.3f,
+                            colors = SliderDefaults.colors(thumbColor = p.accent, activeTrackColor = p.accent, inactiveTrackColor = p.border),
+                        )
+                        Text("Subtitle delay sync", Modifier.padding(top = 4.dp), p.textPrimary, fontSize = 12.sp)
+                        DelaySyncRow(
+                            delayMs = playback.subtitleDelayMs,
+                            onMinus = { vm.adjustSubtitleDelay(-50) },
+                            onReset = vm::resetSubtitleDelay,
+                            onPlus = { vm.adjustSubtitleDelay(50) },
+                        )
+                        Text("Online subtitle search", Modifier.padding(top = 12.dp), p.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        OutlinedTextField(
+                            value = subtitleQuery,
+                            onValueChange = { subtitleQuery = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            label = { Text("Title") },
+                        )
+                        Button(
+                            onClick = { vm.searchOnlineSubtitles(subtitleQuery) },
+                            enabled = subtitleQuery.isNotBlank() && !state.isSearchingSubtitles,
+                            modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                        ) { Text("Search Online") }
+                        if (state.isSearchingSubtitles) {
+                            LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp), color = p.accent, trackColor = p.border)
+                        }
+                        state.subtitleSearchError?.let { error ->
+                            Text(error, Modifier.padding(top = 6.dp), color = p.error, fontSize = 11.sp)
+                        }
+                        state.onlineSubtitles.forEach { candidate ->
+                            TextButton(
+                                onClick = { vm.applyOnlineSubtitle(candidate) },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(Modifier.fillMaxWidth()) {
+                                    Text(candidate.title, color = p.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text("${candidate.language} · ${candidate.format.uppercase(Locale.ROOT)} · ${candidate.sourceName}", color = p.textMuted, fontSize = 10.sp)
+                                }
+                            }
+                        }
                     }
                     Picker.AI -> {
                         Option("Off (Native Video)", state.activeAiModelId == null, close) {
@@ -953,6 +1100,7 @@ private fun SelectionDialog(
                         StatRow("Bitrate", if (stats.videoBitrateKbps > 0) "${stats.videoBitrateKbps} kbps" else "Unknown")
                         StatRow("HDR / color", stats.colorSpace ?: playback.hdrUiState.statusBadge)
                         StatRow("AI shader", playback.activeAiModelId ?: "Off")
+                        StatRow("Decoder", "${playback.activeDecoderLabel} · ${playback.decoderMode.label}")
                         StatRow(
                             "Audio",
                             listOfNotNull(
@@ -968,6 +1116,21 @@ private fun SelectionDialog(
             }
         },
     )
+}
+
+@Composable
+private fun DelaySyncRow(delayMs: Int, onMinus: () -> Unit, onReset: () -> Unit, onPlus: () -> Unit) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+        OutlinedButton(onClick = onMinus, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 4.dp)) {
+            Text("-50ms", fontSize = 11.sp, maxLines = 1)
+        }
+        OutlinedButton(onClick = onReset, modifier = Modifier.weight(1.35f), contentPadding = PaddingValues(horizontal = 2.dp)) {
+            Text(if (delayMs == 0) "0ms (Reset)" else "${delayMs}ms (Reset)", fontSize = 11.sp, maxLines = 1)
+        }
+        OutlinedButton(onClick = onPlus, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 4.dp)) {
+            Text("+50ms", fontSize = 11.sp, maxLines = 1)
+        }
+    }
 }
 
 @Composable

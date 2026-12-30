@@ -22,6 +22,10 @@ data class PlayerUiState(
     val isSpeedBoosted: Boolean = false,
     val subtitleSize: SubtitleSizePreset = SubtitleSizePreset.MEDIUM,
     val backgroundAudioEnabled: Boolean = false,
+    val subtitleStyle: SubtitleStyleConfig = SubtitleStyleConfig(),
+    val onlineSubtitles: List<OnlineSubtitleCandidate> = emptyList(),
+    val isSearchingSubtitles: Boolean = false,
+    val subtitleSearchError: String? = null,
 )
 
 class PlayerViewModel(
@@ -31,6 +35,7 @@ class PlayerViewModel(
     private val settingsStore: SettingsStore,
     private val scope: CoroutineScope,
     private val aiModelManager: AiModelManager? = null,
+    private val onlineSubtitleService: OnlineSubtitleSearchService? = null,
 ) {
     companion object {
         val speeds = listOf(.5f, .75f, 1f, 1.25f, 1.5f, 2f)
@@ -100,6 +105,13 @@ class PlayerViewModel(
                         aiStrengthPercent = settings.aiStrengthPercent,
                         subtitleSize = settings.subtitleSize,
                         backgroundAudioEnabled = settings.backgroundAudioEnabled,
+                        subtitleStyle = SubtitleStyleConfig(
+                            sizePreset = settings.subtitleSize,
+                            textColorArgb = settings.subtitleTextColorArgb,
+                            backgroundOpacity = settings.subtitleBgOpacity,
+                            edgeOutline = settings.subtitleEdgeOutline,
+                            bottomPaddingFraction = settings.subtitleVerticalOffsetFraction,
+                        ),
                     )
                 }
             }
@@ -250,6 +262,114 @@ class PlayerViewModel(
 
     fun setBackgroundAudioEnabled(enabled: Boolean) {
         scope.launch { settingsStore.setBackgroundAudioEnabled(enabled) }
+    }
+
+    fun setDecoderMode(mode: DecoderMode) {
+        playbackEngine.setDecoderMode(mode)
+        scope.launch { settingsStore.setDecoderMode(mode) }
+    }
+
+    fun selectEqPreset(preset: EqPreset) {
+        playbackEngine.setEqPreset(preset, preset.bandLevelsMb)
+        scope.launch { settingsStore.setEqPreset(preset, preset.bandLevelsMb) }
+    }
+
+    fun setEqBand(bandIndex: Int, levelMb: Int) {
+        if (bandIndex !in 0..4) return
+        val currentLevels = playbackEngine.stateFlow.value.eqBandLevelsMb
+        val levels = (0..4).map { index ->
+            if (index == bandIndex) levelMb.coerceIn(-600, 600)
+            else currentLevels.getOrElse(index) { 0 }.coerceIn(-600, 600)
+        }
+        playbackEngine.setEqPreset(EqPreset.CUSTOM, levels)
+        scope.launch { settingsStore.setEqPreset(EqPreset.CUSTOM, levels) }
+    }
+
+    fun adjustAudioDelay(deltaMs: Int) {
+        setAudioDelay((playbackEngine.stateFlow.value.audioDelayMs.toLong() + deltaMs).coerceIn(-5_000L, 5_000L).toInt())
+    }
+
+    fun resetAudioDelay() = setAudioDelay(0)
+
+    private fun setAudioDelay(delayMs: Int) {
+        val bounded = delayMs.coerceIn(-5_000, 5_000)
+        playbackEngine.setAudioDelayMs(bounded)
+        scope.launch { settingsStore.setAudioDelayMs(bounded) }
+    }
+
+    fun adjustSubtitleDelay(deltaMs: Int) {
+        setSubtitleDelay((playbackEngine.stateFlow.value.subtitleDelayMs.toLong() + deltaMs).coerceIn(-5_000L, 5_000L).toInt())
+    }
+
+    fun resetSubtitleDelay() = setSubtitleDelay(0)
+
+    private fun setSubtitleDelay(delayMs: Int) {
+        val bounded = delayMs.coerceIn(-5_000, 5_000)
+        playbackEngine.setSubtitleDelayMs(bounded)
+        scope.launch { settingsStore.setSubtitleDelayMs(bounded) }
+    }
+
+    fun updateSubtitleStyle(
+        textColorArgb: Long,
+        bgOpacity: Float,
+        edgeOutline: Boolean,
+        verticalOffsetFraction: Float,
+    ) {
+        val opacity = bgOpacity.coerceIn(0f, 1f)
+        val offset = verticalOffsetFraction.coerceIn(0f, 1f)
+        state.update {
+            it.copy(subtitleStyle = it.subtitleStyle.copy(
+                textColorArgb = textColorArgb,
+                backgroundOpacity = opacity,
+                edgeOutline = edgeOutline,
+                bottomPaddingFraction = offset,
+            ))
+        }
+        scope.launch {
+            settingsStore.setSubtitleStyle(textColorArgb, opacity, edgeOutline, offset)
+        }
+    }
+
+    fun searchOnlineSubtitles(query: String, language: String = "en") {
+        val service = onlineSubtitleService
+        if (service == null) {
+            state.update { it.copy(subtitleSearchError = "Online subtitle search is unavailable.") }
+            return
+        }
+        scope.launch {
+            state.update { it.copy(isSearchingSubtitles = true, subtitleSearchError = null, onlineSubtitles = emptyList()) }
+            try {
+                service.search(query, language)
+                    .onSuccess { candidates -> state.update { it.copy(onlineSubtitles = candidates) } }
+                    .onFailure { error -> state.update { it.copy(subtitleSearchError = error.message ?: "Subtitle search failed.") } }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                state.update { it.copy(subtitleSearchError = error.message ?: "Subtitle search failed.") }
+            } finally {
+                state.update { it.copy(isSearchingSubtitles = false) }
+            }
+        }
+    }
+
+    fun applyOnlineSubtitle(candidate: OnlineSubtitleCandidate) {
+        val service = onlineSubtitleService
+        if (service == null) {
+            state.update { it.copy(subtitleSearchError = "Online subtitle downloads are unavailable.") }
+            return
+        }
+        scope.launch {
+            state.update { it.copy(subtitleSearchError = null) }
+            try {
+                service.downloadToCache(candidate)
+                    .onSuccess { file -> playbackEngine.loadExternalSubtitle(file.toURI().toString()) }
+                    .onFailure { error -> state.update { it.copy(subtitleSearchError = error.message ?: "Subtitle download failed.") } }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                state.update { it.copy(subtitleSearchError = error.message ?: "Subtitle download failed.") }
+            }
+        }
     }
 
     fun loadExternalSubtitle(uri: String) = playbackEngine.loadExternalSubtitle(uri)
