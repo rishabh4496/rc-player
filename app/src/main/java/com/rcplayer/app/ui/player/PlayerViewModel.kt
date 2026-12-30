@@ -1,0 +1,138 @@
+package com.rcplayer.app.ui.player
+
+import com.rcplayer.app.core.contracts.*
+import com.rcplayer.app.core.model.*
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.*
+
+data class PlayerUiState(
+    val playback: PlaybackState,
+    val queue: PlaybackQueue,
+    val scrubPreviewEnabled: Boolean = false,
+    val scrubPositionMs: Long? = null,
+    val scrubPreviewBytes: ByteArray? = null,
+    val isControlsLocked: Boolean = false,
+    val isQueueDrawerOpen: Boolean = false,
+    val upNextThumbnail: ByteArray? = null,
+)
+
+class PlayerViewModel(
+    private val playbackEngine: PlaybackEngine,
+    private val playlistController: PlaylistController,
+    private val thumbnailProvider: ThumbnailProvider,
+    private val settingsStore: SettingsStore,
+    private val scope: CoroutineScope,
+) {
+    companion object {
+        val speeds = listOf(.5f, .75f, 1f, 1.25f, 1.5f, 2f)
+    }
+
+    private val state = MutableStateFlow(PlayerUiState(playbackEngine.stateFlow.value, playlistController.queueFlow.value))
+    val uiState = state.asStateFlow()
+
+    init {
+        scope.launch {
+            playbackEngine.stateFlow.collect { playback ->
+                val id = playback.currentItem?.id
+                val reason = playback.errorMessage
+                val queue = playlistController.queueFlow.value
+                if (id != null && reason != null && queue.currentItem?.id == id &&
+                    queue.failedItemReasons[id] != reason
+                ) {
+                    playlistController.markItemFailed(id, reason)
+                }
+                state.update {
+                    if (playback.currentItem?.id != it.playback.currentItem?.id) {
+                        it.copy(playback = playback, scrubPositionMs = null, scrubPreviewBytes = null)
+                    } else it.copy(playback = playback)
+                }
+            }
+        }
+        scope.launch {
+            settingsStore.settingsFlow.map { it.scrubPreviewEnabled }.distinctUntilChanged().collect { enabled ->
+                state.update { it.copy(scrubPreviewEnabled = enabled, scrubPreviewBytes = null) }
+            }
+        }
+        scope.launch {
+            playlistController.queueFlow.onEach { queue ->
+                state.update { previous ->
+                    val thumbnail = previous.upNextThumbnail.takeIf { queue.nextItem == previous.queue.nextItem }
+                    previous.copy(queue = queue, upNextThumbnail = thumbnail)
+                }
+            }.map { it.nextItem }.distinctUntilChanged().collectLatest { next ->
+                if (next != null) {
+                    val bytes = optionalImage { thumbnailProvider.getThumbnail(next) }
+                    state.update { if (it.queue.nextItem == next) it.copy(upNextThumbnail = bytes) else it }
+                }
+            }
+        }
+        scope.launch {
+            state.map { if (it.scrubPreviewEnabled && it.scrubPositionMs != null) it.playback.currentItem else null }
+                .distinctUntilChanged().collectLatest { item ->
+                    if (item == null) return@collectLatest
+                    // Finish a frame during a continuous drag, skipping intermediate positions.
+                    state.map { it.scrubPositionMs }.filterNotNull().distinctUntilChanged().collect { position ->
+                        val bytes = optionalImage { thumbnailProvider.getScrubFrame(item, position) }
+                        state.update {
+                            if (it.playback.currentItem == item && it.scrubPreviewEnabled && it.scrubPositionMs != null)
+                                it.copy(scrubPreviewBytes = bytes) else it
+                        }
+                    }
+                }
+        }
+    }
+
+    private suspend fun optionalImage(load: suspend () -> ByteArray?): ByteArray? = try {
+        load().also { currentCoroutineContext().ensureActive() }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        null
+    }
+
+    fun togglePlayPause() = playbackEngine.playPause()
+    fun seekTo(positionMs: Long) = playbackEngine.seekTo(positionMs)
+    fun seekBy(deltaMs: Long) = playbackEngine.seekBy(deltaMs)
+
+    fun onScrubPreview(positionMs: Long) {
+        state.update { it.copy(scrubPositionMs = positionMs) }
+    }
+
+    internal fun cancelScrub() {
+        state.update { it.copy(scrubPositionMs = null, scrubPreviewBytes = null) }
+    }
+
+    fun onScrubFinished(positionMs: Long) {
+        cancelScrub()
+        seekTo(positionMs)
+    }
+
+    fun playNext() = playbackEngine.next()
+    fun playPrevious() = playbackEngine.previous()
+
+    fun selectQueueIndex(index: Int) {
+        if (index !in playlistController.queueFlow.value.items.indices) return
+        state.update { it.copy(isQueueDrawerOpen = false) }
+        playbackEngine.selectQueueIndex(index)
+    }
+
+    fun cycleResizeMode() {
+        val modes = ResizeMode.entries
+        playbackEngine.setResizeMode(modes[(playbackEngine.stateFlow.value.resizeMode.ordinal + 1) % modes.size])
+    }
+
+    fun cycleSpeed() = setSpeed(speeds[(speeds.indexOf(playbackEngine.stateFlow.value.speed) + 1) % speeds.size])
+    fun setSpeed(speed: Float) = playbackEngine.setSpeed(speed)
+    fun selectAudioTrack(option: TrackOption) = playbackEngine.selectAudioTrack(option)
+    fun selectSubtitleTrack(option: TrackOption?) = playbackEngine.selectSubtitleTrack(option)
+    fun setHdrPreference(pref: HdrModePreference) = playbackEngine.setHdrPreference(pref)
+    fun retryPlayback() = playbackEngine.retryCurrent()
+
+    fun toggleControlsLock() {
+        state.update { it.copy(isControlsLocked = !it.isControlsLocked, isQueueDrawerOpen = false) }
+    }
+
+    fun toggleQueueDrawer() {
+        state.update { if (it.isControlsLocked) it else it.copy(isQueueDrawerOpen = !it.isQueueDrawerOpen) }
+    }
+}
