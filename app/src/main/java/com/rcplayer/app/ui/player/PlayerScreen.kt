@@ -1,7 +1,9 @@
 package com.rcplayer.app.ui.player
 
 import android.content.res.Configuration
+import android.media.AudioManager
 import android.graphics.BitmapFactory
+import android.util.TypedValue
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.AnimatedVisibility
@@ -31,6 +33,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -53,9 +56,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.hypot
+import kotlin.math.roundToInt
 
 private enum class Picker(val title: String) {
-    SPEED("Playback speed"), SUBS("Subtitles"), AUDIO("Audio"), HDR("HDR output"), AI("AI Enhancement")
+    SPEED("Playback speed"), SUBS("Subtitles"), AUDIO("Audio"), HDR("HDR output"), AI("AI Enhancement"),
+    SLEEP("Sleep timer"), LOOP("Repeat & A-B loop"), STATS("Media info / stream stats"),
 }
 
 @Composable
@@ -66,6 +73,8 @@ fun PlayerScreen(
     onOpenSettingsLab: () -> Unit,
     onRequestToggleOrientation: () -> Unit,
     modifier: Modifier = Modifier,
+    onEnterPip: (() -> Unit)? = null,
+    onPickExternalSubtitle: (() -> Unit)? = null,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val layout = rememberDeviceLayoutProfile()
@@ -75,7 +84,7 @@ fun PlayerScreen(
     val showPicker: (Picker) -> Unit = { picker = it }
     if (wide) {
         Landscape(state, viewModel, exoPlayer, onBack, onRequestToggleOrientation, onOpenSettingsLab,
-            picker != null, showPicker, modifier)
+            picker != null, showPicker, modifier, onEnterPip)
     } else {
         LaunchedEffect(viewModel) {
             if (state.isControlsLocked) viewModel.toggleControlsLock()
@@ -86,6 +95,7 @@ fun PlayerScreen(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Action(Icons.AutoMirrored.Filled.ArrowBack, "Back", onBack)
                 Text("Now Playing", Modifier.weight(1f), p.textPrimary, fontWeight = FontWeight.Bold)
+                onEnterPip?.let { Action(Icons.Default.PictureInPictureAlt, "Picture in picture", it) }
                 Action(Icons.Default.Fullscreen, "Landscape", onRequestToggleOrientation)
             }
             if (layout.useSideBySidePlayerInPortrait) {
@@ -96,7 +106,8 @@ fun PlayerScreen(
                 ) {
                     Column(Modifier.weight(0.62f).fillMaxHeight().verticalScroll(rememberScrollState())) {
                         Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(14.dp)).background(Color.Black)) {
-                            Video(exoPlayer, state.playback.resizeMode)
+                            PlayerVideoSurface(exoPlayer, state, viewModel, wide = false, locked = state.isControlsLocked,
+                                drawer = state.isQueueDrawerOpen, onSingleTap = viewModel::togglePlayPause)
                             Row(Modifier.padding(10.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Pill(state.playback.hdrUiState.statusBadge)
                                 if (state.playback.activeAiModelId != null) Pill(state.playback.aiStatusBadge)
@@ -107,7 +118,7 @@ fun PlayerScreen(
                         Title(state.playback, Modifier.padding(top = 14.dp))
                         Timeline(state, viewModel)
                         Transport(state, viewModel)
-                        Tools(state.playback, viewModel, showPicker, false)
+                        Tools(state, viewModel, showPicker, false)
                     }
                     LazyColumn(Modifier.weight(0.38f).fillMaxHeight()) {
                         item { QueueHeading("Up Next", state.queue.items.size) }
@@ -116,7 +127,8 @@ fun PlayerScreen(
                 }
             } else {
                 Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(Color.Black)) {
-                    Video(exoPlayer, state.playback.resizeMode)
+                    PlayerVideoSurface(exoPlayer, state, viewModel, wide = false, locked = state.isControlsLocked,
+                        drawer = state.isQueueDrawerOpen, onSingleTap = viewModel::togglePlayPause)
                     Row(Modifier.padding(10.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Pill(state.playback.hdrUiState.statusBadge)
                         if (state.playback.activeAiModelId != null) Pill(state.playback.aiStatusBadge)
@@ -129,7 +141,7 @@ fun PlayerScreen(
                         Title(state.playback, Modifier.padding(top = 14.dp))
                         Timeline(state, viewModel)
                         Transport(state, viewModel)
-                        Tools(state.playback, viewModel, showPicker, false)
+                        Tools(state, viewModel, showPicker, false)
                         QueueHeading("Up Next", state.queue.items.size)
                     }
                     queueRows(state, viewModel, upcomingFirst = true)
@@ -137,12 +149,12 @@ fun PlayerScreen(
             }
         }
     }
-    picker?.let { SelectionDialog(it, state, viewModel, onOpenSettingsLab) { picker = null } }
+    picker?.let { SelectionDialog(it, state, viewModel, onOpenSettingsLab, onPickExternalSubtitle) { picker = null } }
 }
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
-private fun Video(exo: ExoPlayer?, mode: ResizeMode) {
+private fun Video(exo: ExoPlayer?, mode: ResizeMode, subtitleSize: SubtitleSizePreset) {
     AndroidView(
         modifier = Modifier.fillMaxSize(),
         factory = { context ->
@@ -159,8 +171,219 @@ private fun Video(exo: ExoPlayer?, mode: ResizeMode) {
                 ResizeMode.CINEMA_21_9 -> AspectRatioFrameLayout.RESIZE_MODE_FIXED_WIDTH
                 ResizeMode.STRETCH -> AspectRatioFrameLayout.RESIZE_MODE_FILL
             }
+            view.subtitleView?.setFixedTextSize(TypedValue.COMPLEX_UNIT_SP, subtitleSize.textSizeSp)
         },
     )
+}
+
+private data class GestureHint(
+    val label: String,
+    val progress: Float? = null,
+    val isScrub: Boolean = false,
+)
+
+@Composable
+private fun PlayerVideoSurface(
+    exoPlayer: ExoPlayer?,
+    state: PlayerUiState,
+    vm: PlayerViewModel,
+    wide: Boolean,
+    locked: Boolean,
+    drawer: Boolean,
+    onSingleTap: () -> Unit,
+) {
+    val p = RcTheme.palette
+    val enabled = !locked && !drawer
+    val currentState = rememberUpdatedState(state)
+    val currentTap = rememberUpdatedState(onSingleTap)
+    val context = LocalContext.current
+    val audioManager = remember(context) { context.getSystemService(AudioManager::class.java) }
+    val window = LocalActivity.current?.window
+    var hint by remember { mutableStateOf<GestureHint?>(null) }
+    var boostStarted by remember { mutableStateOf(false) }
+
+    LaunchedEffect(hint) {
+        val shown = hint ?: return@LaunchedEffect
+        delay(1_250)
+        if (hint == shown) hint = null
+    }
+
+    Box(Modifier.fillMaxSize()) {
+        Video(exoPlayer, state.playback.resizeMode, state.subtitleSize)
+        Box(
+            Modifier.matchParentSize()
+                .pointerInput(enabled) {
+                    if (!enabled) return@pointerInput
+                    detectTapGestures(
+                        onTap = { currentTap.value() },
+                        onDoubleTap = { position ->
+                            val third = size.width / 3f
+                            when {
+                                position.x < third -> {
+                                    vm.seekBy(-10_000)
+                                    hint = GestureHint("−10s")
+                                }
+                                position.x > third * 2f -> {
+                                    vm.seekBy(10_000)
+                                    hint = GestureHint("+10s")
+                                }
+                                else -> vm.togglePlayPause()
+                            }
+                        },
+                        onLongPress = {
+                            boostStarted = true
+                            vm.startSpeedBoost()
+                        },
+                        onPress = {
+                            tryAwaitRelease()
+                            if (boostStarted) {
+                                vm.stopSpeedBoost()
+                                boostStarted = false
+                            }
+                        },
+                    )
+                }
+                .pointerInput(enabled) {
+                    if (!enabled) return@pointerInput
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        val startX = down.position.x
+                        val startPlayback = currentState.value.playback
+                        val duration = startPlayback.durationMs.coerceAtLeast(0L)
+                        val width = size.width.toFloat().coerceAtLeast(1f)
+                        val height = size.height.toFloat().coerceAtLeast(1f)
+                        val startBrightness = window?.attributes?.screenBrightness
+                            ?.takeIf { it >= 0f } ?: 0.5f
+                        val startVolume = audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 0
+                        val maxVolume = audioManager?.getStreamMaxVolume(AudioManager.STREAM_MUSIC)?.coerceAtLeast(1) ?: 1
+                        var drag = androidx.compose.ui.geometry.Offset.Zero
+                        var axis = 0 // 0 undecided, 1 horizontal, 2 vertical
+                        var targetMs = startPlayback.positionMs
+                        var pinchStarted = false
+                        var pinchHandled = false
+                        var pinchStartDistance = 0f
+
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            val pressed = event.changes.filter { it.pressed }
+                            if (pressed.size >= 2) {
+                                val first = pressed[0].position
+                                val second = pressed[1].position
+                                val distance = hypot(
+                                    (first.x - second.x).toDouble(),
+                                    (first.y - second.y).toDouble(),
+                                ).toFloat().coerceAtLeast(1f)
+                                if (!pinchStarted) {
+                                    pinchStarted = true
+                                    pinchStartDistance = distance
+                                } else if (!pinchHandled && abs(distance / pinchStartDistance - 1f) > 0.12f) {
+                                    val nextMode = if (currentState.value.playback.resizeMode == ResizeMode.ZOOM) {
+                                        ResizeMode.FIT
+                                    } else {
+                                        ResizeMode.ZOOM
+                                    }
+                                    vm.setResizeMode(nextMode)
+                                    pinchHandled = true
+                                }
+                                event.changes.forEach { it.consume() }
+                            } else if (pressed.isEmpty()) {
+                                if (!pinchStarted && axis == 1) {
+                                    vm.onScrubFinished(targetMs)
+                                    hint = null
+                                }
+                                break
+                            } else if (!pinchStarted) {
+                                val change = pressed.single()
+                                drag += change.position - change.previousPosition
+                                if (axis == 0 && drag.getDistance() > viewConfiguration.touchSlop) {
+                                    axis = if (abs(drag.x) > abs(drag.y)) 1 else 2
+                                }
+                                if (axis == 1) {
+                                    val deltaMs = (drag.x / width * duration).toLong()
+                                    targetMs = (startPlayback.positionMs + deltaMs).coerceIn(0L, duration)
+                                    vm.onScrubPreview(targetMs)
+                                    hint = GestureHint("", isScrub = true)
+                                    change.consume()
+                                } else if (axis == 2) {
+                                    if (startX < width / 2f) {
+                                        val brightness = (startBrightness - drag.y / height).coerceIn(0.05f, 1f)
+                                        window?.let { activeWindow ->
+                                            activeWindow.attributes = activeWindow.attributes.apply {
+                                                screenBrightness = brightness
+                                            }
+                                        }
+                                        hint = GestureHint("Brightness · ${(brightness * 100).roundToInt()}%", brightness)
+                                    } else {
+                                        val volume = (startVolume - drag.y / height * maxVolume)
+                                            .roundToInt().coerceIn(0, maxVolume)
+                                        audioManager?.setStreamVolume(AudioManager.STREAM_MUSIC, volume, 0)
+                                        hint = GestureHint("Volume · ${(volume * 100 / maxVolume)}%", volume.toFloat() / maxVolume)
+                                    }
+                                    change.consume()
+                                }
+                            }
+                        }
+                    }
+                },
+        )
+
+        if (state.isSpeedBoosted) {
+            Text(
+                "2.0× SPEED",
+                Modifier.align(Alignment.TopCenter).padding(top = 18.dp)
+                    .background(p.accent.copy(alpha = 0.18f), RoundedCornerShape(24.dp))
+                    .border(1.dp, p.accent.copy(alpha = 0.8f), RoundedCornerShape(24.dp))
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                color = p.accent,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.ExtraBold,
+            )
+        } else if (hint?.isScrub == true && state.scrubPositionMs != null) {
+            val delta = state.scrubPositionMs - state.playback.positionMs
+            Column(
+                Modifier.align(if (wide) Alignment.BottomCenter else Alignment.Center)
+                    .padding(bottom = if (wide) 74.dp else 8.dp)
+                    .background(p.card.copy(alpha = 0.92f), RoundedCornerShape(12.dp))
+                    .padding(8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                if (state.scrubPreviewEnabled) Frame(state.scrubPreviewBytes, Modifier.size(128.dp, 72.dp))
+                Text(
+                    "${shortTimestamp(state.scrubPositionMs)} (${signedDelta(delta)})",
+                    color = p.textPrimary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+        } else if (hint != null) {
+            val currentHint = hint!!
+            if (currentHint.progress != null) {
+                Column(
+                    Modifier.align(Alignment.Center).background(p.card.copy(alpha = 0.94f), RoundedCornerShape(14.dp))
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(currentHint.label, color = p.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(8.dp))
+                    LinearProgressIndicator(
+                        progress = { currentHint.progress.coerceIn(0f, 1f) },
+                        Modifier.width(116.dp),
+                        color = p.accent,
+                        trackColor = p.border,
+                    )
+                }
+            } else {
+                Text(
+                    currentHint.label,
+                    Modifier.align(Alignment.Center).background(p.card.copy(alpha = 0.94f), RoundedCornerShape(28.dp))
+                        .padding(horizontal = 20.dp, vertical = 12.dp),
+                    color = p.textPrimary,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+        }
+    }
 }
 
 @Composable
@@ -190,6 +413,7 @@ private fun Landscape(
     picking: Boolean,
     pick: (Picker) -> Unit,
     modifier: Modifier,
+    onEnterPip: (() -> Unit)?,
 ) {
     ImmersiveBars()
     val p = RcTheme.palette
@@ -215,12 +439,15 @@ private fun Landscape(
             interaction++
         }
     }) {
-        Video(exo, playback.resizeMode)
-        Box(Modifier.matchParentSize().pointerInput(locked, drawer) {
-            detectTapGestures {
-                if (drawer) vm.toggleQueueDrawer() else if (!locked) visible = !visible
-            }
-        })
+        PlayerVideoSurface(
+            exoPlayer = exo,
+            state = state,
+            vm = vm,
+            wide = true,
+            locked = locked,
+            drawer = drawer,
+            onSingleTap = { if (drawer) vm.toggleQueueDrawer() else if (!locked) visible = !visible },
+        )
         if (locked) {
             Box(Modifier.align(Alignment.TopEnd).displayCutoutPadding().padding(8.dp)
                 .background(p.card.copy(alpha = .7f), RoundedCornerShape(24.dp))) {
@@ -236,6 +463,7 @@ private fun Landscape(
                     Pill(playback.hdrUiState.statusBadge)
                     if (playback.activeAiModelId != null) Pill(playback.aiStatusBadge)
                     if (playback.isNextPrefetched) Pill("PREFETCHED NEXT")
+                    onEnterPip?.let { Action(Icons.Default.PictureInPictureAlt, "Picture in picture", it) }
                     Action(Icons.Default.Lock, "Lock controls", vm::toggleControlsLock)
                     Action(Icons.Default.FullscreenExit, "Portrait", rotate)
                 }
@@ -243,7 +471,7 @@ private fun Landscape(
                     if (playback.errorMessage == null) Transport(state, vm)
                 }
                 Timeline(state, vm)
-                Tools(playback, vm, pick, true)
+                Tools(state, vm, pick, true)
             }
         }
         Status(state, vm, showBuffering = !(visible && !locked))
@@ -348,6 +576,20 @@ private fun timestamp(ms: Long): String {
     return String.format(Locale.ROOT, "%02d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60)
 }
 
+private fun shortTimestamp(ms: Long): String {
+    val seconds = ms.coerceAtLeast(0) / 1_000
+    return if (seconds >= 3_600) {
+        String.format(Locale.ROOT, "%02d:%02d:%02d", seconds / 3_600, seconds / 60 % 60, seconds % 60)
+    } else {
+        String.format(Locale.ROOT, "%02d:%02d", seconds / 60, seconds % 60)
+    }
+}
+
+private fun signedDelta(ms: Long): String {
+    val value = shortTimestamp(kotlin.math.abs(ms))
+    return if (ms < 0) "−$value" else "+$value"
+}
+
 @Composable
 private fun Frame(bytes: ByteArray?, modifier: Modifier) {
     val image by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, bytes) {
@@ -436,7 +678,13 @@ private fun Tool(label: String, icon: ImageVector, wide: Boolean, click: () -> U
 }
 
 @Composable
-private fun Tools(playback: PlaybackState, vm: PlayerViewModel, pick: (Picker) -> Unit, wide: Boolean) {
+private fun Tools(state: PlayerUiState, vm: PlayerViewModel, pick: (Picker) -> Unit, wide: Boolean) {
+    val playback = state.playback
+    val sleepLabel = when {
+        state.sleepTimerEndOfVideo -> "End video"
+        state.sleepTimerRemainingSec != null -> "zz ${shortTimestamp(state.sleepTimerRemainingSec * 1_000L)}"
+        else -> "Sleep"
+    }
     Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp),
             verticalAlignment = Alignment.CenterVertically) {
@@ -446,6 +694,9 @@ private fun Tools(playback: PlaybackState, vm: PlayerViewModel, pick: (Picker) -
             Tool("Audio", Icons.Default.Audiotrack, wide) { pick(Picker.AUDIO) }
             Tool("HDR", Icons.Default.HdrOn, wide) { pick(Picker.HDR) }
             AiChipButton(playback.aiStatusBadge, playback.activeAiModelId != null) { pick(Picker.AI) }
+            Tool(sleepLabel, Icons.Default.Bedtime, wide) { pick(Picker.SLEEP) }
+            Tool("Loop", Icons.Default.Repeat, wide) { pick(Picker.LOOP) }
+            Tool("Stats", Icons.Default.Info, wide) { pick(Picker.STATS) }
         }
         if (wide) {
             Spacer(Modifier.width(6.dp))
@@ -505,6 +756,7 @@ private fun SelectionDialog(
     state: PlayerUiState,
     vm: PlayerViewModel,
     onOpenSettingsLab: () -> Unit,
+    onPickExternalSubtitle: (() -> Unit)?,
     close: () -> Unit,
 ) {
     val playback = state.playback
@@ -530,12 +782,56 @@ private fun SelectionDialog(
                         playback.audioTracks.forEach { track ->
                             Option(track.label, track.selected, close) { vm.selectAudioTrack(track) }
                         }
+                        Spacer(Modifier.height(12.dp))
+                        Text(
+                            "Audio booster · +${playback.audioBoostDb} dB · ${100 + playback.audioBoostDb * 100 / 15}%",
+                            color = p.textPrimary,
+                            fontSize = 12.sp,
+                        )
+                        Slider(
+                            value = playback.audioBoostDb.coerceIn(0, 15).toFloat(),
+                            onValueChange = { vm.setAudioBoostDb(it.roundToInt()) },
+                            valueRange = 0f..15f,
+                            colors = SliderDefaults.colors(
+                                thumbColor = p.accent,
+                                activeTrackColor = p.accent,
+                                inactiveTrackColor = p.border,
+                            ),
+                        )
+                        Row(
+                            Modifier.fillMaxWidth().padding(top = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("Background audio", Modifier.weight(1f), color = p.textPrimary, fontSize = 13.sp)
+                            Switch(
+                                checked = state.backgroundAudioEnabled,
+                                onCheckedChange = vm::setBackgroundAudioEnabled,
+                                colors = SwitchDefaults.colors(checkedThumbColor = p.onAccent, checkedTrackColor = p.accent),
+                            )
+                        }
                     }
                     Picker.SUBS -> {
                         Option("Off", playback.subtitleTracks.none { it.selected }, close) { vm.selectSubtitleTrack(null) }
                         playback.subtitleTracks.forEach { track ->
                             Option(track.label, track.selected, close) { vm.selectSubtitleTrack(track) }
                         }
+                        Text("Subtitle size", Modifier.padding(top = 12.dp), p.textPrimary, fontSize = 12.sp)
+                        Row(
+                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            SubtitleSizePreset.entries.forEach { preset ->
+                                FilterChip(
+                                    selected = state.subtitleSize == preset,
+                                    onClick = { vm.setSubtitleSize(preset) },
+                                    label = { Text(preset.label) },
+                                )
+                            }
+                        }
+                        TextButton(
+                            enabled = onPickExternalSubtitle != null,
+                            onClick = { onPickExternalSubtitle?.invoke(); close() },
+                        ) { Text("Load .SRT / .VTT / .ASS", color = p.accent) }
                     }
                     Picker.AI -> {
                         Option("Off (Native Video)", state.activeAiModelId == null, close) {
@@ -588,10 +884,77 @@ private fun SelectionDialog(
                             Text("Download / Manage AI Models in Settings", color = p.accent)
                         }
                     }
+                    Picker.SLEEP -> {
+                        Option("Off", state.sleepTimerRemainingSec == null && !state.sleepTimerEndOfVideo, close) {
+                            vm.setSleepTimerMinutes(null)
+                        }
+                        listOf(15, 30, 45, 60).forEach { minutes ->
+                            Option("$minutes min", state.sleepTimerRemainingSec == minutes * 60, close) {
+                                vm.setSleepTimerMinutes(minutes)
+                            }
+                        }
+                        Option("End of Video", state.sleepTimerEndOfVideo, close, vm::setSleepTimerEndOfVideo)
+                        state.sleepTimerRemainingSec?.let { remaining ->
+                            Text("zz ${shortTimestamp(remaining * 1_000L)} remaining", color = p.accent,
+                                modifier = Modifier.padding(start = 10.dp, top = 4.dp))
+                        }
+                    }
+                    Picker.LOOP -> {
+                        RepeatMode.entries.forEach { mode ->
+                            Option(mode.label, playback.repeatMode == mode, close) { vm.setRepeatMode(mode) }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = vm::setAbLoopStart, modifier = Modifier.weight(1f)) {
+                                Text("Set A", color = p.accent)
+                            }
+                            OutlinedButton(onClick = vm::setAbLoopEnd, modifier = Modifier.weight(1f)) {
+                                Text("Set B", color = p.accent)
+                            }
+                            OutlinedButton(onClick = vm::clearAbLoop, modifier = Modifier.weight(1f)) {
+                                Text("Clear", color = p.accent)
+                            }
+                        }
+                        StatRow("A", playback.abLoopStartMs?.let(::timestamp) ?: "—")
+                        StatRow("B", playback.abLoopEndMs?.let(::timestamp) ?: "—")
+                    }
+                    Picker.STATS -> {
+                        val stats = playback.mediaStats
+                        val resolution = if (stats.width > 0 && stats.height > 0) "${stats.width} × ${stats.height}" else "Unknown"
+                        StatRow("Video codec", stats.videoCodec ?: "Unknown")
+                        StatRow("Resolution", resolution)
+                        StatRow("Frame rate", if (stats.frameRate > 0f) String.format(Locale.ROOT, "%.2f fps", stats.frameRate) else "Unknown")
+                        StatRow("Bitrate", if (stats.videoBitrateKbps > 0) "${stats.videoBitrateKbps} kbps" else "Unknown")
+                        StatRow("HDR / color", stats.colorSpace ?: playback.hdrUiState.statusBadge)
+                        StatRow("AI shader", playback.activeAiModelId ?: "Off")
+                        StatRow(
+                            "Audio",
+                            listOfNotNull(
+                                stats.audioCodec,
+                                "${stats.audioChannels} ch".takeIf { stats.audioChannels > 0 },
+                                "${stats.audioSampleRateHz / 1_000} kHz".takeIf { stats.audioSampleRateHz > 0 },
+                            ).joinToString(" · ").ifBlank { "Unknown" },
+                        )
+                        StatRow("Audio boost", "+${playback.audioBoostDb} dB")
+                        StatRow("Source", playback.currentItem?.let(::source) ?: "Unknown")
+                    }
                 }
             }
         },
     )
+}
+
+@Composable
+private fun StatRow(label: String, value: String) {
+    val p = RcTheme.palette
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, Modifier.weight(0.42f), color = p.textMuted, fontSize = 12.sp)
+        Text(value, Modifier.weight(0.58f), color = p.textPrimary, fontSize = 12.sp)
+    }
 }
 
 @Composable

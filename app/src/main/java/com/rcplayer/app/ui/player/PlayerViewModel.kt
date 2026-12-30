@@ -17,6 +17,11 @@ data class PlayerUiState(
     val installedAiModels: List<AiModelStatus> = emptyList(),
     val activeAiModelId: String? = null,
     val aiStrengthPercent: Int = 80,
+    val sleepTimerRemainingSec: Int? = null,
+    val sleepTimerEndOfVideo: Boolean = false,
+    val isSpeedBoosted: Boolean = false,
+    val subtitleSize: SubtitleSizePreset = SubtitleSizePreset.MEDIUM,
+    val backgroundAudioEnabled: Boolean = false,
 )
 
 class PlayerViewModel(
@@ -33,6 +38,8 @@ class PlayerViewModel(
 
     private val state = MutableStateFlow(PlayerUiState(playbackEngine.stateFlow.value, playlistController.queueFlow.value))
     val uiState = state.asStateFlow()
+    private var sleepTimerJob: Job? = null
+    private var preBoostSpeed = playbackEngine.stateFlow.value.speed
     @Volatile
     private var sdrAlwaysOn = true
 
@@ -47,10 +54,27 @@ class PlayerViewModel(
                 ) {
                     playlistController.markItemFailed(id, reason)
                 }
+                val shouldFinishEndOfVideoTimer = state.value.sleepTimerEndOfVideo && (
+                    playback.currentItem?.id != state.value.playback.currentItem?.id ||
+                        playback.currentItem == null ||
+                        (playback.durationMs > 0L && playback.positionMs >= playback.durationMs && !playback.isPlaying)
+                    )
+                if (shouldFinishEndOfVideoTimer) {
+                    if (playback.isPlaying) playbackEngine.playPause()
+                    sleepTimerJob?.cancel()
+                }
                 state.update {
                     if (playback.currentItem?.id != it.playback.currentItem?.id) {
-                        it.copy(playback = playback, scrubPositionMs = null, scrubPreviewBytes = null)
-                    } else it.copy(playback = playback)
+                        it.copy(
+                            playback = playback,
+                            scrubPositionMs = null,
+                            scrubPreviewBytes = null,
+                            sleepTimerEndOfVideo = if (shouldFinishEndOfVideoTimer) false else it.sleepTimerEndOfVideo,
+                        )
+                    } else it.copy(
+                        playback = playback,
+                        sleepTimerEndOfVideo = if (shouldFinishEndOfVideoTimer) false else it.sleepTimerEndOfVideo,
+                    )
                 }
             }
         }
@@ -74,6 +98,8 @@ class PlayerViewModel(
                         installedAiModels = installed,
                         activeAiModelId = validActiveId,
                         aiStrengthPercent = settings.aiStrengthPercent,
+                        subtitleSize = settings.subtitleSize,
+                        backgroundAudioEnabled = settings.backgroundAudioEnabled,
                     )
                 }
             }
@@ -146,8 +172,87 @@ class PlayerViewModel(
         playbackEngine.setResizeMode(modes[(playbackEngine.stateFlow.value.resizeMode.ordinal + 1) % modes.size])
     }
 
+    fun setResizeMode(mode: ResizeMode) = playbackEngine.setResizeMode(mode)
+
     fun cycleSpeed() = setSpeed(speeds[(speeds.indexOf(playbackEngine.stateFlow.value.speed) + 1) % speeds.size])
     fun setSpeed(speed: Float) = playbackEngine.setSpeed(speed)
+
+    fun setSleepTimerMinutes(minutes: Int?) {
+        sleepTimerJob?.cancel()
+        if (minutes == null) {
+            state.update { it.copy(sleepTimerRemainingSec = null, sleepTimerEndOfVideo = false) }
+            return
+        }
+        val remaining = minutes.coerceIn(1, Int.MAX_VALUE / 60) * 60
+        state.update { it.copy(sleepTimerRemainingSec = remaining, sleepTimerEndOfVideo = false) }
+        sleepTimerJob = scope.launch {
+            while (true) {
+                delay(1_000)
+                val next = (state.value.sleepTimerRemainingSec ?: break) - 1
+                if (next <= 0) {
+                    if (playbackEngine.stateFlow.value.isPlaying) playbackEngine.playPause()
+                    state.update { it.copy(sleepTimerRemainingSec = null, sleepTimerEndOfVideo = false) }
+                    break
+                }
+                state.update { it.copy(sleepTimerRemainingSec = next) }
+            }
+        }
+    }
+
+    fun setSleepTimerEndOfVideo() {
+        sleepTimerJob?.cancel()
+        val playback = playbackEngine.stateFlow.value
+        val alreadyEnded = playback.currentItem == null ||
+            (playback.durationMs > 0L && playback.positionMs >= playback.durationMs && !playback.isPlaying)
+        if (alreadyEnded) {
+            if (playback.isPlaying) playbackEngine.playPause()
+            state.update { it.copy(sleepTimerRemainingSec = null, sleepTimerEndOfVideo = false) }
+        } else {
+            state.update { it.copy(sleepTimerRemainingSec = null, sleepTimerEndOfVideo = true) }
+        }
+    }
+
+    fun startSpeedBoost() {
+        if (!state.value.isSpeedBoosted) preBoostSpeed = playbackEngine.stateFlow.value.speed
+        playbackEngine.setSpeed(2.0f)
+        state.update { it.copy(isSpeedBoosted = true) }
+    }
+
+    fun stopSpeedBoost() {
+        if (!state.value.isSpeedBoosted) return
+        playbackEngine.setSpeed(preBoostSpeed)
+        state.update { it.copy(isSpeedBoosted = false) }
+    }
+
+    fun cycleRepeatMode() {
+        val modes = RepeatMode.entries
+        val nextIndex = (playbackEngine.stateFlow.value.repeatMode.ordinal + 1) % modes.size
+        setRepeatMode(modes[nextIndex])
+    }
+
+    fun setRepeatMode(mode: RepeatMode) = playbackEngine.setRepeatMode(mode)
+
+    fun setAudioBoostDb(db: Int) = playbackEngine.setAudioBoostDb(db.coerceIn(0, 15))
+
+    fun setAbLoopStart() = playbackEngine.setAbLoop(playbackEngine.stateFlow.value.positionMs, null)
+
+    fun setAbLoopEnd() {
+        val playback = playbackEngine.stateFlow.value
+        val start = playback.abLoopStartMs ?: return
+        if (playback.positionMs > start) playbackEngine.setAbLoop(start, playback.positionMs)
+    }
+
+    fun clearAbLoop() = playbackEngine.setAbLoop(null, null)
+
+    fun setSubtitleSize(preset: SubtitleSizePreset) {
+        scope.launch { settingsStore.setSubtitleSize(preset) }
+    }
+
+    fun setBackgroundAudioEnabled(enabled: Boolean) {
+        scope.launch { settingsStore.setBackgroundAudioEnabled(enabled) }
+    }
+
+    fun loadExternalSubtitle(uri: String) = playbackEngine.loadExternalSubtitle(uri)
     fun selectAudioTrack(option: TrackOption) = playbackEngine.selectAudioTrack(option)
     fun selectSubtitleTrack(option: TrackOption?) = playbackEngine.selectSubtitleTrack(option)
     fun setHdrPreference(pref: HdrModePreference) {

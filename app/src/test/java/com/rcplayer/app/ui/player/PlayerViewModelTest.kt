@@ -14,7 +14,15 @@ class PlayerViewModelTest {
     private val videos = listOf("1", "2", "3").map {
         VideoItem(it, it, "file:///$it", if (it == "1") MediaSourceType.SMB else MediaSourceType.LOCAL)
     }
-    private val store = MemorySettings()
+    private val memorySettings = MemorySettings()
+    private val store = object : SettingsStore by memorySettings {
+        override suspend fun setSubtitleSize(preset: SubtitleSizePreset) {
+            memorySettings.settingsFlow.value = memorySettings.settingsFlow.value.copy(subtitleSize = preset)
+        }
+        override suspend fun setBackgroundAudioEnabled(enabled: Boolean) {
+            memorySettings.settingsFlow.value = memorySettings.settingsFlow.value.copy(backgroundAudioEnabled = enabled)
+        }
+    }
     private val playlist = object : PlaylistController {
         override val queueFlow = MutableStateFlow(PlaybackQueue(videos, 0))
         override fun selectIndex(index: Int): VideoItem? {
@@ -35,6 +43,10 @@ class PlayerViewModelTest {
     }
     private val engine = object : PlaybackEngine {
         override val stateFlow = MutableStateFlow(PlaybackState(videos.first(), durationMs = 10000))
+        var appliedRepeatMode: RepeatMode? = null
+        var audioBoostDb: Int? = null
+        var abLoop: Pair<Long?, Long?>? = null
+        var externalSubtitleUri: String? = null
         private fun update(change: PlaybackState.() -> PlaybackState) {
             stateFlow.value = stateFlow.value.change()
         }
@@ -51,6 +63,22 @@ class PlayerViewModelTest {
         override fun playPause() = update { copy(isPlaying = !isPlaying) }
         override fun selectAudioTrack(option: TrackOption) = update { copy(audioTracks = listOf(option)) }
         override fun selectSubtitleTrack(option: TrackOption?) = update { copy(subtitleTracks = listOfNotNull(option)) }
+        override fun setRepeatMode(mode: RepeatMode) {
+            appliedRepeatMode = mode
+            update { copy(repeatMode = mode) }
+        }
+        override fun setAudioBoostDb(db: Int) {
+            audioBoostDb = db
+            update { copy(audioBoostDb = db) }
+        }
+        override fun setAbLoop(startMs: Long?, endMs: Long?) {
+            abLoop = startMs to endMs
+            update { copy(abLoopStartMs = startMs, abLoopEndMs = endMs) }
+        }
+        override fun loadExternalSubtitle(uri: String, mimeType: String?) {
+            externalSubtitleUri = uri
+            update { copy(externalSubtitleUri = uri) }
+        }
         override fun setHdrPreference(preference: HdrModePreference) = error("unused")
         override fun setAiEnhancement(model: AiModelSpec?, shaderSource: String?, strengthPercent: Int) = Unit
         override fun loadQueue(items: List<VideoItem>, startIndex: Int, startPositionMs: Long) = error("unused")
@@ -175,5 +203,90 @@ class PlayerViewModelTest {
         assertTrue(requests.isEmpty())
         assertNull(vm.uiState.value.scrubPreviewBytes)
         assertEquals(40L, vm.uiState.value.scrubPositionMs)
+    }
+
+    @Test fun sleepTimerCountsDownAndPausesPlayback() = runTest {
+        engine.stateFlow.value = engine.stateFlow.value.copy(isPlaying = true)
+        val vm = player()
+
+        vm.setSleepTimerMinutes(1)
+        assertEquals(60, vm.uiState.value.sleepTimerRemainingSec)
+        advanceTimeBy(59_000)
+        runCurrent()
+        assertEquals(1, vm.uiState.value.sleepTimerRemainingSec)
+        assertTrue(engine.stateFlow.value.isPlaying)
+
+        advanceTimeBy(1_000)
+        runCurrent()
+        assertFalse(engine.stateFlow.value.isPlaying)
+        assertNull(vm.uiState.value.sleepTimerRemainingSec)
+    }
+
+    @Test fun speedBoostSetsDoubleSpeedAndRestoresPreviousSpeed() = runTest {
+        val vm = player()
+        vm.setSpeed(1.5f)
+        runCurrent()
+
+        vm.startSpeedBoost()
+        runCurrent()
+        assertTrue(vm.uiState.value.isSpeedBoosted)
+        assertEquals(2f, engine.stateFlow.value.speed)
+
+        vm.stopSpeedBoost()
+        runCurrent()
+        assertFalse(vm.uiState.value.isSpeedBoosted)
+        assertEquals(1.5f, engine.stateFlow.value.speed)
+    }
+
+    @Test fun repeatModeAudioBoostAndAbLoopDelegateToEngine() = runTest {
+        val vm = player()
+        vm.setRepeatMode(RepeatMode.ALL)
+        vm.setAudioBoostDb(20)
+        engine.stateFlow.value = engine.stateFlow.value.copy(positionMs = 1_500)
+        vm.setAbLoopStart()
+        engine.stateFlow.value = engine.stateFlow.value.copy(positionMs = 4_500)
+        vm.setAbLoopEnd()
+        runCurrent()
+
+        assertEquals(RepeatMode.ALL, engine.appliedRepeatMode)
+        assertEquals(15, engine.audioBoostDb)
+        assertEquals(1_500L to 4_500L, engine.abLoop)
+
+        vm.clearAbLoop()
+        runCurrent()
+        assertEquals(null to null, engine.abLoop)
+
+        vm.loadExternalSubtitle("content://captions/movie.srt")
+        runCurrent()
+        assertEquals("content://captions/movie.srt", engine.externalSubtitleUri)
+
+        vm.cycleRepeatMode()
+        runCurrent()
+        assertEquals(RepeatMode.OFF, engine.appliedRepeatMode)
+    }
+
+    @Test fun subtitleSizeAndBackgroundAudioPersistToSettings() = runTest {
+        val vm = player()
+        vm.setSubtitleSize(SubtitleSizePreset.LARGE)
+        vm.setBackgroundAudioEnabled(true)
+        runCurrent()
+
+        assertEquals(SubtitleSizePreset.LARGE, memorySettings.settingsFlow.value.subtitleSize)
+        assertTrue(memorySettings.settingsFlow.value.backgroundAudioEnabled)
+        assertEquals(SubtitleSizePreset.LARGE, vm.uiState.value.subtitleSize)
+        assertTrue(vm.uiState.value.backgroundAudioEnabled)
+    }
+
+    @Test fun endOfVideoSleepTimerPausesWhenPlaybackChangesItem() = runTest {
+        engine.stateFlow.value = engine.stateFlow.value.copy(isPlaying = true)
+        val vm = player()
+        vm.setSleepTimerEndOfVideo()
+        assertTrue(vm.uiState.value.sleepTimerEndOfVideo)
+
+        engine.stateFlow.value = PlaybackState(videos[1], isPlaying = true, durationMs = 10_000)
+        runCurrent()
+
+        assertFalse(vm.uiState.value.sleepTimerEndOfVideo)
+        assertFalse(engine.stateFlow.value.isPlaying)
     }
 }
