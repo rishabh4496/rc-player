@@ -1,0 +1,259 @@
+package com.rcplayer.app.data.network.server
+
+import android.content.Context
+import android.net.Uri
+import android.net.nsd.NsdManager
+import android.net.nsd.NsdServiceInfo
+import android.os.Build
+import com.rcplayer.app.core.contracts.LocalShareServer
+import com.rcplayer.app.core.model.LocalShareServerState
+import com.rcplayer.app.core.model.MediaSourceType
+import com.rcplayer.app.core.model.VideoItem
+import com.rcplayer.app.data.network.discovery.lanAddress
+import java.io.*
+import java.net.*
+import java.util.concurrent.*
+import kotlin.concurrent.thread
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+fun interface StreamOpener {
+    fun open(video: VideoItem): InputStream?
+}
+
+private fun VideoItem.file(): File? = when {
+    uri.startsWith("file:") -> File(URI(uri))
+    uri.startsWith("/") -> File(uri)
+    else -> null
+}
+
+class RcLocalShareServerImpl(
+    context: Context? = null,
+    private val port: Int = 8090,
+    private val streamOpener: StreamOpener = StreamOpener { video ->
+        video.file()?.inputStream() ?: context?.contentResolver?.openInputStream(Uri.parse(video.uri))
+    },
+) : LocalShareServer {
+    private val app = context?.applicationContext
+    private val state = MutableStateFlow(LocalShareServerState())
+    override val stateFlow = state.asStateFlow()
+    private var session: Session? = null
+    private var unregister: (() -> Unit)? = null
+
+    @Synchronized override fun start(videosProvider: () -> List<VideoItem>) {
+        if (session != null) return
+        try {
+            // Keep indices stable across listing, playback and later seek requests.
+            val videos = videosProvider().filter { it.sourceType == MediaSourceType.LOCAL }.map {
+                if (it.sizeBytes > 0) it else it.copy(sizeBytes = it.file()?.length() ?: 0)
+            }
+            val address = if (app == null) InetAddress.getByName("127.0.0.1")
+                else lanAddress() ?: error("No local Wi-Fi address available")
+            val socket = try {
+                ServerSocket(port, 32, address)
+            } catch (busy: BindException) {
+                ServerSocket(0, 32, address)
+            }
+            val active = Session(socket, videos)
+            session = active
+            thread(name = "RC Player HTTP", isDaemon = true) { active.acceptClients() }
+            val name = if (app == null) "RC Player" else "RC Player ${Build.MODEL}"
+            runCatching { advertise(name, socket.localPort) }
+            state.value = LocalShareServerState(
+                isRunning = true, shareUrl = "http://${address.hostAddress}:${socket.localPort}",
+                deviceName = name, port = socket.localPort, sharedVideoCount = videos.size,
+            )
+        } catch (error: Exception) {
+            stop()
+            state.value = LocalShareServerState(errorMessage = error.message ?: "Could not start sharing")
+        }
+    }
+
+    private fun advertise(name: String, port: Int) {
+        val manager = app?.getSystemService(NsdManager::class.java) ?: return
+        val listener = object : NsdManager.RegistrationListener {
+            override fun onRegistrationFailed(info: NsdServiceInfo, code: Int) {}
+            override fun onUnregistrationFailed(info: NsdServiceInfo, code: Int) {}
+            override fun onServiceRegistered(info: NsdServiceInfo) {}
+            override fun onServiceUnregistered(info: NsdServiceInfo) {}
+        }
+        val info = NsdServiceInfo().apply {
+            serviceName = name
+            serviceType = "_rcplayer._tcp."
+            this.port = port
+        }
+        manager.registerService(info, NsdManager.PROTOCOL_DNS_SD, listener)
+        unregister = { manager.unregisterService(listener) }
+    }
+
+    @Synchronized override fun stop() {
+        session?.close()
+        session = null
+        runCatching { unregister?.invoke() }
+        unregister = null
+        state.value = LocalShareServerState()
+    }
+
+    private inner class Session(val socket: ServerSocket, val videos: List<VideoItem>) {
+        private val clients = ConcurrentHashMap.newKeySet<Socket>()
+        private val workers = ThreadPoolExecutor(0, 12, 30, TimeUnit.SECONDS, SynchronousQueue())
+
+        fun acceptClients() {
+            while (!socket.isClosed) {
+                val client = try { socket.accept() } catch (_: IOException) { break }
+                clients.add(client)
+                try {
+                    workers.execute {
+                        try {
+                            client.use {
+                                it.soTimeout = 5000
+                                serve(it, videos)
+                            }
+                        } catch (_: IOException) {
+                            // Players routinely close the current request when seeking.
+                        } finally {
+                            clients.remove(client)
+                        }
+                    }
+                } catch (_: RejectedExecutionException) {
+                    clients.remove(client)
+                    runCatching { client.close() }
+                }
+            }
+        }
+
+        fun close() {
+            runCatching { socket.close() }
+            workers.shutdownNow()
+            clients.forEach { runCatching { it.close() } }
+        }
+    }
+
+    private fun serve(client: Socket, videos: List<VideoItem>) {
+        val out = client.getOutputStream()
+        val input = client.getInputStream().buffered()
+        val header = StringBuilder()
+        while (!header.endsWith("\r\n\r\n")) {
+            if (header.length >= 16384) return out.headers("431 Request Header Fields Too Large", 0)
+            val byte = input.read()
+            if (byte < 0) return
+            header.append(byte.toChar())
+        }
+        val lines = header.lines()
+        val request = lines.first().split(' ')
+        if (request.size != 3) return out.headers("400 Bad Request", 0)
+        val head = request[0] == "HEAD"
+        if (!head && request[0] != "GET") return out.headers("405 Method Not Allowed", 0, extra = "Allow: GET, HEAD\r\n")
+        val path = request[1].substringBefore('?')
+        when {
+            path == "/" -> out.document("text/html", html(videos), head)
+            path == "/api/videos" -> out.document("application/json", json(videos), head)
+            path.startsWith("/video/") -> {
+                val index = path.removePrefix("/video/").substringBefore('/').toIntOrNull()
+                val video = index?.let(videos::getOrNull) ?: return out.headers("404 Not Found", 0)
+                val range = lines.firstOrNull { it.startsWith("Range:", true) }?.substringAfter(':')?.trim()
+                stream(out, video, head, range)
+            }
+            else -> out.headers("404 Not Found", 0)
+        }
+    }
+
+    private fun stream(out: OutputStream, video: VideoItem, head: Boolean, range: String?) {
+        val mime = URLConnection.guessContentTypeFromName(video.title)
+            ?.takeIf { it.startsWith("video/") } ?: "video/mp4"
+        val size = video.sizeBytes.takeIf { it > 0 } ?: runCatching {
+            app?.contentResolver?.openAssetFileDescriptor(Uri.parse(video.uri), "r")?.use { it.length }
+        }.getOrNull()
+        // Some document providers expose only a sequential pipe. EOF delimits that response.
+        if (size == null || size < 0) {
+            if (head) return out.headers("200 OK", null, mime)
+            val source = open(video) ?: return out.headers("404 Not Found", 0)
+            source.use {
+                out.headers("200 OK", null, mime)
+                it.copyTo(out, 64 * 1024)
+            }
+            return
+        }
+        val accept = "Accept-Ranges: bytes\r\n"
+        val span = if (range == null) 0L until size else parseRange(range, size)
+            ?: return out.headers("416 Range Not Satisfiable", 0, extra = "${accept}Content-Range: bytes */$size\r\n")
+        val count = span.last - span.first + 1
+        val status = if (range == null) "200 OK" else "206 Partial Content"
+        val extra = if (range == null) accept else "${accept}Content-Range: bytes ${span.first}-${span.last}/$size\r\n"
+        if (head) return out.headers(status, count, mime, extra)
+        val source = open(video) ?: return out.headers("404 Not Found", 0)
+        source.use {
+            var skip = span.first
+            while (skip > 0) {
+                val skipped = it.skip(skip)
+                if (skipped > 0) skip -= skipped
+                else if (it.read() == -1) return out.headers("500 Internal Server Error", 0)
+                else skip--
+            }
+            out.headers(status, count, mime, extra)
+            val buffer = ByteArray(64 * 1024)
+            var remaining = count
+            while (remaining > 0) {
+                val read = it.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
+                if (read < 0) break
+                out.write(buffer, 0, read)
+                remaining -= read
+            }
+        }
+    }
+
+    private fun open(video: VideoItem) = runCatching { streamOpener.open(video) }.getOrNull()
+}
+
+private fun parseRange(header: String, size: Long): LongRange? {
+    val (start, end) = Regex("""bytes=(\d*)-(\d*)""", RegexOption.IGNORE_CASE)
+        .matchEntire(header)?.destructured ?: return null
+    if (size <= 0) return null
+    if (start.isEmpty()) {
+        val length = end.toLongOrNull()?.takeIf { it > 0 } ?: return null
+        return maxOf(0L, size - length) until size
+    }
+    val first = start.toLongOrNull() ?: return null
+    val last = if (end.isEmpty()) size - 1 else end.toLongOrNull() ?: return null
+    return if (first >= size || last < first) null else first..minOf(last, size - 1)
+}
+
+private fun OutputStream.headers(status: String, length: Long?, type: String = "text/plain", extra: String = "") {
+    val size = if (length == null) "" else "Content-Length: $length\r\n"
+    write(("HTTP/1.1 $status\r\nContent-Type: $type\r\n$size" +
+        "Connection: close\r\nCache-Control: no-store\r\n$extra\r\n").toByteArray())
+}
+
+private fun OutputStream.document(type: String, text: String, head: Boolean) {
+    val body = text.toByteArray()
+    headers("200 OK", body.size.toLong(), "$type; charset=utf-8")
+    if (!head) write(body)
+}
+
+private fun html(videos: List<VideoItem>) = buildString {
+    append("""<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+        <title>RC Player</title><style>body{background:#101319;color:white;font:17px system-ui;
+        max-width:48rem;margin:3rem auto;padding:0 1rem}a{display:block;padding:1rem;color:#acd6ff;
+        border-bottom:1px solid #343943;overflow-wrap:anywhere}a:hover{background:#222933}</style>
+        <h1>RC Player</h1>""")
+    videos.forEachIndexed { index, video ->
+        val encoded = URLEncoder.encode(video.title, "UTF-8").replace("+", "%20")
+        val title = video.title.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        append("""<a href="/video/$index/$encoded">$title</a>""")
+    }
+}
+
+private fun String.jsonQuoted() = buildString {
+    append('"')
+    for (ch in this@jsonQuoted) when {
+        ch == '"' || ch == '\\' -> append('\\').append(ch)
+        ch < ' ' -> append("\\u").append(ch.code.toString(16).padStart(4, '0'))
+        else -> append(ch)
+    }
+    append('"')
+}
+
+private fun json(videos: List<VideoItem>) = videos.indices.joinToString(",", "[", "]") { index ->
+    val video = videos[index]
+    """{"id":"$index","title":${video.title.jsonQuoted()},"sizeBytes":${video.sizeBytes},"durationMs":${video.durationMs},"streamPath":"/video/$index"}"""
+}
