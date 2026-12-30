@@ -2,6 +2,7 @@
 
 import com.rcplayer.app.core.contracts.*
 import com.rcplayer.app.core.model.*
+import java.util.UUID
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -12,6 +13,9 @@ data class NetworkHubUiState(
     val discoveredHosts: List<DiscoveredHost> = emptyList(),
     val isScanning: Boolean = false,
     val localShareState: LocalShareServerState = LocalShareServerState(),
+    val tabs: List<NetworkTabState> = emptyList(),
+    val activeTabId: String? = null,
+    val lastAutoMergeNotice: String? = null,
     val activeProfile: NetworkHostProfile? = null,
     val currentPath: String = "",
     val breadcrumbs: List<String> = emptyList(),
@@ -35,17 +39,35 @@ class NetworkHubViewModel(
     private val playlistController: PlaylistController,
     private val scope: CoroutineScope,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val endpointResolver: HostEndpointResolver? = null,
 ) {
     private val state = MutableStateFlow(NetworkHubUiState())
     val uiState = state.asStateFlow()
 
-    // DLNA object IDs need not encode either the parent or the display name.
-    private var folders = emptyList<NetworkEntry>()
-    private var listingJob: Job? = null
+    // Per-tab folder trails (DLNA object IDs need not encode parent or display name) and listing jobs.
+    private val tabTrails = mutableMapOf<String, List<NetworkEntry>>()
+    private val tabJobs = mutableMapOf<String, Job>()
+    private var reconciling = false
 
     init {
-        scope.launch { profileStore.profilesFlow.collect { profiles -> state.update { it.copy(savedProfiles = profiles) } } }
-        scope.launch { discoveryService.discoveredHostsFlow.collect { hosts -> state.update { it.copy(discoveredHosts = hosts) } } }
+        scope.launch {
+            profileStore.profilesFlow.collect { profiles ->
+                state.update { it.copy(savedProfiles = profiles) }
+                val hosts = state.value.discoveredHosts
+                if (hosts.isNotEmpty() && profiles.isNotEmpty()) {
+                    reconcileDiscoveredHosts(hosts, profiles)
+                }
+            }
+        }
+        scope.launch {
+            discoveryService.discoveredHostsFlow.collect { hosts ->
+                state.update { it.copy(discoveredHosts = hosts) }
+                val profiles = state.value.savedProfiles
+                if (hosts.isNotEmpty() && profiles.isNotEmpty()) {
+                    reconcileDiscoveredHosts(hosts, profiles)
+                }
+            }
+        }
         scope.launch { discoveryService.isScanningFlow.collect { scanning -> state.update { it.copy(isScanning = scanning) } } }
         scope.launch { localShareServer.stateFlow.collect { share -> state.update { it.copy(localShareState = share) } } }
         scope.launch { playlistController.queueFlow.collect { queue -> state.update { it.copy(queueCount = queue.items.size) } } }
@@ -63,20 +85,105 @@ class NetworkHubViewModel(
         }
     }
 
+    fun findMatchingSavedProfile(
+        discovered: DiscoveredHost,
+        savedProfiles: List<NetworkHostProfile> = state.value.savedProfiles,
+    ): NetworkHostProfile? = endpointResolver?.findMatchingProfile(discovered, savedProfiles)
+        ?: matchProfileFallback(discovered, savedProfiles)
+
     fun selectProfile(profile: NetworkHostProfile, forceRefresh: Boolean = false) {
-        browse(profile, emptyList(), forceRefresh)
+        val existing = state.value.tabs.firstOrNull { it.profile.id == profile.id }
+        if (existing != null) {
+            if (!forceRefresh) {
+                switchTab(existing.tabId)
+                return
+            }
+            updateTab(existing.tabId) {
+                it.copy(
+                    profile = profile,
+                    activeEndpointHost = profile.host,
+                    breadcrumbs = replaceRootBreadcrumb(it.breadcrumbs, profile.displayName),
+                )
+            }
+            state.update { it.withTabs(it.tabs, existing.tabId) }
+            browse(existing.tabId, profile, emptyList(), forceRefresh = true)
+            return
+        }
+        openProfileInNewTab(profile, forceRefresh = forceRefresh)
+    }
+
+    fun openProfileInNewTab(profile: NetworkHostProfile) {
+        openProfileInNewTab(profile, forceRefresh = false)
+    }
+
+    private fun openProfileInNewTab(profile: NetworkHostProfile, forceRefresh: Boolean) {
+        val tabId = "tab-${profile.id}-${UUID.randomUUID()}"
+        val newTab = NetworkTabState(
+            tabId = tabId,
+            profile = profile,
+            activeEndpointHost = profile.host,
+        )
+        tabTrails[tabId] = emptyList()
+        state.update { current -> current.withTabs(current.tabs + newTab, tabId) }
+        browse(tabId, profile, emptyList(), forceRefresh = forceRefresh)
+    }
+
+    fun switchTab(tabId: String) {
+        state.update { current ->
+            if (current.tabs.none { it.tabId == tabId }) current
+            else current.withTabs(current.tabs, tabId)
+        }
+    }
+
+    fun closeTab(tabId: String) {
+        tabJobs.remove(tabId)?.cancel()
+        tabTrails.remove(tabId)
+        state.update { current ->
+            val idx = current.tabs.indexOfFirst { it.tabId == tabId }
+            if (idx < 0) return@update current
+            val remaining = current.tabs.filterNot { it.tabId == tabId }
+            val nextActive = if (current.activeTabId == tabId) {
+                remaining.getOrNull(idx.coerceAtMost(remaining.lastIndex))?.tabId
+            } else {
+                current.activeTabId
+            }
+            current.withTabs(remaining, nextActive)
+        }
     }
 
     fun saveAndConnectProfile(profile: NetworkHostProfile) {
         val previous = state.value.savedProfiles.find { it.id == profile.id }
+        val metadataOnly = previous != null && previous.copy(
+            displayName = profile.displayName,
+            knownHosts = profile.knownHosts,
+            deviceFingerprint = profile.deviceFingerprint,
+            hostname = profile.hostname,
+            macAddress = profile.macAddress,
+            lastActiveHost = profile.lastActiveHost,
+        ) == profile
         scope.launch {
             try {
-                if (previous != null && previous.copy(displayName = profile.displayName) != profile) {
-                    if (state.value.activeProfile?.id == profile.id) listingJob?.cancel()
+                if (previous != null && !metadataOnly) {
+                    state.value.tabs
+                        .filter { it.profile.id == profile.id }
+                        .forEach { tabJobs.remove(it.tabId)?.cancel() }
                     directoryCache.invalidateHost(profile.id)
                 }
                 profileStore.saveProfile(profile)
-                selectProfile(profile)
+                if (previous != null && metadataOnly) {
+                    updateTabsForProfile(profile.id) { tab ->
+                        tab.copy(
+                            profile = profile,
+                            activeEndpointHost = profile.host,
+                            breadcrumbs = replaceRootBreadcrumb(tab.breadcrumbs, profile.displayName),
+                        )
+                    }
+                    selectProfile(profile, forceRefresh = false)
+                } else {
+                    selectProfile(profile, forceRefresh = previous != null)
+                }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 ensureActive()
                 state.update { it.copy(errorMessage = "Could not save host: ${e.message}", isLoading = false) }
@@ -85,6 +192,31 @@ class NetworkHubViewModel(
     }
 
     fun quickAddDiscoveredHost(host: DiscoveredHost) {
+        val matched = findMatchingSavedProfile(host)
+        if (matched != null) {
+            scope.launch {
+                val merged = mergeIfNeeded(matched, host)
+                val target = merged?.first ?: matched
+                if (merged != null) {
+                    profileStore.saveProfile(target)
+                    updateTabsForProfile(target.id) { tab ->
+                        tab.copy(
+                            profile = target,
+                            activeEndpointHost = target.host,
+                            breadcrumbs = replaceRootBreadcrumb(tab.breadcrumbs, target.displayName),
+                            statusNotice = if (merged.second) "Updated IP → ${target.host}" else tab.statusNotice,
+                        )
+                    }
+                    if (merged.second) {
+                        state.update {
+                            it.copy(lastAutoMergeNotice = "Updated ${target.displayName} IP → ${target.host} (credentials preserved)")
+                        }
+                    }
+                }
+                selectProfile(target)
+            }
+            return
+        }
         if (!host.protocol.supportsCredentials) saveAndConnectProfile(host.toHostProfile())
     }
 
@@ -92,15 +224,24 @@ class NetworkHubViewModel(
         scope.launch {
             try {
                 profileStore.deleteProfile(profileId)
-                if (state.value.activeProfile?.id == profileId) {
-                    listingJob?.cancel()
-                    folders = emptyList()
-                    state.update {
-                        NetworkHubUiState(savedProfiles = it.savedProfiles, discoveredHosts = it.discoveredHosts,
-                            isScanning = it.isScanning, localShareState = it.localShareState, queueCount = it.queueCount)
+                val removedTabIds = state.value.tabs.filter { it.profile.id == profileId }.map { it.tabId }.toSet()
+                removedTabIds.forEach { tabId ->
+                    tabJobs.remove(tabId)?.cancel()
+                    tabTrails.remove(tabId)
+                }
+                state.update { current ->
+                    val firstRemovedIdx = current.tabs.indexOfFirst { it.tabId in removedTabIds }
+                    val remaining = current.tabs.filterNot { it.tabId in removedTabIds }
+                    val nextActive = if (current.activeTabId in removedTabIds) {
+                        remaining.getOrNull(firstRemovedIdx.coerceAtLeast(0).coerceAtMost(remaining.lastIndex))?.tabId
+                    } else {
+                        current.activeTabId
                     }
+                    current.withTabs(remaining, nextActive)
                 }
                 directoryCache.invalidateHost(profileId)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 ensureActive()
                 state.update { it.copy(errorMessage = "Could not remove host data: ${e.message}") }
@@ -108,73 +249,464 @@ class NetworkHubViewModel(
         }
     }
 
-    fun openFolder(entry: NetworkEntry) {
-        if (entry.isDirectory) state.value.activeProfile?.let { browse(it, folders + entry) }
+    fun mergeSavedProfiles(primaryId: String, secondaryId: String) {
+        if (primaryId == secondaryId) return
+        val profiles = state.value.savedProfiles
+        val primary = profiles.find { it.id == primaryId } ?: return
+        val secondary = profiles.find { it.id == secondaryId } ?: return
+        val combinedHosts = (listOf(primary.host, secondary.host) + primary.knownHosts + secondary.knownHosts)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+        val merged = primary.copy(
+            knownHosts = combinedHosts,
+            deviceFingerprint = primary.deviceFingerprint?.takeIf { it.isNotBlank() }
+                ?: secondary.deviceFingerprint?.takeIf { it.isNotBlank() },
+            hostname = primary.hostname?.takeIf { it.isNotBlank() }
+                ?: secondary.hostname?.takeIf { it.isNotBlank() },
+            macAddress = primary.macAddress?.takeIf { it.isNotBlank() }
+                ?: secondary.macAddress?.takeIf { it.isNotBlank() },
+            controlUrl = primary.controlUrl?.takeIf { it.isNotBlank() }
+                ?: secondary.controlUrl?.takeIf { it.isNotBlank() },
+            lastActiveHost = primary.lastActiveHost?.takeIf { it.isNotBlank() } ?: primary.host,
+        )
+        scope.launch {
+            try {
+                profileStore.saveProfile(merged)
+                profileStore.deleteProfile(secondaryId)
+                directoryCache.invalidateHost(secondaryId)
+                state.update { current ->
+                    val updatedTabs = current.tabs.map { tab ->
+                        if (tab.profile.id == primaryId || tab.profile.id == secondaryId) {
+                            tab.copy(
+                                profile = merged,
+                                activeEndpointHost = merged.host,
+                                breadcrumbs = replaceRootBreadcrumb(tab.breadcrumbs, merged.displayName),
+                                statusNotice = "Merged ${secondary.displayName} (${merged.knownHosts.size} IPs)",
+                            )
+                        } else tab
+                    }
+                    current
+                        .withTabs(updatedTabs, current.activeTabId)
+                        .copy(lastAutoMergeNotice = "Merged ${secondary.displayName} into ${merged.displayName} (${merged.knownHosts.size} IPs)")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                ensureActive()
+                state.update { it.copy(errorMessage = "Could not merge hosts: ${e.message}") }
+            }
+        }
     }
 
-    fun navigateUp() = navigateToBreadcrumb(folders.size - 1)
+    fun addAlternateIpToProfile(profileId: String, alternateHost: String) {
+        val clean = alternateHost.trim()
+        if (clean.isEmpty()) return
+        val profile = findProfile(profileId) ?: return
+        val mergedHosts = (profile.knownHosts + listOf(profile.host, clean))
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+        if (mergedHosts == profile.knownHosts) return
+        val updated = profile.copy(knownHosts = mergedHosts)
+        scope.launch {
+            try {
+                profileStore.saveProfile(updated)
+                updateTabsForProfile(profileId) { it.copy(profile = updated) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                ensureActive()
+                state.update { it.copy(errorMessage = "Could not add alternate IP: ${e.message}") }
+            }
+        }
+    }
+
+    fun removeAlternateIpFromProfile(profileId: String, hostToRemove: String) {
+        val clean = hostToRemove.trim()
+        if (clean.isEmpty()) return
+        val profile = findProfile(profileId) ?: return
+        val remaining = profile.knownHosts
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !it.equals(clean, ignoreCase = true) }
+            .distinct()
+        if (remaining.isEmpty()) return
+        val nextActive = if (profile.host.equals(clean, ignoreCase = true)) remaining.first() else profile.host
+        val nextLastActive = if (profile.lastActiveHost?.equals(clean, ignoreCase = true) == true) nextActive
+            else profile.lastActiveHost
+        val updated = profile.copy(
+            host = nextActive,
+            knownHosts = remaining,
+            lastActiveHost = nextLastActive,
+        )
+        scope.launch {
+            try {
+                profileStore.saveProfile(updated)
+                updateTabsForProfile(profileId) {
+                    it.copy(profile = updated, activeEndpointHost = updated.host)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                ensureActive()
+                state.update { it.copy(errorMessage = "Could not remove IP: ${e.message}") }
+            }
+        }
+    }
+
+    fun detectActiveIpForActiveTab() {
+        state.value.activeProfile?.let { probeAndSwitchActiveIp(it.id) }
+    }
+
+    fun probeAndSwitchActiveIp(profileId: String) {
+        val profile = findProfile(profileId) ?: return
+        val resolver = endpointResolver ?: run {
+            updateTabsForProfile(profileId) { it.copy(statusNotice = "IP check unavailable") }
+            return
+        }
+        val candidates = profile.allCandidateHosts()
+        scope.launch {
+            try {
+                updateTabsForProfile(profileId) { it.copy(statusNotice = "Checking ${candidates.size} IPs...") }
+                val activeIp = resolver.resolveActiveEndpoint(profile)
+                ensureActive()
+                if (!activeIp.isNullOrBlank()) {
+                    val changed = !activeIp.equals(profile.host, ignoreCase = true) ||
+                        profile.lastActiveHost?.equals(activeIp, ignoreCase = true) != true
+                    val updated = profile.withActiveHost(activeIp)
+                    if (changed) {
+                        profileStore.saveProfile(updated)
+                    }
+                    updateTabsForProfile(profileId) {
+                        it.copy(
+                            profile = updated,
+                            activeEndpointHost = activeIp,
+                            statusNotice = if (changed) "Switched to active IP $activeIp"
+                            else "Active IP confirmed: $activeIp",
+                        )
+                    }
+                } else {
+                    updateTabsForProfile(profileId) {
+                        it.copy(statusNotice = "No reachable IP (${candidates.size} checked)")
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                ensureActive()
+                updateTabsForProfile(profileId) {
+                    it.copy(statusNotice = "IP check failed: ${e.message ?: "unreachable"}")
+                }
+            }
+        }
+    }
+
+    fun dismissMergeNotice() {
+        state.update { it.copy(lastAutoMergeNotice = null) }
+    }
+
+    fun dismissTabStatusNotice(tabId: String) {
+        updateTab(tabId) { it.copy(statusNotice = null) }
+    }
+
+    fun openFolder(entry: NetworkEntry) {
+        if (!entry.isDirectory) return
+        val tab = activeTab() ?: return
+        val trail = tabTrails[tab.tabId].orEmpty()
+        browse(tab.tabId, tab.profile, trail + entry)
+    }
+
+    fun navigateUp() {
+        val tab = activeTab() ?: return
+        val trail = tabTrails[tab.tabId].orEmpty()
+        navigateToBreadcrumb(trail.size - 1)
+    }
 
     fun navigateToBreadcrumb(index: Int) {
-        if (index in 0 until folders.size) state.value.activeProfile?.let { browse(it, folders.take(index)) }
+        val tab = activeTab() ?: return
+        val trail = tabTrails[tab.tabId].orEmpty()
+        if (index in 0 until trail.size) browse(tab.tabId, tab.profile, trail.take(index))
     }
 
     fun refreshCurrentDirectory() {
-        state.value.activeProfile?.let { browse(it, folders, forceRefresh = true) }
+        val tab = activeTab() ?: return
+        val trail = tabTrails[tab.tabId].orEmpty()
+        browse(tab.tabId, tab.profile, trail, forceRefresh = true)
     }
 
-    private fun browse(profile: NetworkHostProfile, trail: List<NetworkEntry>, forceRefresh: Boolean = false) {
-        listingJob?.cancel()
+    private fun browse(
+        tabId: String,
+        profile: NetworkHostProfile,
+        trail: List<NetworkEntry>,
+        forceRefresh: Boolean = false,
+    ) {
+        tabJobs.remove(tabId)?.cancel()
         val path = trail.lastOrNull()?.fullPath.orEmpty()
         val crumbs = listOf(profile.displayName) + trail.map { it.name }
+        tabTrails[tabId] = trail
+
         fun showDirectory(cached: CachedDirectoryListing? = null) {
-            folders = trail
-            state.update {
-                val keep = forceRefresh && it.activeProfile == profile && it.currentPath == path
-                it.copy(
-                    activeProfile = profile, currentPath = path, breadcrumbs = crumbs,
-                    entries = if (keep) it.entries else cached?.entries.orEmpty(),
-                    searchQuery = if (keep) it.searchQuery else "",
-                    lastUpdatedEpochMs = if (keep) it.lastUpdatedEpochMs else cached?.updatedAtEpochMs,
-                    isFromCache = if (keep) it.isFromCache else cached != null,
-                    isLoading = cached == null, isConnected = false, errorMessage = null,
+            updateTab(tabId) { tab ->
+                val keep = forceRefresh && tab.profile == profile && tab.currentPath == path
+                tab.copy(
+                    profile = profile,
+                    currentPath = path,
+                    breadcrumbs = crumbs,
+                    entries = if (keep) tab.entries else cached?.entries.orEmpty(),
+                    searchQuery = if (keep) tab.searchQuery else "",
+                    lastUpdatedEpochMs = if (keep) tab.lastUpdatedEpochMs else cached?.updatedAtEpochMs,
+                    isFromCache = if (keep) tab.isFromCache else cached != null,
+                    isLoading = cached == null,
+                    isConnected = false,
+                    activeEndpointHost = profile.host,
+                    errorMessage = null,
                 )
             }
         }
-        listingJob = scope.launch {
+
+        tabJobs[tabId] = scope.launch {
+            var activeProfile = profile
             try {
-                val cached = if (forceRefresh) null else directoryCache.get(profile.id, path)
+                val cached = if (forceRefresh) null else directoryCache.get(activeProfile.id, path)
                 ensureActive()
+                if (state.value.tabs.none { it.tabId == tabId }) return@launch
                 showDirectory(cached)
                 if (cached != null) return@launch
-                val entries = networkRepository.listDirectory(profile, path).getOrThrow()
+
+                val entries = try {
+                    networkRepository.listDirectory(activeProfile, path).getOrThrow()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (initialError: Exception) {
+                    val resolver = endpointResolver
+                    if (resolver != null && activeProfile.allCandidateHosts().size > 1) {
+                        val activeIp = try {
+                            resolver.resolveActiveEndpoint(activeProfile)
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (_: Exception) {
+                            null
+                        }
+                        ensureActive()
+                        if (!activeIp.isNullOrBlank() && !activeIp.equals(activeProfile.host, ignoreCase = true)) {
+                            val switched = activeProfile.withActiveHost(activeIp)
+                            activeProfile = switched
+                            profileStore.saveProfile(switched)
+                            updateTabsForProfile(switched.id) { tab ->
+                                tab.copy(
+                                    profile = switched,
+                                    activeEndpointHost = activeIp,
+                                    statusNotice = if (tab.tabId == tabId) "Switched to active IP $activeIp" else tab.statusNotice,
+                                )
+                            }
+                            networkRepository.listDirectory(switched, path).getOrThrow()
+                        } else {
+                            throw initialError
+                        }
+                    } else {
+                        throw initialError
+                    }
+                }
                 ensureActive()
-                directoryCache.put(profile.id, path, entries)
+                directoryCache.put(activeProfile.id, path, entries)
                 ensureActive()
-                state.update { it.copy(entries = entries, isFromCache = false, isConnected = true,
-                    lastUpdatedEpochMs = System.currentTimeMillis(), isLoading = false) }
+                updateTab(tabId) { tab ->
+                    tab.copy(
+                        entries = entries,
+                        isFromCache = false,
+                        isConnected = true,
+                        lastUpdatedEpochMs = System.currentTimeMillis(),
+                        isLoading = false,
+                        errorMessage = null,
+                        activeEndpointHost = activeProfile.host,
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 ensureActive()
-                if (state.value.activeProfile != profile || state.value.currentPath != path) showDirectory()
-                state.update { it.copy(isLoading = false,
-                    errorMessage = "Cannot open ${profile.displayName}. ${e.message ?: "Check Wi-Fi and host settings."}") }
+                updateTab(tabId) { tab ->
+                    val needsReset = tab.currentPath != path
+                    tab.copy(
+                        currentPath = if (needsReset) path else tab.currentPath,
+                        breadcrumbs = if (needsReset) crumbs else tab.breadcrumbs,
+                        entries = if (needsReset) emptyList() else tab.entries,
+                        isLoading = false,
+                        errorMessage = "Cannot open ${activeProfile.displayName}. ${e.message ?: "Check Wi-Fi and host settings."}",
+                    )
+                }
             }
         }
     }
 
     fun updateSearchQuery(query: String) {
-        state.update { it.copy(searchQuery = query) }
+        val tab = activeTab() ?: return
+        updateTab(tab.tabId) { it.copy(searchQuery = query) }
     }
 
     fun playEntry(entry: NetworkEntry) {
-        val current = state.value
-        val profile = current.activeProfile ?: return
-        val videos = current.entries.filterNot { it.isDirectory }
+        val tab = activeTab() ?: return
+        val videos = tab.entries.filterNot { it.isDirectory }
         val index = videos.indexOf(entry)
-        if (index >= 0) playlistController.setQueue(videos.map { networkRepository.toVideoItem(profile, it) }, index)
+        if (index >= 0) playlistController.setQueue(videos.map { networkRepository.toVideoItem(tab.profile, it) }, index)
     }
 
     fun enqueueEntry(entry: NetworkEntry) {
-        val profile = state.value.activeProfile ?: return
-        if (!entry.isDirectory) playlistController.enqueue(networkRepository.toVideoItem(profile, entry))
+        val tab = activeTab() ?: return
+        if (!entry.isDirectory) playlistController.enqueue(networkRepository.toVideoItem(tab.profile, entry))
+    }
+
+    private suspend fun reconcileDiscoveredHosts(
+        discoveredHosts: List<DiscoveredHost>,
+        savedProfiles: List<NetworkHostProfile>,
+    ) {
+        if (reconciling) return
+        reconciling = true
+        try {
+            val workingProfiles = savedProfiles.toMutableList()
+            for (discovered in discoveredHosts) {
+                val matched = findMatchingSavedProfile(discovered, workingProfiles) ?: continue
+                val result = mergeIfNeeded(matched, discovered) ?: continue
+                val (merged, ipChanged) = result
+                profileStore.saveProfile(merged)
+                val idx = workingProfiles.indexOfFirst { it.id == merged.id }
+                if (idx >= 0) workingProfiles[idx] = merged
+                updateTabsForProfile(merged.id) { tab ->
+                    tab.copy(
+                        profile = merged,
+                        activeEndpointHost = merged.host,
+                        breadcrumbs = replaceRootBreadcrumb(tab.breadcrumbs, merged.displayName),
+                        statusNotice = if (ipChanged) "Updated IP → ${merged.host}" else tab.statusNotice,
+                    )
+                }
+                if (ipChanged) {
+                    state.update {
+                        it.copy(lastAutoMergeNotice = "Updated ${merged.displayName} IP → ${merged.host} (credentials preserved)")
+                    }
+                }
+            }
+        } finally {
+            reconciling = false
+        }
+    }
+
+    private fun mergeIfNeeded(
+        matched: NetworkHostProfile,
+        discovered: DiscoveredHost,
+    ): Pair<NetworkHostProfile, Boolean>? {
+        val cleanHost = discovered.host.trim()
+        val ipChanged = cleanHost.isNotEmpty() && !matched.host.equals(cleanHost, ignoreCase = true)
+        val newKnownIp = cleanHost.isNotEmpty() && matched.knownHosts.none { it.equals(cleanHost, ignoreCase = true) }
+        val addsMetadata = (matched.macAddress.isNullOrBlank() && !discovered.macAddress.isNullOrBlank()) ||
+            (matched.deviceFingerprint.isNullOrBlank() && !discovered.deviceFingerprint.isNullOrBlank()) ||
+            (matched.hostname.isNullOrBlank() && !discovered.hostname.isNullOrBlank())
+        if (!ipChanged && !newKnownIp && !addsMetadata) return null
+        val merged = matched.withMergedEndpoint(
+            newHost = cleanHost.ifEmpty { matched.host },
+            newFingerprint = discovered.deviceFingerprint,
+            newHostname = discovered.hostname,
+            newMac = discovered.macAddress,
+            newDisplayName = discovered.displayName,
+            newControlUrl = discovered.controlUrl,
+        )
+        return if (merged == matched) null else merged to ipChanged
+    }
+
+    private fun matchProfileFallback(
+        discovered: DiscoveredHost,
+        savedProfiles: List<NetworkHostProfile>,
+    ): NetworkHostProfile? {
+        val sameProtocol = savedProfiles.filter { it.protocol == discovered.protocol }
+        if (sameProtocol.isEmpty()) return null
+
+        val fp = discovered.deviceFingerprint?.trim()?.takeIf { it.isNotEmpty() }
+        if (fp != null) {
+            sameProtocol.firstOrNull { it.deviceFingerprint?.trim().equals(fp, ignoreCase = true) }?.let { return it }
+        }
+
+        val mac = normalizeMac(discovered.macAddress)
+        if (mac != null) {
+            sameProtocol.firstOrNull { normalizeMac(it.macAddress) == mac }?.let { return it }
+        }
+
+        val hostname = normalizeHostname(discovered.hostname)
+        if (hostname != null) {
+            sameProtocol.firstOrNull { normalizeHostname(it.hostname) == hostname }?.let { return it }
+        }
+
+        val host = discovered.host.trim()
+        if (host.isNotEmpty()) {
+            sameProtocol.firstOrNull { candidate ->
+                candidate.port == discovered.port &&
+                    candidate.allCandidateHosts().any { it.equals(host, ignoreCase = true) }
+            }?.let { return it }
+        }
+        return null
+    }
+
+    private fun activeTab(): NetworkTabState? {
+        val current = state.value
+        val activeId = current.activeTabId ?: return null
+        return current.tabs.firstOrNull { it.tabId == activeId }
+    }
+
+    private fun findProfile(profileId: String): NetworkHostProfile? =
+        state.value.savedProfiles.find { it.id == profileId }
+            ?: state.value.tabs.firstOrNull { it.profile.id == profileId }?.profile
+
+    private fun updateTab(tabId: String, transform: (NetworkTabState) -> NetworkTabState) {
+        state.update { current ->
+            val idx = current.tabs.indexOfFirst { it.tabId == tabId }
+            if (idx < 0) return@update current
+            val updated = current.tabs.toMutableList()
+            updated[idx] = transform(updated[idx])
+            current.withTabs(updated, current.activeTabId)
+        }
+    }
+
+    private fun updateTabsForProfile(profileId: String, transform: (NetworkTabState) -> NetworkTabState) {
+        state.update { current ->
+            var changed = false
+            val updated = current.tabs.map { tab ->
+                if (tab.profile.id == profileId) {
+                    changed = true
+                    transform(tab)
+                } else tab
+            }
+            if (!changed) current else current.withTabs(updated, current.activeTabId)
+        }
+    }
+
+    private fun replaceRootBreadcrumb(breadcrumbs: List<String>, newRoot: String): List<String> =
+        if (breadcrumbs.isEmpty()) listOf(newRoot) else listOf(newRoot) + breadcrumbs.drop(1)
+
+    private fun normalizeMac(raw: String?): String? =
+        raw?.trim()?.uppercase()?.replace('-', ':')?.takeIf { it.isNotEmpty() }
+
+    private fun normalizeHostname(raw: String?): String? =
+        raw?.trim()?.trimEnd('.')?.lowercase()?.takeIf { it.isNotEmpty() }
+
+    private fun NetworkHubUiState.withTabs(
+        tabs: List<NetworkTabState>,
+        activeTabId: String?,
+        fallbackError: String? = null,
+    ): NetworkHubUiState {
+        val resolvedActiveId = activeTabId?.takeIf { id -> tabs.any { it.tabId == id } }
+            ?: tabs.lastOrNull()?.tabId
+        val active = resolvedActiveId?.let { id -> tabs.find { it.tabId == id } }
+        return copy(
+            tabs = tabs,
+            activeTabId = resolvedActiveId,
+            activeProfile = active?.profile,
+            currentPath = active?.currentPath.orEmpty(),
+            breadcrumbs = active?.breadcrumbs.orEmpty(),
+            entries = active?.entries.orEmpty(),
+            isFromCache = active?.isFromCache ?: false,
+            lastUpdatedEpochMs = active?.lastUpdatedEpochMs,
+            searchQuery = active?.searchQuery.orEmpty(),
+            isLoading = active?.isLoading ?: false,
+            isConnected = active?.isConnected ?: false,
+            errorMessage = active?.errorMessage ?: fallbackError,
+        )
     }
 }

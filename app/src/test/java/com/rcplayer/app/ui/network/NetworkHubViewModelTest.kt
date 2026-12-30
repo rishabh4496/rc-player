@@ -126,8 +126,179 @@ class NetworkHubViewModelTest {
         assertNull(services.get("nas", ""))
     }
 
+    @Test fun multiTabSwitchingPreservesIndependentFolderLocationsAndCaches() = runBlocking {
+        val nasFilms = NetworkEntry("nas-films", "Films", "/Films", true)
+        val nasMovie = NetworkEntry("nas-m1", "Heat.mp4", "/Films/Heat.mp4", false)
+        val laptop = NetworkHostProfile("laptop", "Laptop", NetworkProtocol.SMB, "192.168.1.20", shareName = "Share")
+        val laptopAnime = NetworkEntry("lap-anime", "Anime", "/Anime", true)
+        val laptopEp = NetworkEntry("lap-e1", "Ep01.mp4", "/Anime/Ep01.mp4", false)
+
+        services.put("nas", "", listOf(nasFilms))
+        services.put("nas", "/Films", listOf(nasMovie))
+        services.put("laptop", "", listOf(laptopAnime))
+        services.put("laptop", "/Anime", listOf(laptopEp))
+
+        vm.selectProfile(profile)
+        val tabAId = state.activeTabId!!
+        vm.openFolder(nasFilms)
+        vm.updateSearchQuery("Heat")
+        assertEquals("/Films", state.currentPath)
+        assertEquals(listOf(nasMovie), state.entries)
+
+        vm.openProfileInNewTab(laptop)
+        val tabBId = state.activeTabId!!
+        assertNotEquals(tabAId, tabBId)
+        assertEquals(2, state.tabs.size)
+        vm.openFolder(laptopAnime)
+        assertEquals("/Anime", state.currentPath)
+        assertEquals(listOf(laptopEp), state.entries)
+        assertEquals("", state.searchQuery)
+
+        // Switch back to Tab A: exact folder trail, cached listing, and search query preserved with ZERO reload
+        vm.switchTab(tabAId)
+        assertEquals(tabAId, state.activeTabId)
+        assertEquals("nas", state.activeProfile?.id)
+        assertEquals("/Films", state.currentPath)
+        assertEquals(listOf("NAS", "Films"), state.breadcrumbs)
+        assertEquals(listOf(nasMovie), state.entries)
+        assertEquals("Heat", state.searchQuery)
+        assertTrue(state.isFromCache)
+        assertTrue(services.calls.isEmpty())
+
+        // Closing Tab B keeps Tab A completely intact
+        vm.closeTab(tabBId)
+        assertEquals(1, state.tabs.size)
+        assertEquals(tabAId, state.activeTabId)
+        assertEquals("/Films", state.currentPath)
+        assertEquals(listOf(nasMovie), state.entries)
+    }
+
+    @Test fun dynamicIpDiscoveryAutoMergesSameDeviceAndPreservesCredentialsAndCache() = runBlocking {
+        val pc = NetworkHostProfile(
+            id = "pc",
+            displayName = "RISHABH-PC",
+            protocol = NetworkProtocol.SMB,
+            host = "192.168.1.14",
+            port = 445,
+            shareName = "Videos",
+            username = "user",
+            password = "secret",
+            knownHosts = listOf("192.168.1.14"),
+            deviceFingerprint = "mac:AA:BB:CC:DD:EE:FF",
+            lastActiveHost = "192.168.1.14",
+        )
+        services.saveProfile(pc)
+        services.put("pc", "", listOf(folder))
+        vm.selectProfile(pc)
+        assertEquals(listOf(folder), state.entries)
+
+        val rediscovered = DiscoveredHost(
+            id = "disc-pc-new",
+            displayName = "RISHABH-PC",
+            host = "192.168.1.27",
+            port = 445,
+            protocol = NetworkProtocol.SMB,
+            deviceFingerprint = "mac:AA:BB:CC:DD:EE:FF",
+        )
+        services.discoveredHostsFlow.value = listOf(rediscovered)
+
+        // No duplicate profile created
+        assertEquals(1, state.savedProfiles.size)
+        val merged = state.savedProfiles.single()
+        assertEquals("pc", merged.id)
+        assertEquals("192.168.1.27", merged.host)
+        assertEquals("192.168.1.27", merged.lastActiveHost)
+        assertTrue(merged.knownHosts.containsAll(listOf("192.168.1.14", "192.168.1.27")))
+        // Credentials preserved
+        assertEquals("user", merged.username)
+        assertEquals("secret", merged.password)
+        assertEquals("Videos", merged.shareName)
+        // Directory cache NOT invalidated
+        assertEquals(listOf(folder), services.get("pc", "")?.entries)
+        // Active tab updated + auto-merge notice set
+        assertEquals("192.168.1.27", state.tabs.single().activeEndpointHost)
+        assertNotNull(state.lastAutoMergeNotice)
+        assertTrue(state.lastAutoMergeNotice!!.contains("192.168.1.27"))
+    }
+
+    @Test fun activeIpFailoverSwitchesToReachableKnownHost() = runBlocking {
+        val multiIpProfile = NetworkHostProfile(
+            id = "multi",
+            displayName = "Studio PC",
+            protocol = NetworkProtocol.SMB,
+            host = "192.168.1.14",
+            port = 445,
+            shareName = "Media",
+            knownHosts = listOf("192.168.1.14", "192.168.1.27"),
+            lastActiveHost = "192.168.1.14",
+        )
+        val failoverServices = Services().apply {
+            resultsByHost["192.168.1.14"] = Result.failure(IllegalStateException("Host unreachable"))
+            resultsByHost["192.168.1.27"] = Result.success(listOf(first, second))
+            resolvedIp = "192.168.1.27"
+            saveProfile(multiIpProfile)
+        }
+        val failoverVm = NetworkHubViewModel(
+            failoverServices, failoverServices, failoverServices, failoverServices, failoverServices,
+            { emptyList() }, playlist, scope, Dispatchers.Unconfined, endpointResolver = failoverServices,
+        )
+
+        failoverVm.selectProfile(multiIpProfile)
+        val s = failoverVm.uiState.value
+        assertEquals(listOf(first, second), s.entries)
+        assertTrue(s.isConnected)
+        assertNull(s.errorMessage)
+        assertEquals("192.168.1.27", s.activeProfile?.host)
+        assertEquals("192.168.1.27", s.savedProfiles.single().lastActiveHost)
+        assertEquals("192.168.1.27", s.tabs.single().activeEndpointHost)
+        assertTrue(s.tabs.single().statusNotice.orEmpty().contains("192.168.1.27"))
+        assertEquals(listOf("192.168.1.14", "192.168.1.27"), failoverServices.calledHosts)
+    }
+
+    @Test fun manualMergeCombinesKnownHostsAndDeletesDuplicate() = runBlocking {
+        val primary = NetworkHostProfile(
+            id = "primary",
+            displayName = "Desktop",
+            protocol = NetworkProtocol.SMB,
+            host = "192.168.1.14",
+            port = 445,
+            shareName = "Movies",
+            username = "admin",
+            password = "pw",
+            knownHosts = listOf("192.168.1.14"),
+        )
+        val duplicate = NetworkHostProfile(
+            id = "dup",
+            displayName = "Desktop (Wi-Fi)",
+            protocol = NetworkProtocol.SMB,
+            host = "192.168.1.27",
+            port = 445,
+            shareName = "Movies",
+            knownHosts = listOf("192.168.1.27", "192.168.1.55"),
+            macAddress = "AA:BB:CC:DD:EE:FF",
+            deviceFingerprint = "mac:AA:BB:CC:DD:EE:FF",
+        )
+        services.saveProfile(primary)
+        services.saveProfile(duplicate)
+        services.put("primary", "", listOf(folder))
+        services.put("dup", "", listOf(first))
+
+        vm.mergeSavedProfiles("primary", "dup")
+
+        assertEquals(1, state.savedProfiles.size)
+        val merged = state.savedProfiles.single()
+        assertEquals("primary", merged.id)
+        assertEquals("admin", merged.username)
+        assertEquals("pw", merged.password)
+        assertTrue(merged.knownHosts.containsAll(listOf("192.168.1.14", "192.168.1.27", "192.168.1.55")))
+        assertEquals("AA:BB:CC:DD:EE:FF", merged.macAddress)
+        assertEquals("mac:AA:BB:CC:DD:EE:FF", merged.deviceFingerprint)
+        assertEquals(listOf(folder), services.get("primary", "")?.entries)
+        assertNull(services.get("dup", ""))
+    }
+
     private class Services : NetworkProfileStore, NetworkDirectoryCache, NetworkBrowserRepository,
-        NetworkDiscoveryService, LocalShareServer {
+        NetworkDiscoveryService, LocalShareServer, HostEndpointResolver {
         override val profilesFlow = MutableStateFlow(emptyList<NetworkHostProfile>())
         override suspend fun saveProfile(profile: NetworkHostProfile) {
             profilesFlow.value = profilesFlow.value.filterNot { it.id == profile.id } + profile
@@ -145,15 +316,32 @@ class NetworkHubViewModelTest {
         override suspend fun clear() = cache.clear()
 
         val calls = mutableListOf<Pair<String, String>>()
+        val calledHosts = mutableListOf<String>()
+        val resultsByHost = mutableMapOf<String, Result<List<NetworkEntry>>>()
+        var resolvedIp: String? = null
         var pending: CompletableDeferred<List<NetworkEntry>>? = null
         var result = Result.success(emptyList<NetworkEntry>())
         override suspend fun testConnection(profile: NetworkHostProfile) = error("No preflight")
         override suspend fun listDirectory(profile: NetworkHostProfile, path: String): Result<List<NetworkEntry>> {
             calls += profile.id to path
-            return pending?.let { Result.success(it.await()) } ?: result
+            calledHosts += profile.host
+            return resultsByHost[profile.host] ?: pending?.let { Result.success(it.await()) } ?: result
         }
         override fun toVideoItem(profile: NetworkHostProfile, entry: NetworkEntry) =
             VideoItem(entry.id, entry.name, entry.fullPath, MediaSourceType.NETWORK)
+
+        override suspend fun resolveActiveEndpoint(profile: NetworkHostProfile, timeoutMs: Int): String? = resolvedIp
+        override fun findMatchingProfile(
+            discovered: DiscoveredHost,
+            savedProfiles: List<NetworkHostProfile>,
+        ): NetworkHostProfile? = savedProfiles.firstOrNull { candidate ->
+            candidate.protocol == discovered.protocol && (
+                (!discovered.deviceFingerprint.isNullOrBlank() &&
+                    candidate.deviceFingerprint.equals(discovered.deviceFingerprint, ignoreCase = true)) ||
+                (!discovered.macAddress.isNullOrBlank() &&
+                    candidate.macAddress.equals(discovered.macAddress, ignoreCase = true))
+            )
+        }
 
         override val discoveredHostsFlow = MutableStateFlow(emptyList<DiscoveredHost>())
         override val isScanningFlow = MutableStateFlow(false)
