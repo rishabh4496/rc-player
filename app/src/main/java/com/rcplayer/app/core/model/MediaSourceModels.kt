@@ -1,0 +1,112 @@
+package com.rcplayer.app.core.model
+
+enum class MediaSourceType {
+    LOCAL,
+    SMB,
+}
+
+data class VideoItem(
+    val id: String,
+    val title: String,
+    val uri: String,
+    val sourceType: MediaSourceType,
+    val durationMs: Long = 0L,
+    val sizeBytes: Long = 0L,
+    val resolutionLabel: String? = null,
+    val isHdrCandidate: Boolean = false,
+    val folderPath: String? = null,
+    val smbShareId: String? = null,
+    val lastPositionMs: Long = 0L,
+    val lastPlayedEpochMs: Long = 0L,
+)
+
+data class SmbShareConfig(
+    val id: String,
+    val displayName: String,
+    val host: String,
+    val shareName: String,
+    val username: String = "",
+    val password: String = "",
+    val domain: String = "",
+    val port: Int = 445,
+)
+
+sealed interface SmbError {
+    data object AuthFailed : SmbError
+    data object HostUnreachable : SmbError
+    data object ShareNotFound : SmbError
+    data class Disconnected(val detail: String) : SmbError
+    data class Unknown(val detail: String) : SmbError
+
+    fun toUserMessage(): String = when (this) {
+        AuthFailed -> "SMB authentication failed. Check username, password, or guest access."
+        HostUnreachable -> "SMB host unreachable. Verify IP address and Wi-Fi connection."
+        ShareNotFound -> "SMB share not found on server. Verify the share name."
+        is Disconnected -> "SMB connection dropped: $detail"
+        is Unknown -> "SMB error: $detail"
+    }
+}
+
+class SmbOperationException(
+    val error: SmbError,
+    cause: Throwable? = null,
+) : Exception(error.toUserMessage(), cause)
+
+data class SmbEntry(
+    val name: String,
+    val fullPath: String,
+    val isDirectory: Boolean,
+    val sizeBytes: Long = 0L,
+    val itemCountHint: Int? = null,
+)
+
+data class PlaybackQueue(
+    val items: List<VideoItem> = emptyList(),
+    val currentIndex: Int = -1,
+    val failedItemReasons: Map<String, String> = emptyMap(),
+) {
+    val currentItem: VideoItem?
+        get() = items.getOrNull(currentIndex)
+
+    val nextItem: VideoItem?
+        get() = if (currentIndex in items.indices && currentIndex + 1 < items.size) {
+            items[currentIndex + 1]
+        } else {
+            null
+        }
+
+    val hasNext: Boolean
+        get() = currentIndex in items.indices && currentIndex + 1 < items.size
+
+    val hasPrevious: Boolean
+        get() = currentIndex > 0 && items.isNotEmpty()
+}
+
+enum class ResizeMode(val label: String) {
+    FIT("Fit"),
+    FILL("Fill"),
+    ZOOM("Zoom"),
+}
+
+data class TrackOption(
+    val groupIndex: Int,
+    val trackIndex: Int,
+    val label: String,
+    val language: String? = null,
+    val selected: Boolean = false,
+)
+
+data class PlaybackState(
+    val currentItem: VideoItem? = null,
+    val isPlaying: Boolean = false,
+    val isBuffering: Boolean = false,
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val speed: Float = 1.0f,
+    val resizeMode: ResizeMode = ResizeMode.FIT,
+    val audioTracks: List<TrackOption> = emptyList(),
+    val subtitleTracks: List<TrackOption> = emptyList(),
+    val hdrUiState: HdrUiState = HdrUiState.sdrFallback(),
+    val errorMessage: String? = null,
+    val isNextPrefetched: Boolean = false,
+)

@@ -1,0 +1,91 @@
+package com.rcplayer.app.core.contracts
+
+import android.net.Uri
+import com.rcplayer.app.core.model.DeviceHdrCapabilities
+import com.rcplayer.app.core.model.HdrModePreference
+import com.rcplayer.app.core.model.OrientationPreference
+import com.rcplayer.app.core.model.PlaybackQueue
+import com.rcplayer.app.core.model.PlaybackState
+import com.rcplayer.app.core.model.PlayerSettings
+import com.rcplayer.app.core.model.RcThemeId
+import com.rcplayer.app.core.model.ResizeMode
+import com.rcplayer.app.core.model.SmbEntry
+import com.rcplayer.app.core.model.SmbShareConfig
+import com.rcplayer.app.core.model.TrackOption
+import com.rcplayer.app.core.model.VideoItem
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.StateFlow
+
+interface SettingsStore {
+    val settingsFlow: Flow<PlayerSettings>
+    val savedSharesFlow: Flow<List<SmbShareConfig>>
+    val resumePositionsFlow: Flow<Map<String, Long>>
+
+    suspend fun setTheme(themeId: RcThemeId)
+    suspend fun setOrientationPreference(preference: OrientationPreference)
+    suspend fun setDefaultHdrPreference(preference: HdrModePreference)
+    suspend fun setSmbPrefetchEnabled(enabled: Boolean)
+    suspend fun setScrubPreviewEnabled(enabled: Boolean)
+    suspend fun saveSmbShare(config: SmbShareConfig)
+    suspend fun deleteSmbShare(shareId: String)
+    suspend fun saveResumePosition(videoId: String, positionMs: Long)
+    suspend fun getResumePosition(videoId: String): Long
+}
+
+interface SmbRepository {
+    suspend fun testConnection(config: SmbShareConfig): Result<Unit>
+    suspend fun listDirectory(config: SmbShareConfig, relativePath: String = ""): Result<List<SmbEntry>>
+    fun buildSmbUri(shareId: String, relativePath: String): String
+    fun toVideoItem(config: SmbShareConfig, entry: SmbEntry): VideoItem
+}
+
+interface MediaLibraryRepository {
+    val localVideosFlow: StateFlow<List<VideoItem>>
+    val recentVideosFlow: StateFlow<List<VideoItem>>
+
+    suspend fun refreshLocalVideos()
+    suspend fun importLocalUris(uris: List<Uri>): List<VideoItem>
+    suspend fun recordPlayback(item: VideoItem, positionMs: Long)
+}
+
+interface ThumbnailProvider {
+    suspend fun getThumbnail(item: VideoItem): ByteArray?
+    suspend fun getScrubFrame(item: VideoItem, positionMs: Long): ByteArray?
+    fun clear()
+}
+
+interface HdrCapabilityChecker {
+    fun inspectDeviceCapabilities(): DeviceHdrCapabilities
+}
+
+interface PlaybackEngine {
+    val stateFlow: StateFlow<PlaybackState>
+
+    fun loadQueue(items: List<VideoItem>, startIndex: Int, startPositionMs: Long = 0L)
+    fun playPause()
+    fun seekTo(positionMs: Long)
+    fun seekBy(deltaMs: Long)
+    fun next()
+    fun previous()
+    fun selectQueueIndex(index: Int)
+    fun setSpeed(speed: Float)
+    fun setResizeMode(mode: ResizeMode)
+    fun selectAudioTrack(option: TrackOption)
+    fun selectSubtitleTrack(option: TrackOption?)
+    fun setHdrPreference(preference: HdrModePreference)
+    fun retryCurrent()
+    fun release()
+}
+
+interface PlaylistController {
+    val queueFlow: StateFlow<PlaybackQueue>
+
+    fun setQueue(items: List<VideoItem>, startIndex: Int = 0)
+    fun enqueue(item: VideoItem)
+    fun removeAt(index: Int)
+    fun next(): VideoItem?
+    fun previous(): VideoItem?
+    fun selectIndex(index: Int): VideoItem?
+    fun markItemFailed(itemId: String, reason: String)
+    fun peekNext(): VideoItem?
+}
