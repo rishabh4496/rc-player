@@ -1,0 +1,324 @@
+package com.rcplayer.app.player.ai
+
+import android.content.Context
+import android.opengl.GLES30.*
+import androidx.media3.common.VideoFrameProcessingException
+import androidx.media3.common.util.GlUtil
+import androidx.media3.common.util.Size
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.effect.BaseGlShaderProgram
+import androidx.media3.effect.GlEffect
+import androidx.media3.effect.GlShaderProgram
+import com.rcplayer.app.core.model.AiHookTarget
+import com.rcplayer.app.core.model.AiModelSpec
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+
+@UnstableApi
+class MpvMultiPassGlEffect(
+    val modelSpec: AiModelSpec,
+    private val parsedShader: ParsedMpvShader,
+    private val strengthProvider: () -> Float,
+    private val onRuntimeError: (String) -> Unit = {},
+) : GlEffect {
+    override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram =
+        MpvMultiPassShaderProgram(useHdr, parsedShader, strengthProvider, onRuntimeError)
+}
+
+// Keep a texture live through the draw that last samples it, including in-place named updates.
+internal fun ParsedMpvShader.targetSlots(): List<Int> {
+    val lastRead = mutableMapOf<String, Int>()
+    for (pass in passes) for (name in pass.binds) lastRead[name] = pass.index
+    lastRead[hookTarget.name] = passes.size
+    val live = mutableMapOf<String, Int>()
+    val scales = mutableListOf<Pair<Int, Int>>()
+    return passes.map { pass ->
+        live.keys.removeAll { lastRead.getOrDefault(it, -1) < pass.index }
+        val scale = pass.widthScale to pass.heightScale
+        val slot = scales.indices.firstOrNull { scales[it] == scale && it !in live.values }
+            ?: scales.size.also { scales.add(scale) }
+        live[pass.saveAs] = slot
+        slot
+    }
+}
+
+@UnstableApi
+internal class MpvMultiPassShaderProgram(
+    useHdr: Boolean,
+    private val shader: ParsedMpvShader,
+    private val strengthProvider: () -> Float,
+    private val onRuntimeError: (String) -> Unit,
+) : BaseGlShaderProgram(useHdr, 1) {
+    private data class Texture(val id: Int, val width: Int, val height: Int, val fbo: Int = 0)
+
+    private class Program(val id: Int) {
+        private val uniforms = mutableMapOf<String, Int>()
+        fun location(name: String) = uniforms.getOrPut(name) { glGetUniformLocation(id, name) }
+
+        fun bind(name: String, unit: Int, texture: Texture, dimensions: Boolean = false) {
+            glActiveTexture(GL_TEXTURE0 + unit)
+            glBindTexture(GL_TEXTURE_2D, texture.id)
+            glUniform1i(location(name), unit)
+            if (dimensions) {
+                glUniform2f(location("${name}_size"), texture.width.toFloat(), texture.height.toFloat())
+                glUniform2f(location("${name}_pt"), 1f / texture.width, 1f / texture.height)
+            }
+        }
+    }
+
+    private val luma = shader.hookTarget == AiHookTarget.LUMA
+    private val programs = mutableListOf<Program>()
+    private val targets = mutableListOf<Texture>()
+    private val textures = mutableMapOf<String, Texture>()
+    private val vao = IntArray(1)
+    private val vbo = IntArray(1)
+    private lateinit var input: Size
+    private lateinit var output: Size
+    private lateinit var blend: Program
+    private var prePass: Program? = null
+    private var lumaTarget: Texture? = null
+    private var neural = emptyList<Program>()
+    private var destinations = emptyList<Texture>()
+    private var halfFloat = true
+
+    private inline fun <T> checked(block: () -> T): T = try {
+        block()
+    } catch (error: Exception) {
+        onRuntimeError(error.message ?: "GPU shader processing failed")
+        throw VideoFrameProcessingException.from(error)
+    }
+
+    override fun configure(inputWidth: Int, inputHeight: Int): Size = checked {
+        val saved = integer(GL_FRAMEBUFFER_BINDING)
+        try {
+            clearTargets()
+            input = Size(inputWidth, inputHeight)
+            val (width, height) = MpvShaderParser.computeOutputDimensions(
+                inputWidth, inputHeight, shader.outputScaleFactor,
+            )
+            output = Size(width, height)
+            if (programs.isEmpty()) {
+                createQuad()
+                if (luma) prePass = link(LUMA_PRE)
+                neural = shader.passes.map { link(it.glEs300FragmentSource) }
+                blend = link(if (luma) LUMA_BLEND else MAIN_BLEND)
+            }
+            if (luma) lumaTarget = allocate(inputWidth, inputHeight)
+            val pool = mutableMapOf<Int, Texture>()
+            destinations = shader.targetSlots().mapIndexed { index, slot ->
+                val pass = shader.passes[index]
+                pool.getOrPut(slot) {
+                    allocate(
+                        if (pass.widthScale == 2) width else inputWidth,
+                        if (pass.heightScale == 2) height else inputHeight,
+                    )
+                }
+            }
+            GlUtil.checkGlError()
+            output
+        } catch (error: Exception) {
+            destroy()
+            throw error
+        } finally {
+            glBindFramebuffer(GL_FRAMEBUFFER, saved)
+            glBindTexture(GL_TEXTURE_2D, 0)
+        }
+    }
+
+    override fun drawFrame(inputTexId: Int, presentationTimeUs: Long) = checked {
+        val saved = integer(GL_FRAMEBUFFER_BINDING)
+        val original = Texture(inputTexId, input.width, input.height)
+        val destination = Texture(0, output.width, output.height, saved)
+        glBindVertexArray(vao[0])
+        try {
+            textures.clear()
+            textures["MAIN"] = original
+            prePass?.let { program ->
+                val target = checkNotNull(lumaTarget)
+                draw(program, target) { bind("uOrig", 0, original) }
+                textures["LUMA"] = target
+            }
+            for (pass in shader.passes) {
+                val target = destinations[pass.index]
+                draw(neural[pass.index], target) {
+                    pass.binds.forEachIndexed { unit, name ->
+                        val source = checkNotNull(textures[name]) { "Missing $name in pass ${pass.index}" }
+                        check(source.id != target.id) { "Texture feedback in ${pass.description}" }
+                        bind("u_$name", unit, source, dimensions = true)
+                    }
+                }
+                textures[pass.saveAs] = target
+            }
+            draw(blend, destination) {
+                bind("uOrig", 0, original)
+                bind(if (luma) "uEnhancedLuma" else "uEnhancedMain", 1, textures.getValue(shader.hookTarget.name))
+                glUniform1f(location("uStrength"), strengthProvider().coerceIn(0f, 1f))
+            }
+            GlUtil.checkGlError()
+        } finally {
+            glBindFramebuffer(GL_FRAMEBUFFER, saved)
+            glViewport(0, 0, output.width, output.height)
+            glBindVertexArray(0)
+            glActiveTexture(GL_TEXTURE0)
+            glUseProgram(0)
+        }
+    }
+
+    private inline fun draw(program: Program, target: Texture, uniforms: Program.() -> Unit) {
+        glBindFramebuffer(GL_FRAMEBUFFER, target.fbo)
+        glViewport(0, 0, target.width, target.height)
+        glUseProgram(program.id)
+        program.uniforms()
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4)
+    }
+
+    private fun allocate(width: Int, height: Int): Texture {
+        val ids = IntArray(2)
+        glGenTextures(1, ids, 0)
+        glGenFramebuffers(1, ids, 1)
+        val target = Texture(ids[0], width, height, ids[1])
+        targets.add(target)
+        GlUtil.checkGlError()
+        glBindTexture(GL_TEXTURE_2D, target.id)
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR)
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR)
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE)
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE)
+        glBindFramebuffer(GL_FRAMEBUFFER, target.fbo)
+
+        fun attach(format: Int, type: Int): Boolean {
+            glTexImage2D(GL_TEXTURE_2D, 0, format, width, height, 0, GL_RGBA, type, null)
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, target.id, 0)
+            GlUtil.checkGlError()
+            return glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE
+        }
+        if (halfFloat && attach(GL_RGBA16F, GL_HALF_FLOAT)) return target
+        halfFloat = false
+        check(attach(GL_RGBA8, GL_UNSIGNED_BYTE)) { "Incomplete GPU framebuffer ${width}x$height" }
+        return target
+    }
+
+    private fun createQuad() {
+        val data = floatArrayOf(
+            -1f, -1f, 0f, 0f, 1f, -1f, 1f, 0f,
+            -1f, 1f, 0f, 1f, 1f, 1f, 1f, 1f,
+        )
+        val buffer = ByteBuffer.allocateDirect(data.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
+        buffer.put(data).rewind()
+        glGenVertexArrays(1, vao, 0)
+        glBindVertexArray(vao[0])
+        glGenBuffers(1, vbo, 0)
+        glBindBuffer(GL_ARRAY_BUFFER, vbo[0])
+        glBufferData(GL_ARRAY_BUFFER, data.size * 4, buffer, GL_STATIC_DRAW)
+        for (i in 0..1) {
+            glEnableVertexAttribArray(i)
+            glVertexAttribPointer(i, 2, GL_FLOAT, false, 16, i * 8)
+        }
+        glBindBuffer(GL_ARRAY_BUFFER, 0)
+        glBindVertexArray(0)
+    }
+
+    private fun link(fragment: String): Program {
+        val id = glCreateProgram()
+        val program = Program(id)
+        programs.add(program)
+        val status = IntArray(1)
+        fun attach(type: Int, source: String) {
+            val stage = glCreateShader(type)
+            try {
+                glShaderSource(stage, source)
+                glCompileShader(stage)
+                glGetShaderiv(stage, GL_COMPILE_STATUS, status, 0)
+                check(status[0] == GL_TRUE) { "Shader compilation failed: ${glGetShaderInfoLog(stage)}" }
+                glAttachShader(id, stage)
+            } finally {
+                glDeleteShader(stage)
+            }
+        }
+        attach(GL_VERTEX_SHADER, VERTEX)
+        attach(GL_FRAGMENT_SHADER, fragment)
+        glLinkProgram(id)
+        glGetProgramiv(id, GL_LINK_STATUS, status, 0)
+        check(status[0] == GL_TRUE) { "Shader link failed: ${glGetProgramInfoLog(id)}" }
+        return program
+    }
+
+    private fun integer(key: Int): Int = IntArray(1).also { glGetIntegerv(key, it, 0) }[0]
+
+    private fun clearTargets() {
+        for (target in targets) {
+            glDeleteFramebuffers(1, intArrayOf(target.fbo), 0)
+            glDeleteTextures(1, intArrayOf(target.id), 0)
+        }
+        targets.clear()
+        textures.clear()
+    }
+
+    private fun destroy() {
+        clearTargets()
+        programs.forEach { glDeleteProgram(it.id) }
+        programs.clear()
+        glDeleteBuffers(1, vbo, 0)
+        glDeleteVertexArrays(1, vao, 0)
+        vbo[0] = 0
+        vao[0] = 0
+    }
+
+    override fun release() {
+        try {
+            destroy()
+        } finally {
+            super.release()
+        }
+    }
+}
+
+private const val VERTEX = """#version 300 es
+layout(location = 0) in vec2 aPos;
+layout(location = 1) in vec2 aTex;
+out vec2 vTexCoord;
+void main() {
+    vTexCoord = aTex;
+    gl_Position = vec4(aPos, 0.0, 1.0);
+}
+"""
+
+private const val HEADER = """#version 300 es
+precision highp float;
+precision highp sampler2D;
+in vec2 vTexCoord;
+out vec4 fragColor;
+uniform sampler2D uOrig;
+const vec3 weights = vec3(0.2126, 0.7152, 0.0722);
+"""
+
+private const val LUMA_PRE = HEADER + """
+void main() {
+    vec4 c = texture(uOrig, vTexCoord);
+    fragColor = vec4(dot(c.rgb, weights), 0.0, 0.0, 1.0);
+}
+"""
+
+private const val LUMA_BLEND = HEADER + """
+uniform sampler2D uEnhancedLuma;
+uniform float uStrength;
+void main() {
+    vec3 orig = texture(uOrig, vTexCoord).rgb;
+    float y = dot(orig, weights);
+    float cb = (orig.b - y) / 1.8556;
+    float cr = (orig.r - y) / 1.5748;
+    float yHi = texture(uEnhancedLuma, vTexCoord).r;
+    vec3 rgb = vec3(yHi + 1.5748 * cr, yHi - 0.187324 * cb - 0.468124 * cr, yHi + 1.8556 * cb);
+    fragColor = vec4(mix(orig, clamp(rgb, 0.0, 1.0), uStrength), 1.0);
+}
+"""
+
+private const val MAIN_BLEND = HEADER + """
+uniform sampler2D uEnhancedMain;
+uniform float uStrength;
+void main() {
+    vec3 orig = texture(uOrig, vTexCoord).rgb;
+    vec3 enhanced = texture(uEnhancedMain, vTexCoord).rgb;
+    fragColor = vec4(mix(orig, clamp(enhanced, 0.0, 1.0), uStrength), 1.0);
+}
+"""
