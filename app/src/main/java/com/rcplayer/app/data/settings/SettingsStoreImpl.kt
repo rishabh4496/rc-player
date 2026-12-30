@@ -20,6 +20,7 @@ import com.rcplayer.app.core.model.HdrModePreference
 import com.rcplayer.app.core.model.OrientationPreference
 import com.rcplayer.app.core.model.PlayerSettings
 import com.rcplayer.app.core.model.RcThemeId
+import com.rcplayer.app.core.model.RcUiStyle
 import com.rcplayer.app.core.model.SmbShareConfig
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -115,8 +116,11 @@ class DataStoreSettingsPersistence(context: Context) : SettingsPersistence {
 }
 
 private val theme = stringPreferencesKey("theme")
+private val uiStyleKey = stringPreferencesKey("ui_style")
 private val orientation = stringPreferencesKey("orientation")
 private val hdr = stringPreferencesKey("hdr")
+private val sdrAlwaysOnKey = booleanPreferencesKey("sdr_always_on")
+private val aiAlwaysOnKey = booleanPreferencesKey("ai_always_on")
 private val prefetch = booleanPreferencesKey("smb_prefetch")
 private val preview = booleanPreferencesKey("scrub_preview")
 private val activeAiModel = stringPreferencesKey("active_ai_model")
@@ -138,8 +142,11 @@ class SettingsStoreImpl(private val persistence: SettingsPersistence) : Settings
         val defaults = PlayerSettings()
         PlayerSettings(
             themeId = prefs[theme].enumOr(defaults.themeId),
+            uiStyle = prefs[uiStyleKey].enumOr(defaults.uiStyle),
             orientationPreference = prefs[orientation].enumOr(defaults.orientationPreference),
             defaultHdrPreference = prefs[hdr].enumOr(defaults.defaultHdrPreference),
+            sdrAlwaysOn = prefs[sdrAlwaysOnKey] ?: defaults.sdrAlwaysOn,
+            aiAlwaysOn = prefs[aiAlwaysOnKey] ?: defaults.aiAlwaysOn,
             smbPrefetchEnabled = prefs[prefetch] ?: defaults.smbPrefetchEnabled,
             scrubPreviewEnabled = prefs[preview] ?: defaults.scrubPreviewEnabled,
             activeAiModelId = prefs[activeAiModel]?.takeIf { it.isNotBlank() },
@@ -148,10 +155,13 @@ class SettingsStoreImpl(private val persistence: SettingsPersistence) : Settings
     }.distinctUntilChanged()
 
     override suspend fun setTheme(themeId: RcThemeId) = persistence.edit { it[theme] = themeId.name }
+    override suspend fun setUiStyle(uiStyle: RcUiStyle) = persistence.edit { it[uiStyleKey] = uiStyle.name }
     override suspend fun setOrientationPreference(preference: OrientationPreference) =
         persistence.edit { it[orientation] = preference.name }
     override suspend fun setDefaultHdrPreference(preference: HdrModePreference) =
         persistence.edit { it[hdr] = preference.name }
+    override suspend fun setSdrAlwaysOn(enabled: Boolean) = persistence.edit { it[sdrAlwaysOnKey] = enabled }
+    override suspend fun setAiAlwaysOn(enabled: Boolean) = persistence.edit { it[aiAlwaysOnKey] = enabled }
     override suspend fun setSmbPrefetchEnabled(enabled: Boolean) = persistence.edit { it[prefetch] = enabled }
     override suspend fun setScrubPreviewEnabled(enabled: Boolean) = persistence.edit { it[preview] = enabled }
     override suspend fun setActiveAiModelId(modelId: String?) = persistence.edit {

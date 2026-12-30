@@ -22,7 +22,7 @@ fun interface StreamOpener {
 }
 
 private fun VideoItem.file(): File? = when {
-    uri.startsWith("file:") -> File(URI(uri))
+    uri.startsWith("file:") -> runCatching { File(URI(uri)) }.getOrNull()
     uri.startsWith("/") -> File(uri)
     else -> null
 }
@@ -117,7 +117,10 @@ class RcLocalShareServerImpl(
                     }
                 } catch (_: RejectedExecutionException) {
                     clients.remove(client)
-                    runCatching { client.close() }
+                    runCatching {
+                        client.getOutputStream().headers("503 Service Unavailable", 0)
+                        client.close()
+                    }
                 }
             }
         }
@@ -159,8 +162,15 @@ class RcLocalShareServerImpl(
     }
 
     private fun stream(out: OutputStream, video: VideoItem, head: Boolean, range: String?) {
-        val mime = URLConnection.guessContentTypeFromName(video.title)
-            ?.takeIf { it.startsWith("video/") } ?: "video/mp4"
+        val ext = video.title.substringAfterLast('.', "").lowercase()
+        val mime = when (ext) {
+            "mkv" -> "video/x-matroska"
+            "webm" -> "video/webm"
+            "mov" -> "video/quicktime"
+            "ts", "m2ts" -> "video/mp2t"
+            else -> URLConnection.guessContentTypeFromName(video.title)
+                ?.takeIf { it.startsWith("video/") } ?: "video/mp4"
+        }
         val size = video.sizeBytes.takeIf { it > 0 } ?: runCatching {
             app?.contentResolver?.openAssetFileDescriptor(Uri.parse(video.uri), "r")?.use { it.length }
         }.getOrNull()

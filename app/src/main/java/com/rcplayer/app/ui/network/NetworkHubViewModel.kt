@@ -34,6 +34,7 @@ class NetworkHubViewModel(
     private val localVideosProvider: () -> List<VideoItem>,
     private val playlistController: PlaylistController,
     private val scope: CoroutineScope,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
     private val state = MutableStateFlow(NetworkHubUiState())
     val uiState = state.asStateFlow()
@@ -55,8 +56,11 @@ class NetworkHubViewModel(
     }
 
     fun toggleLocalSharing() {
-        if (localShareServer.stateFlow.value.isRunning) localShareServer.stop()
-        else localShareServer.start(localVideosProvider)
+        val running = localShareServer.stateFlow.value.isRunning
+        scope.launch(ioDispatcher) {
+            if (running) localShareServer.stop()
+            else localShareServer.start(localVideosProvider)
+        }
     }
 
     fun selectProfile(profile: NetworkHostProfile, forceRefresh: Boolean = false) {

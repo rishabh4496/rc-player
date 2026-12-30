@@ -50,6 +50,11 @@ class MainActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
         requestMediaReadPermissionIfNeeded()
 
         setContent {
@@ -82,10 +87,10 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            RcPlayerTheme(themeId = settings.themeId) {
+            RcPlayerTheme(themeId = settings.themeId, uiStyle = settings.uiStyle) {
                 RcNavHost(
                     libraryViewModel = container.libraryViewModel,
-                    smbBrowserViewModel = container.smbBrowserViewModel,
+                    networkHubViewModel = container.networkHubViewModel,
                     playerViewModel = container.playerViewModel,
                     pictureLabViewModel = container.pictureLabViewModel,
                     exoPlayer = container.playbackEngine.exoPlayer,

@@ -3,13 +3,23 @@ package com.rcplayer.app.di
 import android.content.Context
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
 import com.rcplayer.app.core.model.AiModelCatalog
+import com.rcplayer.app.core.model.HdrModePreference
 import com.rcplayer.app.core.model.MediaSourceType
+import com.rcplayer.app.core.model.NetworkHostProfile
+import com.rcplayer.app.core.model.NetworkProtocol
 import com.rcplayer.app.core.model.SmbShareConfig
 import com.rcplayer.app.core.model.VideoItem
 import com.rcplayer.app.data.ai.AiModelManagerImpl
 import com.rcplayer.app.data.library.LocalLibraryRepositoryImpl
 import com.rcplayer.app.data.library.PlaylistManager
+import com.rcplayer.app.data.network.NetworkProfileStoreImpl
+import com.rcplayer.app.data.network.cache.NetworkDirectoryCacheImpl
+import com.rcplayer.app.data.network.discovery.LanDiscoveryServiceImpl
+import com.rcplayer.app.data.network.protocols.UnifiedNetworkDataSourceFactory
+import com.rcplayer.app.data.network.protocols.UnifiedNetworkRepository
+import com.rcplayer.app.data.network.server.RcLocalShareServerImpl
 import com.rcplayer.app.data.preview.ThumbnailCacheManager
 import com.rcplayer.app.data.settings.SettingsStoreImpl
 import com.rcplayer.app.data.smb.SmbDataSourceFactory
@@ -20,6 +30,7 @@ import com.rcplayer.app.player.AndroidHdrCapabilityChecker
 import com.rcplayer.app.player.RcPlaybackEngine
 import com.rcplayer.app.ui.lab.PictureLabViewModel
 import com.rcplayer.app.ui.library.LibraryViewModel
+import com.rcplayer.app.ui.network.NetworkHubViewModel
 import com.rcplayer.app.ui.player.PlayerViewModel
 import com.rcplayer.app.ui.smb.SmbBrowserViewModel
 import kotlinx.coroutines.CoroutineScope
@@ -41,18 +52,43 @@ class AppContainer(appContext: Context) {
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     val settingsStore = SettingsStoreImpl(context)
+    val networkProfileStore = NetworkProfileStoreImpl(
+        context = context,
+        legacySmbSharesFlow = settingsStore.savedSharesFlow,
+        onDeleteLegacyShare = settingsStore::deleteSmbShare,
+    )
+    val networkDirectoryCache = NetworkDirectoryCacheImpl(context)
+
     private val savedSharesRef = AtomicReference<Map<String, SmbShareConfig>>(emptyMap())
+    private val networkProfilesRef = AtomicReference<Map<String, NetworkHostProfile>>(emptyMap())
     @Volatile
     private var smbPrefetchEnabled = true
+    @Volatile
+    private var sdrAlwaysOn = true
     private var prefetchJob: Job? = null
 
     val smbAdapter = SmbjClientAdapter()
     val smbPrefetchCache = SmbPrefetchCache()
     val smbRepository = SmbRepositoryImpl(smbAdapter)
+    val unifiedNetworkRepository = UnifiedNetworkRepository(smbRepository)
+    val discoveryService = LanDiscoveryServiceImpl(context)
+    val localShareServer = RcLocalShareServerImpl(context)
+
     val smbDataSourceFactory = SmbDataSourceFactory(
-        shareResolver = { shareId -> savedSharesRef.get()[shareId] },
+        shareResolver = { shareId ->
+            networkProfilesRef.get()[shareId]
+                ?.takeIf { it.protocol == NetworkProtocol.SMB }
+                ?.toSmbShareConfig()
+                ?: savedSharesRef.get()[shareId]
+        },
         adapter = smbAdapter,
         prefetchCache = smbPrefetchCache,
+    )
+
+    val unifiedDataSourceFactory = UnifiedNetworkDataSourceFactory(
+        profileResolver = { id -> networkProfilesRef.get()[id] },
+        smbDataSourceFactory = smbDataSourceFactory,
+        defaultDataSourceFactory = DefaultDataSource.Factory(context),
     )
 
     val mediaLibraryRepository = LocalLibraryRepositoryImpl(context.contentResolver, settingsStore)
@@ -69,6 +105,7 @@ class AppContainer(appContext: Context) {
         smbDataSourceFactory = smbDataSourceFactory,
         hdrChecker = hdrCapabilityChecker,
         isNextPrefetchedProvider = { uri -> uri != null && smbPrefetchCache.hasCachedPrefix(uri) },
+        customMediaDataSourceFactory = unifiedDataSourceFactory,
     )
 
     val libraryViewModel = LibraryViewModel(
@@ -82,6 +119,17 @@ class AppContainer(appContext: Context) {
     val smbBrowserViewModel = SmbBrowserViewModel(
         smbRepository = smbRepository,
         settingsStore = settingsStore,
+        playlistController = playlistManager,
+        scope = appScope,
+    )
+
+    val networkHubViewModel = NetworkHubViewModel(
+        profileStore = networkProfileStore,
+        directoryCache = networkDirectoryCache,
+        networkRepository = unifiedNetworkRepository,
+        discoveryService = discoveryService,
+        localShareServer = localShareServer,
+        localVideosProvider = { mediaLibraryRepository.localVideosFlow.value },
         playlistController = playlistManager,
         scope = appScope,
     )
@@ -103,6 +151,7 @@ class AppContainer(appContext: Context) {
     )
 
     private var lastLoadedQueueSignature: List<String> = emptyList()
+    private var loadQueueJob: Job? = null
     private var lastSavedPositionItemId: String? = null
     private var lastSavedPositionMs: Long = -1L
 
@@ -113,29 +162,52 @@ class AppContainer(appContext: Context) {
             }
         }
         appScope.launch {
-            settingsStore.settingsFlow.collect { settings ->
-                smbPrefetchEnabled = settings.smbPrefetchEnabled
-                if (!settings.smbPrefetchEnabled) {
-                    prefetchJob?.cancel()
-                    smbPrefetchCache.clear()
-                } else {
-                    scheduleNextSmbPrefetch(playlistManager.peekNext())
-                }
-                playbackEngine.setHdrPreference(settings.defaultHdrPreference)
+            networkProfileStore.profilesFlow.collect { profiles ->
+                networkProfilesRef.set(profiles.associateBy { it.id })
             }
         }
-        // Bind installed AI models + strength slider directly to Media3 GPU shader pipeline.
-        // Cache loaded shader text so live strength ticks never touch disk I/O.
+        appScope.launch {
+            settingsStore.settingsFlow
+                .map { it.smbPrefetchEnabled }
+                .distinctUntilChanged()
+                .collect { enabled ->
+                    smbPrefetchEnabled = enabled
+                    if (!enabled) {
+                        prefetchJob?.cancel()
+                        smbPrefetchCache.clear()
+                    } else {
+                        scheduleNextSmbPrefetch(playlistManager.peekNext())
+                    }
+                }
+        }
+        appScope.launch {
+            settingsStore.settingsFlow
+                .map { Pair(it.sdrAlwaysOn, it.defaultHdrPreference) }
+                .distinctUntilChanged()
+                .collect { (alwaysOn, defaultHdr) ->
+                    sdrAlwaysOn = alwaysOn
+                    val effectiveHdrPref = if (alwaysOn) defaultHdr else HdrModePreference.AUTO
+                    playbackEngine.setHdrPreference(effectiveHdrPref)
+                }
+        }
+        // Bind installed AI models + Always-On/Off switch + strength directly to Media3 GPU shader pipeline.
+        // Because ExoPlayer retains attached VideoEffects across playlist items, Next/Previous/Folder transitions
+        // stay enhanced continuously with zero lag or rebuild.
         appScope.launch {
             var cachedId: String? = null
             var cachedShader: String? = null
             combine(
-                settingsStore.settingsFlow.map { it.activeAiModelId to it.aiStrengthPercent }.distinctUntilChanged(),
-                aiModelManager.modelsFlow.map { list -> list.filter { it.isInstalled }.map { it.spec.id }.toSet() }.distinctUntilChanged(),
-            ) { (activeId, strength), installedIds ->
-                Triple(activeId, strength, installedIds)
-            }.collectLatest { (activeId, strength, installedIds) ->
-                if (activeId == null || activeId !in installedIds) {
+                settingsStore.settingsFlow
+                    .map { Triple(it.aiAlwaysOn, it.activeAiModelId, it.aiStrengthPercent) }
+                    .distinctUntilChanged(),
+                aiModelManager.modelsFlow
+                    .map { list -> list.filter { it.isInstalled }.map { it.spec.id }.toSet() }
+                    .distinctUntilChanged(),
+            ) { (alwaysOn, activeId, strength), installedIds ->
+                Pair(Triple(alwaysOn, activeId, strength), installedIds)
+            }.collectLatest { (cfg, installedIds) ->
+                val (alwaysOn, activeId, strength) = cfg
+                if (!alwaysOn || activeId == null || activeId !in installedIds) {
                     cachedId = null
                     cachedShader = null
                     playbackEngine.setAiEnhancement(null, null, strength)
@@ -161,26 +233,33 @@ class AppContainer(appContext: Context) {
                 }
             }
         }
-        // Load freshly queued playlists into Media3 ExoPlayer with saved resume position.
         appScope.launch {
             playlistManager.queueFlow.collect { queue ->
                 val signature = queue.items.map { it.id }
                 if (signature.isNotEmpty() && signature != lastLoadedQueueSignature) {
                     lastLoadedQueueSignature = signature
                     val target = queue.currentItem
-                    val resumePos = target?.let { settingsStore.getResumePosition(it.id) } ?: 0L
-                    playbackEngine.loadQueue(queue.items, queue.currentIndex, resumePos)
-                    scheduleNextSmbPrefetch(queue.nextItem)
+                    loadQueueJob?.cancel()
+                    loadQueueJob = appScope.launch {
+                        val resumePos = target?.let { settingsStore.getResumePosition(it.id) } ?: 0L
+                        playbackEngine.loadQueue(queue.items, queue.currentIndex, resumePos)
+                        scheduleNextSmbPrefetch(queue.nextItem)
+                    }
                 }
             }
         }
-        // Keep PlaylistManager currentIndex synchronized when Media3 advances items.
         appScope.launch {
+            var lastTrackedItemId: String? = null
             playbackEngine.stateFlow
                 .map { it.currentItem?.id }
                 .distinctUntilChanged()
                 .collect { activeId ->
                     if (activeId == null) return@collect
+                    val itemChanged = lastTrackedItemId != null && lastTrackedItemId != activeId
+                    lastTrackedItemId = activeId
+                    if (itemChanged && !sdrAlwaysOn) {
+                        playbackEngine.setHdrPreference(HdrModePreference.AUTO)
+                    }
                     val queue = playlistManager.queueFlow.value
                     val idx = queue.items.indexOfFirst { it.id == activeId }
                     if (idx >= 0 && idx != queue.currentIndex) {
@@ -188,7 +267,6 @@ class AppContainer(appContext: Context) {
                     }
                 }
         }
-        // Persist resume positions and recent history during playback.
         appScope.launch {
             playbackEngine.stateFlow.collect { state ->
                 val item = state.currentItem ?: return@collect
@@ -212,8 +290,13 @@ class AppContainer(appContext: Context) {
     fun startPlaybackFromQueue() {
         val queue = playlistManager.queueFlow.value
         val current = queue.currentItem ?: return
-        lastLoadedQueueSignature = queue.items.map { it.id }
-        appScope.launch {
+        val signature = queue.items.map { it.id }
+        val alreadyLoadingSame = signature == lastLoadedQueueSignature &&
+            (loadQueueJob?.isActive == true || playbackEngine.stateFlow.value.currentItem?.id == current.id)
+        if (alreadyLoadingSame) return
+        lastLoadedQueueSignature = signature
+        loadQueueJob?.cancel()
+        loadQueueJob = appScope.launch {
             val resumePos = settingsStore.getResumePosition(current.id)
             playbackEngine.loadQueue(queue.items, queue.currentIndex, resumePos)
             scheduleNextSmbPrefetch(queue.nextItem)
@@ -224,7 +307,11 @@ class AppContainer(appContext: Context) {
         prefetchJob?.cancel()
         if (!smbPrefetchEnabled || nextItem == null || nextItem.sourceType != MediaSourceType.SMB) return
         val shareId = nextItem.smbShareId ?: return
-        val config = savedSharesRef.get()[shareId] ?: return
+        val config = networkProfilesRef.get()[shareId]
+            ?.takeIf { it.protocol == NetworkProtocol.SMB }
+            ?.toSmbShareConfig()
+            ?: savedSharesRef.get()[shareId]
+            ?: return
         val parsed = SmbRepositoryImpl.parseSmbUri(nextItem.uri) ?: return
         prefetchJob = appScope.launch(Dispatchers.IO) {
             smbPrefetchCache.prefetch(nextItem.uri) {
@@ -235,6 +322,8 @@ class AppContainer(appContext: Context) {
 
     fun release() {
         prefetchJob?.cancel()
+        discoveryService.stopScan()
+        localShareServer.stop()
         appScope.cancel()
         smbPrefetchCache.clear()
         playbackEngine.release()

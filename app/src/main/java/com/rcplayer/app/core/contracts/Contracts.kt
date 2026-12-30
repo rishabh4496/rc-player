@@ -10,6 +10,7 @@ import com.rcplayer.app.core.model.PlaybackQueue
 import com.rcplayer.app.core.model.PlaybackState
 import com.rcplayer.app.core.model.PlayerSettings
 import com.rcplayer.app.core.model.RcThemeId
+import com.rcplayer.app.core.model.RcUiStyle
 import com.rcplayer.app.core.model.ResizeMode
 import com.rcplayer.app.core.model.SmbEntry
 import com.rcplayer.app.core.model.SmbShareConfig
@@ -25,8 +26,11 @@ interface SettingsStore {
     val resumePositionsFlow: Flow<Map<String, Long>>
 
     suspend fun setTheme(themeId: RcThemeId)
+    suspend fun setUiStyle(uiStyle: RcUiStyle)
     suspend fun setOrientationPreference(preference: OrientationPreference)
     suspend fun setDefaultHdrPreference(preference: HdrModePreference)
+    suspend fun setSdrAlwaysOn(enabled: Boolean)
+    suspend fun setAiAlwaysOn(enabled: Boolean)
     suspend fun setSmbPrefetchEnabled(enabled: Boolean)
     suspend fun setScrubPreviewEnabled(enabled: Boolean)
     suspend fun setActiveAiModelId(modelId: String?)

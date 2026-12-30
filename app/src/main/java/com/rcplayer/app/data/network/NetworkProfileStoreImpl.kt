@@ -56,9 +56,13 @@ private fun Preferences.orders() = asMap().entries
 class NetworkProfileStoreImpl(
     private val persistence: NetworkProfilePersistence,
     legacySmbSharesFlow: Flow<List<SmbShareConfig>> = emptyFlow(),
+    private val onDeleteLegacyShare: (suspend (String) -> Unit)? = null,
 ) : NetworkProfileStore {
-    constructor(context: Context, legacySmbSharesFlow: Flow<List<SmbShareConfig>> = emptyFlow()) :
-        this(DataStoreNetworkProfilePersistence(context), legacySmbSharesFlow)
+    constructor(
+        context: Context,
+        legacySmbSharesFlow: Flow<List<SmbShareConfig>> = emptyFlow(),
+        onDeleteLegacyShare: (suspend (String) -> Unit)? = null,
+    ) : this(DataStoreNetworkProfilePersistence(context), legacySmbSharesFlow, onDeleteLegacyShare)
 
     private val saved = persistence.data.map { prefs ->
         prefs.orders().entries.sortedBy { it.value }.mapNotNull { (id, _) ->
@@ -128,6 +132,7 @@ class NetworkProfileStoreImpl(
             prefs.remove(keys.control)
         }
         previous?.let { persistence.putCredentials(it, null) }
+        onDeleteLegacyShare?.invoke(profileId)
         Unit
     }
 }

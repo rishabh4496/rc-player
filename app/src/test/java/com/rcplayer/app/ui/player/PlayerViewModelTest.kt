@@ -134,7 +134,7 @@ class PlayerViewModelTest {
 
     @Test fun cyclesResizeSpeedAndSelectsTracks() = runTest {
         val vm = player()
-        for (mode in listOf(ResizeMode.FILL, ResizeMode.ZOOM, ResizeMode.FIT)) {
+        for (mode in listOf(ResizeMode.FILL, ResizeMode.ZOOM, ResizeMode.CINEMA_21_9, ResizeMode.STRETCH, ResizeMode.FIT)) {
             vm.cycleResizeMode()
             runCurrent()
             assertEquals(mode, vm.uiState.value.playback.resizeMode)

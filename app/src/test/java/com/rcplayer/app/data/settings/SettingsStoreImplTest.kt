@@ -4,6 +4,7 @@ import com.rcplayer.app.core.model.HdrModePreference
 import com.rcplayer.app.core.model.OrientationPreference
 import com.rcplayer.app.core.model.PlayerSettings
 import com.rcplayer.app.core.model.RcThemeId
+import com.rcplayer.app.core.model.RcUiStyle
 import com.rcplayer.app.core.model.SmbShareConfig
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
@@ -17,14 +18,29 @@ class SettingsStoreImplTest {
     @Test fun defaultsAndIndependentUpdatesSurviveReopening() = runTest {
         assertEquals(PlayerSettings(), store.settingsFlow.first())
         store.setTheme(RcThemeId.OLED_BLACK)
+        store.setUiStyle(RcUiStyle.CYBER_HUD)
         store.setOrientationPreference(OrientationPreference.LANDSCAPE)
         store.setDefaultHdrPreference(HdrModePreference.HDR_PASSTHROUGH)
+        store.setSdrAlwaysOn(false)
+        store.setAiAlwaysOn(false)
         store.setSmbPrefetchEnabled(false)
         assertEquals(true, store.settingsFlow.first().scrubPreviewEnabled)
         store.setScrubPreviewEnabled(false)
+        store.setActiveAiModelId("fsrcnnx_x2_8_0_4_1")
+        store.setAiStrengthPercent(65)
         assertEquals(
-            PlayerSettings(RcThemeId.OLED_BLACK, OrientationPreference.LANDSCAPE,
-                HdrModePreference.HDR_PASSTHROUGH, false, false),
+            PlayerSettings(
+                themeId = RcThemeId.OLED_BLACK,
+                uiStyle = RcUiStyle.CYBER_HUD,
+                orientationPreference = OrientationPreference.LANDSCAPE,
+                defaultHdrPreference = HdrModePreference.HDR_PASSTHROUGH,
+                sdrAlwaysOn = false,
+                aiAlwaysOn = false,
+                smbPrefetchEnabled = false,
+                scrubPreviewEnabled = false,
+                activeAiModelId = "fsrcnnx_x2_8_0_4_1",
+                aiStrengthPercent = 65,
+            ),
             SettingsStoreImpl(persistence).settingsFlow.first(),
         )
     }

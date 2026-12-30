@@ -18,7 +18,7 @@ class NetworkHubViewModelTest {
     private val services = Services()
     private val playlist = PlaylistManager()
     private val vm = NetworkHubViewModel(services, services, services, services, services,
-        { listOf(VideoItem("local", "Local", "file:///local", MediaSourceType.LOCAL)) }, playlist, scope)
+        { listOf(VideoItem("local", "Local", "file:///local", MediaSourceType.LOCAL)) }, playlist, scope, Dispatchers.Unconfined)
     private val state get() = vm.uiState.value
 
     @After fun close() = scope.cancel()

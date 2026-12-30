@@ -15,11 +15,20 @@ internal class MemorySettings : SettingsStore {
     override suspend fun setTheme(themeId: RcThemeId) {
         settingsFlow.value = settingsFlow.value.copy(themeId = themeId)
     }
+    override suspend fun setUiStyle(uiStyle: RcUiStyle) {
+        settingsFlow.value = settingsFlow.value.copy(uiStyle = uiStyle)
+    }
     override suspend fun setOrientationPreference(preference: OrientationPreference) {
         settingsFlow.value = settingsFlow.value.copy(orientationPreference = preference)
     }
     override suspend fun setDefaultHdrPreference(preference: HdrModePreference) {
         settingsFlow.value = settingsFlow.value.copy(defaultHdrPreference = preference)
+    }
+    override suspend fun setSdrAlwaysOn(enabled: Boolean) {
+        settingsFlow.value = settingsFlow.value.copy(sdrAlwaysOn = enabled)
+    }
+    override suspend fun setAiAlwaysOn(enabled: Boolean) {
+        settingsFlow.value = settingsFlow.value.copy(aiAlwaysOn = enabled)
     }
     override suspend fun setSmbPrefetchEnabled(enabled: Boolean) {
         settingsFlow.value = settingsFlow.value.copy(smbPrefetchEnabled = enabled)
@@ -145,5 +154,34 @@ class PictureLabViewModelTest {
         assertFalse(saved.smbPrefetchEnabled)
         assertFalse(saved.scrubPreviewEnabled)
         assertEquals(saved, vm.uiState.value.settings)
+    }
+
+    @Test fun persistsUiStylesAndPermanentAlwaysOnOffLocks() = runTest {
+        val vm = lab()
+        val targetId = AiModelCatalog.models.first().id
+        vm.downloadAiModel(targetId)
+        vm.selectAiModel(targetId)
+        runCurrent()
+        assertTrue(vm.uiState.value.aiState.isProcessingActive)
+
+        for (style in RcUiStyle.entries.reversed()) {
+            vm.selectUiStyle(style)
+            runCurrent()
+            assertEquals(style, store.settingsFlow.value.uiStyle)
+            assertEquals(style, vm.uiState.value.settings.uiStyle)
+        }
+
+        vm.setAiAlwaysOn(false)
+        vm.setSdrAlwaysOn(false)
+        runCurrent()
+        assertFalse(store.settingsFlow.value.aiAlwaysOn)
+        assertFalse(store.settingsFlow.value.sdrAlwaysOn)
+        assertFalse(vm.uiState.value.aiState.isProcessingActive)
+        assertEquals("AI · ALWAYS OFF", vm.uiState.value.aiState.statusBadge)
+
+        vm.setAiAlwaysOn(true)
+        vm.setSdrAlwaysOn(true)
+        runCurrent()
+        assertTrue(vm.uiState.value.aiState.isProcessingActive)
     }
 }

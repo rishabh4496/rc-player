@@ -109,6 +109,7 @@ class RcPlaybackEngine(
     smbDataSourceFactory: DataSource.Factory,
     hdrChecker: HdrCapabilityChecker,
     private val isNextPrefetchedProvider: (String?) -> Boolean = { false },
+    customMediaDataSourceFactory: DataSource.Factory? = null,
 ) : PlaybackEngine {
     private val device = hdrChecker.inspectDeviceCapabilities()
     private val resolver = HdrModeResolver()
@@ -128,7 +129,8 @@ class RcPlaybackEngine(
     val exoPlayer: ExoPlayer = ExoPlayer.Builder(context)
         .setMediaSourceFactory(
             DefaultMediaSourceFactory(
-                RoutingDataSourceFactory(smbDataSourceFactory, DefaultDataSource.Factory(context)),
+                customMediaDataSourceFactory
+                    ?: RoutingDataSourceFactory(smbDataSourceFactory, DefaultDataSource.Factory(context)),
             ),
         )
         .setLoadControl(

@@ -87,6 +87,8 @@ enum class ResizeMode(val label: String) {
     FIT("Fit"),
     FILL("Fill"),
     ZOOM("Zoom"),
+    CINEMA_21_9("21:9"),
+    STRETCH("Stretch"),
 }
 
 data class TrackOption(

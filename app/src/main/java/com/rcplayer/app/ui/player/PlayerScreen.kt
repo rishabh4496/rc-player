@@ -48,6 +48,7 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.rcplayer.app.core.contracts.RcTheme
 import com.rcplayer.app.core.model.*
+import com.rcplayer.app.ui.adaptive.rememberDeviceLayoutProfile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -67,6 +68,7 @@ fun PlayerScreen(
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val layout = rememberDeviceLayoutProfile()
     val wide = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     val p = RcTheme.palette
     var picker by remember { mutableStateOf<Picker?>(null) }
@@ -86,24 +88,52 @@ fun PlayerScreen(
                 Text("Now Playing", Modifier.weight(1f), p.textPrimary, fontWeight = FontWeight.Bold)
                 Action(Icons.Default.Fullscreen, "Landscape", onRequestToggleOrientation)
             }
-            Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(Color.Black)) {
-                Video(exoPlayer, state.playback.resizeMode)
-                Row(Modifier.padding(10.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Pill(state.playback.hdrUiState.statusBadge)
-                    if (state.playback.activeAiModelId != null) Pill(state.playback.aiStatusBadge)
-                    state.playback.currentItem?.let { Pill(source(it)) }
+            if (layout.useSideBySidePlayerInPortrait) {
+                // Unfolded foldables & portrait tablets: side-by-side video/controls + Up Next queue
+                Row(
+                    Modifier.fillMaxWidth().weight(1f).padding(horizontal = layout.contentHorizontalPadding),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    Column(Modifier.weight(0.62f).fillMaxHeight().verticalScroll(rememberScrollState())) {
+                        Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(14.dp)).background(Color.Black)) {
+                            Video(exoPlayer, state.playback.resizeMode)
+                            Row(Modifier.padding(10.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Pill(state.playback.hdrUiState.statusBadge)
+                                if (state.playback.activeAiModelId != null) Pill(state.playback.aiStatusBadge)
+                                state.playback.currentItem?.let { Pill(source(it)) }
+                            }
+                            Status(state, viewModel)
+                        }
+                        Title(state.playback, Modifier.padding(top = 14.dp))
+                        Timeline(state, viewModel)
+                        Transport(state, viewModel)
+                        Tools(state.playback, viewModel, showPicker, false)
+                    }
+                    LazyColumn(Modifier.weight(0.38f).fillMaxHeight()) {
+                        item { QueueHeading("Up Next", state.queue.items.size) }
+                        queueRows(state, viewModel, upcomingFirst = true)
+                    }
                 }
-                Status(state, viewModel)
-            }
-            LazyColumn(Modifier.fillMaxWidth().padding(horizontal = 14.dp)) {
-                item {
-                    Title(state.playback, Modifier.padding(top = 14.dp))
-                    Timeline(state, viewModel)
-                    Transport(state, viewModel)
-                    Tools(state.playback, viewModel, showPicker, false)
-                    QueueHeading("Up Next", state.queue.items.size)
+            } else {
+                Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(Color.Black)) {
+                    Video(exoPlayer, state.playback.resizeMode)
+                    Row(Modifier.padding(10.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Pill(state.playback.hdrUiState.statusBadge)
+                        if (state.playback.activeAiModelId != null) Pill(state.playback.aiStatusBadge)
+                        state.playback.currentItem?.let { Pill(source(it)) }
+                    }
+                    Status(state, viewModel)
                 }
-                queueRows(state, viewModel, upcomingFirst = true)
+                LazyColumn(Modifier.fillMaxWidth().weight(1f).padding(horizontal = layout.contentHorizontalPadding)) {
+                    item {
+                        Title(state.playback, Modifier.padding(top = 14.dp))
+                        Timeline(state, viewModel)
+                        Transport(state, viewModel)
+                        Tools(state.playback, viewModel, showPicker, false)
+                        QueueHeading("Up Next", state.queue.items.size)
+                    }
+                    queueRows(state, viewModel, upcomingFirst = true)
+                }
             }
         }
     }
@@ -126,6 +156,8 @@ private fun Video(exo: ExoPlayer?, mode: ResizeMode) {
                 ResizeMode.FIT -> AspectRatioFrameLayout.RESIZE_MODE_FIT
                 ResizeMode.FILL -> AspectRatioFrameLayout.RESIZE_MODE_FILL
                 ResizeMode.ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                ResizeMode.CINEMA_21_9 -> AspectRatioFrameLayout.RESIZE_MODE_FIXED_WIDTH
+                ResizeMode.STRETCH -> AspectRatioFrameLayout.RESIZE_MODE_FILL
             }
         },
     )
@@ -221,7 +253,8 @@ private fun Landscape(
         }
         AnimatedVisibility(drawer, Modifier.align(Alignment.CenterEnd),
             enter = slideInHorizontally { it }, exit = slideOutHorizontally { it }) {
-            Column(Modifier.fillMaxHeight().width(310.dp).background(p.card.copy(alpha = .97f))
+            val drawerWidth = rememberDeviceLayoutProfile().landscapeQueueDrawerWidth
+            Column(Modifier.fillMaxHeight().width(drawerWidth).background(p.card.copy(alpha = .97f))
                 .displayCutoutPadding().padding(horizontal = 12.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     QueueHeading("Playlist", state.queue.items.size, Modifier.weight(1f))
@@ -288,11 +321,12 @@ private fun Action(icon: ImageVector, label: String, click: () -> Unit, enabled:
 @Composable
 private fun Transport(state: PlayerUiState, vm: PlayerViewModel) {
     val p = RcTheme.palette
-    Row(Modifier.widthIn(max = 400.dp).fillMaxWidth().heightIn(min = 60.dp),
+    val buttonSize = rememberDeviceLayoutProfile().playerControlButtonSize
+    Row(Modifier.widthIn(max = 440.dp).fillMaxWidth().heightIn(min = 60.dp),
         horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
         Action(Icons.Default.Replay10, "Back 10 seconds", { vm.seekBy(-10000) })
         Action(Icons.Default.SkipPrevious, "Previous", vm::playPrevious, state.queue.hasPrevious)
-        FilledIconButton(onClick = vm::togglePlayPause, modifier = Modifier.size(56.dp),
+        FilledIconButton(onClick = vm::togglePlayPause, modifier = Modifier.size(buttonSize),
             colors = IconButtonDefaults.filledIconButtonColors(containerColor = p.accent, contentColor = p.onAccent)) {
             when {
                 state.playback.isBuffering -> CircularProgressIndicator(

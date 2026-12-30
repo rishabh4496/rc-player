@@ -1,6 +1,5 @@
 package com.rcplayer.app.ui.navigation
 
-import android.content.res.Configuration
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -18,10 +17,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.dp
 import androidx.media3.exoplayer.ExoPlayer
 import com.rcplayer.app.core.contracts.RcTheme
+import com.rcplayer.app.core.model.NetworkHostProfile
+import com.rcplayer.app.ui.adaptive.rememberDeviceLayoutProfile
 import com.rcplayer.app.ui.components.RcBottomNavBar
 import com.rcplayer.app.ui.components.RcDestination
 import com.rcplayer.app.ui.components.RcNavRail
@@ -30,10 +30,10 @@ import com.rcplayer.app.ui.lab.SettingsPictureLabScreen
 import com.rcplayer.app.ui.library.HomeLibraryScreen
 import com.rcplayer.app.ui.library.LibraryViewModel
 import com.rcplayer.app.ui.library.RecentScreen
+import com.rcplayer.app.ui.network.NetworkHubScreen
+import com.rcplayer.app.ui.network.NetworkHubViewModel
 import com.rcplayer.app.ui.player.PlayerScreen
 import com.rcplayer.app.ui.player.PlayerViewModel
-import com.rcplayer.app.ui.smb.SmbBrowserScreen
-import com.rcplayer.app.ui.smb.SmbBrowserViewModel
 
 enum class RcRoute(val key: String) {
     HOME("home"),
@@ -46,7 +46,7 @@ enum class RcRoute(val key: String) {
 @Composable
 fun RcNavHost(
     libraryViewModel: LibraryViewModel,
-    smbBrowserViewModel: SmbBrowserViewModel,
+    networkHubViewModel: NetworkHubViewModel,
     playerViewModel: PlayerViewModel,
     pictureLabViewModel: PictureLabViewModel,
     exoPlayer: ExoPlayer?,
@@ -89,7 +89,7 @@ fun RcNavHost(
     }
 
     val p = RcTheme.palette
-    val wide = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val layout = rememberDeviceLayoutProfile()
 
     val content: @Composable (Modifier) -> Unit = { contentModifier ->
         when (selectedTab) {
@@ -97,15 +97,17 @@ fun RcNavHost(
                 viewModel = libraryViewModel,
                 onPickLocalFiles = onPickLocalFiles,
                 onOpenSmbBrowser = { share ->
-                    if (share != null) smbBrowserViewModel.selectShare(share)
+                    if (share != null && networkHubViewModel.uiState.value.activeProfile?.id != share.id) {
+                        networkHubViewModel.selectProfile(NetworkHostProfile.fromSmbShareConfig(share))
+                    }
                     selectedTab = RcDestination.LIBRARY
                 },
                 onOpenPlayer = openPlayer,
                 modifier = contentModifier,
             )
 
-            RcDestination.LIBRARY -> SmbBrowserScreen(
-                viewModel = smbBrowserViewModel,
+            RcDestination.LIBRARY -> NetworkHubScreen(
+                viewModel = networkHubViewModel,
                 onOpenPlayer = openPlayer,
                 onBack = null,
                 modifier = contentModifier,
@@ -142,7 +144,7 @@ fun RcNavHost(
         .background(Brush.verticalGradient(listOf(p.canvasStart, p.canvasEnd)))
         .safeDrawingPadding()
 
-    if (wide) {
+    if (layout.useNavigationRail) {
         Row(rootModifier) {
             RcNavRail(
                 selected = selectedTab,

@@ -28,6 +28,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.rcplayer.app.core.contracts.RcTheme
 import com.rcplayer.app.core.model.*
+import com.rcplayer.app.ui.adaptive.rememberDeviceLayoutProfile
 import com.rcplayer.app.ui.library.*
 import java.util.UUID
 
@@ -40,7 +41,14 @@ fun NetworkHubScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val p = RcTheme.palette
+    val layout = rememberDeviceLayoutProfile()
     val active = state.activeProfile
+    val sortedVisible = remember(state.entries, state.searchQuery) {
+        val q = state.searchQuery.trim()
+        state.entries
+            .filter { q.isEmpty() || it.name.contains(q, ignoreCase = true) }
+            .sortedBy { !it.isDirectory }
+    }
     var dialogId by rememberSaveable { mutableStateOf<String?>(null) }
     var editing by rememberSaveable { mutableStateOf(false) }
     var seed by remember { mutableStateOf<NetworkHostProfile?>(null) }
@@ -71,7 +79,7 @@ fun NetworkHubScreen(
             }
         }
         if (state.isScanning) fullRow { Progress() }
-        items(state.discoveredHosts) { host ->
+        items(state.discoveredHosts, key = { it.id }) { host ->
             MediaCard {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Column(Modifier.weight(1f)) {
@@ -133,12 +141,12 @@ fun NetworkHubScreen(
             }
         }
         if (active != null) {
-            val visible = state.entries.filter { it.name.contains(state.searchQuery.trim(), ignoreCase = true) }
-            if (visible.isEmpty() && !state.isLoading && state.errorMessage == null) fullRow {
+            if (sortedVisible.isEmpty() && !state.isLoading && state.errorMessage == null) fullRow {
                 Text(if (state.searchQuery.isBlank()) "Empty folder" else "No matches", color = p.textMuted)
             }
-            items(visible.sortedBy { !it.isDirectory }) { entry ->
+            items(sortedVisible, key = { "${it.isDirectory}:${it.fullPath}:${it.name}" }) { entry ->
                 val action = if (entry.isDirectory) Modifier.clickable { viewModel.openFolder(entry) } else Modifier
+                val compactGrid = layout.gridColumns >= 2
                 MediaCard(action) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(if (entry.isDirectory) Icons.Default.Folder else Icons.Default.Videocam,
@@ -147,10 +155,18 @@ fun NetworkHubScreen(
                             VideoTitle(entry.name)
                             entry.itemCountHint?.let { Text("$it items", color = p.textMuted, fontSize = 12.sp) }
                         }
-                        if (!entry.isDirectory) PlaybackActions({
+                        if (!entry.isDirectory && !compactGrid) PlaybackActions({
                             viewModel.playEntry(entry)
                             onOpenPlayer()
                         }, { viewModel.enqueueEntry(entry) })
+                    }
+                    if (!entry.isDirectory && compactGrid) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                            PlaybackActions({
+                                viewModel.playEntry(entry)
+                                onOpenPlayer()
+                            }, { viewModel.enqueueEntry(entry) })
+                        }
                     }
                 }
             }
@@ -215,7 +231,8 @@ private fun ActiveHostCard(profile: NetworkHostProfile, state: NetworkHubUiState
         state.errorMessage != null -> "Error"
         state.isLoading -> "Loading"
         state.isFromCache -> "Cached"
-        else -> "Connected"
+        state.isConnected -> "Connected"
+        else -> "Ready"
     }
     MediaCard(highlighted = true) {
         Row(verticalAlignment = Alignment.CenterVertically) {

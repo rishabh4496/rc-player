@@ -4,7 +4,80 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import com.rcplayer.app.core.model.RcThemeId
+import com.rcplayer.app.core.model.RcUiStyle
+
+data class RcStyleTokens(
+    val style: RcUiStyle,
+    val cardCornerRadius: Dp,
+    val buttonCornerRadius: Dp,
+    val cardBorderWidth: Dp,
+    val cardAlpha: Float,
+    val borderHighlightAlpha: Float,
+    val forceTrueBlackCanvas: Boolean,
+    val largePosterThumbnails: Boolean,
+    val compactDensity: Boolean,
+)
+
+fun styleTokensFor(style: RcUiStyle): RcStyleTokens = when (style) {
+    RcUiStyle.GLASSMORPHISM -> RcStyleTokens(
+        style = style,
+        cardCornerRadius = 18.dp,
+        buttonCornerRadius = 12.dp,
+        cardBorderWidth = 1.dp,
+        cardAlpha = 0.78f,
+        borderHighlightAlpha = 0.42f,
+        forceTrueBlackCanvas = false,
+        largePosterThumbnails = false,
+        compactDensity = false,
+    )
+    RcUiStyle.AMOLED_OBSIDIAN -> RcStyleTokens(
+        style = style,
+        cardCornerRadius = 14.dp,
+        buttonCornerRadius = 10.dp,
+        cardBorderWidth = 0.85.dp,
+        cardAlpha = 1.0f,
+        borderHighlightAlpha = 0.55f,
+        forceTrueBlackCanvas = true,
+        largePosterThumbnails = false,
+        compactDensity = false,
+    )
+    RcUiStyle.CYBER_HUD -> RcStyleTokens(
+        style = style,
+        cardCornerRadius = 6.dp,
+        buttonCornerRadius = 5.dp,
+        cardBorderWidth = 1.25.dp,
+        cardAlpha = 0.92f,
+        borderHighlightAlpha = 0.65f,
+        forceTrueBlackCanvas = false,
+        largePosterThumbnails = false,
+        compactDensity = true,
+    )
+    RcUiStyle.CINEMA_THEATER -> RcStyleTokens(
+        style = style,
+        cardCornerRadius = 20.dp,
+        buttonCornerRadius = 14.dp,
+        cardBorderWidth = 0.75.dp,
+        cardAlpha = 0.90f,
+        borderHighlightAlpha = 0.25f,
+        forceTrueBlackCanvas = false,
+        largePosterThumbnails = true,
+        compactDensity = false,
+    )
+    RcUiStyle.MINIMAL_CLEAN -> RcStyleTokens(
+        style = style,
+        cardCornerRadius = 12.dp,
+        buttonCornerRadius = 10.dp,
+        cardBorderWidth = 0.5.dp,
+        cardAlpha = 0.96f,
+        borderHighlightAlpha = 0.18f,
+        forceTrueBlackCanvas = false,
+        largePosterThumbnails = false,
+        compactDensity = false,
+    )
+}
 
 data class RcPalette(
     val id: RcThemeId,
@@ -43,10 +116,16 @@ val DefaultPulsePalette = RcPalette(
 )
 
 val LocalRcPalette = staticCompositionLocalOf { DefaultPulsePalette }
+val LocalRcStyle = staticCompositionLocalOf { styleTokensFor(RcUiStyle.GLASSMORPHISM) }
 
 object RcTheme {
     val palette: RcPalette
         @Composable
         @ReadOnlyComposable
         get() = LocalRcPalette.current
+
+    val style: RcStyleTokens
+        @Composable
+        @ReadOnlyComposable
+        get() = LocalRcStyle.current
 }

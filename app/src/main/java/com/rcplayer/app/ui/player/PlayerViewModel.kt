@@ -33,6 +33,8 @@ class PlayerViewModel(
 
     private val state = MutableStateFlow(PlayerUiState(playbackEngine.stateFlow.value, playlistController.queueFlow.value))
     val uiState = state.asStateFlow()
+    @Volatile
+    private var sdrAlwaysOn = true
 
     init {
         scope.launch {
@@ -56,11 +58,14 @@ class PlayerViewModel(
         scope.launch {
             combine(settingsStore.settingsFlow, modelsSource) { settings, models ->
                 val installed = models.filter { it.isInstalled }
-                val validActiveId = settings.activeAiModelId?.takeIf { id ->
-                    installed.any { it.spec.id == id }
+                val validActiveId = if (settings.aiAlwaysOn) {
+                    settings.activeAiModelId?.takeIf { id -> installed.any { it.spec.id == id } }
+                } else {
+                    null
                 }
                 Triple(settings, installed, validActiveId)
             }.collect { (settings, installed, validActiveId) ->
+                sdrAlwaysOn = settings.sdrAlwaysOn
                 state.update {
                     val scrubChanged = it.scrubPreviewEnabled != settings.scrubPreviewEnabled
                     it.copy(
@@ -145,14 +150,22 @@ class PlayerViewModel(
     fun setSpeed(speed: Float) = playbackEngine.setSpeed(speed)
     fun selectAudioTrack(option: TrackOption) = playbackEngine.selectAudioTrack(option)
     fun selectSubtitleTrack(option: TrackOption?) = playbackEngine.selectSubtitleTrack(option)
-    fun setHdrPreference(pref: HdrModePreference) = playbackEngine.setHdrPreference(pref)
+    fun setHdrPreference(pref: HdrModePreference) {
+        playbackEngine.setHdrPreference(pref)
+        if (sdrAlwaysOn) {
+            scope.launch { settingsStore.setDefaultHdrPreference(pref) }
+        }
+    }
     fun selectAiModel(modelId: String?) {
         if (modelId == null) {
             scope.launch { settingsStore.setActiveAiModelId(null) }
             return
         }
         if (state.value.installedAiModels.any { it.spec.id == modelId }) {
-            scope.launch { settingsStore.setActiveAiModelId(modelId) }
+            scope.launch {
+                settingsStore.setAiAlwaysOn(true)
+                settingsStore.setActiveAiModelId(modelId)
+            }
         }
     }
     fun setAiStrength(percent: Int) {

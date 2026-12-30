@@ -26,8 +26,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Lan
 import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -66,13 +66,7 @@ fun RcTopBar(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            Modifier.size(36.dp).clip(RoundedCornerShape(12.dp))
-                .background(Brush.linearGradient(listOf(p.accent, p.secondaryAccent))),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text("RC", color = p.onAccent, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Black)
-        }
+        RcBrandLogo(size = 36.dp)
         Text(title, Modifier.weight(1f), color = p.textPrimary, style = MaterialTheme.typography.titleLarge,
             fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
         actions()
@@ -106,8 +100,14 @@ fun RcSectionHeader(
 @Composable
 fun RcGlassCard(modifier: Modifier = Modifier, content: @Composable BoxScope.() -> Unit) {
     val p = RcTheme.palette
-    Surface(modifier, shape = RoundedCornerShape(16.dp), color = p.card.copy(alpha = .94f),
-        contentColor = p.textPrimary, border = BorderStroke(1.dp, p.border)) {
+    val s = RcTheme.style
+    Surface(
+        modifier,
+        shape = RoundedCornerShape(s.cardCornerRadius),
+        color = p.card.copy(alpha = s.cardAlpha),
+        contentColor = p.textPrimary,
+        border = BorderStroke(s.cardBorderWidth, p.border),
+    ) {
         Box(content = content)
     }
 }
@@ -142,7 +142,7 @@ fun RcThumbnailFrame(
 
 enum class RcDestination(val label: String, val icon: ImageVector) {
     HOME("Home", Icons.Outlined.Home),
-    LIBRARY("Library", Icons.Outlined.VideoLibrary),
+    LIBRARY("Network", Icons.Outlined.Lan),
     RECENT("Recent", Icons.Outlined.History),
     SETTINGS("Settings", Icons.Outlined.Settings),
 }

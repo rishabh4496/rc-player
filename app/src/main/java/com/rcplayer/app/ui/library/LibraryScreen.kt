@@ -28,21 +28,23 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import com.rcplayer.app.core.model.MediaSourceType
 import com.rcplayer.app.core.model.VideoItem
+import com.rcplayer.app.ui.adaptive.rememberDeviceLayoutProfile
+import com.rcplayer.app.ui.components.RcBrandLogo
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 @Composable
 internal fun MediaGrid(modifier: Modifier, content: LazyGridScope.() -> Unit) {
-    val config = LocalConfiguration.current
-    val wide = config.orientation == Configuration.ORIENTATION_LANDSCAPE || config.screenWidthDp >= 600
+    val layout = rememberDeviceLayoutProfile()
     val p = RcTheme.palette
+    val s = RcTheme.style
     LazyVerticalGrid(
-        columns = GridCells.Fixed(if (wide) 2 else 1),
+        columns = GridCells.Fixed(layout.gridColumns),
         modifier = modifier.fillMaxSize().background(Brush.verticalGradient(listOf(p.canvasStart, p.canvasEnd))),
-        contentPadding = PaddingValues(14.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        contentPadding = PaddingValues(layout.contentHorizontalPadding),
+        verticalArrangement = Arrangement.spacedBy(if (s.compactDensity) 7.dp else layout.cardSpacing),
+        horizontalArrangement = Arrangement.spacedBy(if (s.compactDensity) 8.dp else layout.cardSpacing),
         content = content,
     )
 }
@@ -58,12 +60,17 @@ internal fun MediaCard(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val p = RcTheme.palette
-    val shape = RoundedCornerShape(15.dp)
-    val border = if (highlighted) p.accent.copy(alpha = .45f) else p.border
+    val s = RcTheme.style
+    val shape = RoundedCornerShape(s.cardCornerRadius)
+    val border = if (highlighted) p.accent.copy(alpha = s.borderHighlightAlpha) else p.border
+    val fill = (if (highlighted) p.cardElevated else p.card).copy(alpha = s.cardAlpha)
     Column(
-        modifier.clip(shape).background(if (highlighted) p.cardElevated else p.card)
-            .border(1.dp, border, shape).padding(10.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        modifier
+            .clip(shape)
+            .background(fill)
+            .border(s.cardBorderWidth, border, shape)
+            .padding(if (s.compactDensity) 8.dp else 10.dp),
+        verticalArrangement = Arrangement.spacedBy(if (s.compactDensity) 5.dp else 8.dp),
         content = content,
     )
 }
@@ -94,8 +101,7 @@ fun HomeLibraryScreen(
     MediaGrid(modifier) {
         fullRow {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("RC", Modifier.background(p.accent, RoundedCornerShape(10.dp)).padding(9.dp),
-                    color = p.onAccent, fontWeight = FontWeight.Black)
+                RcBrandLogo(size = 38.dp)
                 Text("RC Player", Modifier.weight(1f).padding(start = 10.dp), color = p.textPrimary,
                     fontSize = 21.sp, fontWeight = FontWeight.Bold)
                 IconButton(onClick = {
@@ -142,7 +148,7 @@ fun HomeLibraryScreen(
             fullRow {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Sources", Modifier.weight(1f), color = p.textPrimary, fontWeight = FontWeight.Bold)
-                    TextButton(onClick = { onOpenSmbBrowser(null) }) { Text("+ ADD SMB", color = p.accent) }
+                    TextButton(onClick = { onOpenSmbBrowser(null) }) { Text("SCAN LAN", color = p.accent) }
                 }
             }
             fullRow {
@@ -155,9 +161,9 @@ fun HomeLibraryScreen(
                     MediaCard(Modifier.weight(1f).fillMaxHeight().clickable { onOpenSmbBrowser(share) }, share != null) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             if (share != null) Text("●  ", color = p.success, fontSize = 11.sp)
-                            VideoTitle(share?.displayName ?: "SMB Shares")
+                            VideoTitle(share?.displayName ?: "Local Network")
                         }
-                        Text(if (share == null) "+ Add SMB Share" else "SMB · ${state.savedShares.size} saved",
+                        Text(if (share == null) "SMB · DLNA · FTP · Wi-Fi" else "Network · ${state.savedShares.size} saved",
                             color = p.textMuted, fontSize = 12.sp)
                     }
                 }
@@ -230,6 +236,7 @@ private fun LazyGridScope.videoRows(
 ) {
     items(videos, key = { it.id }) { video ->
         val p = RcTheme.palette
+        val compactGrid = rememberDeviceLayoutProfile().gridColumns >= 2
         MediaCard {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Thumbnail(video, state.thumbnails[video.id], viewModel)
@@ -243,10 +250,20 @@ private fun LazyGridScope.videoRows(
                             .padding(horizontal = 5.dp), color = p.accent, fontSize = 11.sp)
                     }
                 }
-                PlaybackActions({
-                    viewModel.playVideo(video, videos)
-                    onOpenPlayer()
-                }, { viewModel.enqueueVideo(video) })
+                if (!compactGrid) {
+                    PlaybackActions({
+                        viewModel.playVideo(video, videos)
+                        onOpenPlayer()
+                    }, { viewModel.enqueueVideo(video) })
+                }
+            }
+            if (compactGrid) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    PlaybackActions({
+                        viewModel.playVideo(video, videos)
+                        onOpenPlayer()
+                    }, { viewModel.enqueueVideo(video) })
+                }
             }
         }
     }
@@ -267,8 +284,14 @@ private fun Thumbnail(video: VideoItem, bytes: ByteArray?, vm: LibraryViewModel,
             BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap()
         } }
     }
-    Box(Modifier.width(if (large) 104.dp else 72.dp).aspectRatio(1.55f)
-        .clip(RoundedCornerShape(9.dp)).background(Brush.linearGradient(listOf(p.border, p.cardElevated))),
+    val thumbWidth = when {
+        large -> 108.dp
+        RcTheme.style.largePosterThumbnails -> 96.dp
+        else -> 72.dp
+    }
+    Box(Modifier.width(thumbWidth).aspectRatio(1.55f)
+        .clip(RoundedCornerShape(RcTheme.style.buttonCornerRadius))
+        .background(Brush.linearGradient(listOf(p.border, p.cardElevated))),
         contentAlignment = Alignment.Center) {
         bitmap?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
         if (large || bitmap == null) Icon(Icons.Default.PlayArrow, null, tint = p.textPrimary)

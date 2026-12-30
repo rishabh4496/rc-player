@@ -1,6 +1,5 @@
 package com.rcplayer.app.ui.lab
 
-import android.content.res.Configuration
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
@@ -14,14 +13,15 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -29,7 +29,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.rcplayer.app.core.contracts.RcTheme
+import com.rcplayer.app.core.contracts.styleTokensFor
 import com.rcplayer.app.core.model.*
+import com.rcplayer.app.ui.adaptive.DeviceLayoutClassifier
+import com.rcplayer.app.ui.adaptive.rememberDeviceLayoutProfile
+import com.rcplayer.app.ui.components.RcBrandLogo
+import com.rcplayer.app.ui.theme.paletteFor
 import kotlin.math.roundToInt
 
 @Composable
@@ -41,12 +46,12 @@ fun SettingsPictureLabScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val p = RcTheme.palette
-    val wide = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val layout = rememberDeviceLayoutProfile()
     Column(
         modifier
             .fillMaxSize()
             .background(Brush.verticalGradient(listOf(p.canvasStart, p.canvasEnd)))
-            .padding(horizontal = 16.dp),
+            .padding(horizontal = layout.contentHorizontalPadding),
     ) {
         Row(Modifier.fillMaxWidth().heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically) {
             if (onBack != null) IconButton(onClick = onBack) {
@@ -56,19 +61,25 @@ fun SettingsPictureLabScreen(
             Spacer(Modifier.weight(1f))
             Tag(state.aiState.statusBadge, if (state.aiState.isProcessingActive) p.success else p.accent)
         }
-        if (wide) {
-            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+        BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
+            if (maxWidth >= 700.dp) {
+                Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+                        StyleAndThemeStudio(state, viewModel)
+                        Options(state, viewModel, onManageSmbShares)
+                        DeviceAdaptationCard()
+                    }
+                    Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+                        AiPanel(state.settings, state.aiState, viewModel)
+                    }
+                }
+            } else {
+                Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                    StyleAndThemeStudio(state, viewModel)
                     Options(state, viewModel, onManageSmbShares)
+                    AiPanel(state.settings, state.aiState, viewModel)
+                    DeviceAdaptationCard()
                 }
-                Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-                    AiPanel(state.aiState, viewModel)
-                }
-            }
-        } else {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                Options(state, viewModel, onManageSmbShares)
-                AiPanel(state.aiState, viewModel)
             }
         }
     }
@@ -106,21 +117,97 @@ private val swatches = mapOf(
 )
 
 @Composable
-private fun Options(state: SettingsLabUiState, vm: PictureLabViewModel, manage: () -> Unit) {
+private fun StyleAndThemeStudio(state: SettingsLabUiState, vm: PictureLabViewModel) {
     val p = RcTheme.palette
+    val s = RcTheme.style
     val settings = state.settings
-    val shape = RoundedCornerShape(12.dp)
-    Text("Themes (5)", Modifier.padding(vertical = 8.dp), p.textPrimary, fontWeight = FontWeight.Bold)
+    val shape = RoundedCornerShape(s.cardCornerRadius)
+
+    var previewStyle by rememberSaveable(settings.uiStyle) { mutableStateOf(settings.uiStyle) }
+    var previewTheme by rememberSaveable(settings.themeId) { mutableStateOf(settings.themeId) }
+    val hasPendingStyleChange = previewStyle != settings.uiStyle || previewTheme != settings.themeId
+
+    Row(Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text("UI Style & Theme Studio", Modifier.weight(1f), p.textPrimary, fontWeight = FontWeight.Bold)
+        Tag("${previewStyle.displayName} · ${previewTheme.displayName}", p.accent)
+    }
+
+    // Interactive Live Preview BEFORE applying!
+    LiveStylePreviewCard(
+        style = previewStyle,
+        themeId = previewTheme,
+        hasPendingChange = hasPendingStyleChange,
+        onApply = {
+            vm.selectUiStyle(previewStyle)
+            vm.selectTheme(previewTheme)
+        },
+    )
+
+    Spacer(Modifier.height(10.dp))
+
+    // 5 Visual Layout Styles (Glassmorphism, AMOLED Dark, Cyber HUD, Cinema Theater, Minimal Clean)
+    Text("Layout Styles (5)", Modifier.padding(bottom = 6.dp), p.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+    Row(
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        RcUiStyle.entries.forEach { style ->
+            val selected = previewStyle == style
+            val applied = settings.uiStyle == style
+            Column(
+                Modifier
+                    .width(138.dp)
+                    .clip(shape)
+                    .background(if (selected) p.cardElevated else p.card.copy(alpha = s.cardAlpha))
+                    .border(
+                        if (selected) 1.5.dp else s.cardBorderWidth,
+                        if (selected) p.accent else p.border,
+                        shape,
+                    )
+                    .selectable(selected, role = Role.RadioButton) { previewStyle = style }
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        style.displayName,
+                        Modifier.weight(1f),
+                        color = if (selected) p.accent else p.textPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (applied) {
+                        Icon(Icons.Default.Check, null, tint = p.success, modifier = Modifier.size(14.dp))
+                    }
+                }
+                Text(
+                    style.subtitle,
+                    color = p.textMuted,
+                    fontSize = 10.sp,
+                    lineHeight = 13.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+
+    // 5 Color Palettes (tap previews in LiveStylePreviewCard before committing via Apply Style)
+    Text("Themes (5)", Modifier.padding(top = 12.dp, bottom = 6.dp), p.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
     Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
         swatches.forEach { (theme, colors) ->
-            val selected = settings.themeId == theme
+            val selected = previewTheme == theme
             Column(
                 Modifier
                     .weight(1f)
                     .clip(shape)
-                    .background(p.card)
+                    .background(p.card.copy(alpha = s.cardAlpha))
                     .border(1.dp, if (selected) p.accent else p.border, shape)
-                    .selectable(selected, role = Role.RadioButton) { vm.selectTheme(theme) }
+                    .selectable(selected, role = Role.RadioButton) {
+                        previewTheme = theme
+                    }
                     .padding(5.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
@@ -128,7 +215,7 @@ private fun Options(state: SettingsLabUiState, vm: PictureLabViewModel, manage: 
                     Modifier
                         .fillMaxWidth()
                         .height(34.dp)
-                        .background(Brush.linearGradient(colors), shape),
+                        .background(Brush.linearGradient(colors), RoundedCornerShape(s.buttonCornerRadius)),
                     contentAlignment = Alignment.Center,
                 ) {
                     if (selected) {
@@ -153,13 +240,160 @@ private fun Options(state: SettingsLabUiState, vm: PictureLabViewModel, manage: 
             }
         }
     }
+}
+
+@Composable
+private fun LiveStylePreviewCard(
+    style: RcUiStyle,
+    themeId: RcThemeId,
+    hasPendingChange: Boolean,
+    onApply: () -> Unit,
+) {
+    val tokens = remember(style) { styleTokensFor(style) }
+    val rawPalette = remember(themeId) { paletteFor(themeId) }
+    val previewPalette = remember(rawPalette, tokens) {
+        if (tokens.forceTrueBlackCanvas) {
+            rawPalette.copy(
+                canvasStart = Color.Black,
+                canvasEnd = Color.Black,
+                card = Color(0xFF07090D),
+                cardElevated = Color(0xFF0E121A),
+            )
+        } else {
+            rawPalette
+        }
+    }
+    val outerShape = RoundedCornerShape(tokens.cardCornerRadius)
+    val innerShape = RoundedCornerShape(tokens.buttonCornerRadius)
+
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(outerShape)
+            .background(Brush.linearGradient(listOf(previewPalette.canvasStart, previewPalette.canvasEnd)))
+            .border(
+                tokens.cardBorderWidth,
+                previewPalette.accent.copy(alpha = tokens.borderHighlightAlpha),
+                outerShape,
+            )
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            RcBrandLogo(
+                size = 26.dp,
+                accentOverride = previewPalette.accent,
+                secondaryOverride = previewPalette.secondaryAccent,
+            )
+            Column(Modifier.weight(1f)) {
+                Text(
+                    "LIVE PREVIEW · ${style.displayName.uppercase()}",
+                    color = previewPalette.textPrimary,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(style.subtitle, color = previewPalette.textMuted, fontSize = 10.sp, maxLines = 1)
+            }
+            if (hasPendingChange) {
+                Button(
+                    onClick = onApply,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                    shape = innerShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = previewPalette.accent,
+                        contentColor = previewPalette.onAccent,
+                    ),
+                ) {
+                    Text("Apply Style", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
+            } else {
+                Text(
+                    "APPLIED",
+                    Modifier
+                        .background(previewPalette.success.copy(alpha = 0.18f), innerShape)
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    color = previewPalette.success,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+        }
+
+        // Miniature Player & Media Card preview reflecting exact corner radius, glass alpha, border & density
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(outerShape)
+                .background(previewPalette.card.copy(alpha = tokens.cardAlpha))
+                .border(tokens.cardBorderWidth, previewPalette.border, outerShape)
+                .padding(if (tokens.compactDensity) 7.dp else 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Box(
+                Modifier
+                    .width(if (tokens.largePosterThumbnails) 84.dp else 64.dp)
+                    .height(if (tokens.largePosterThumbnails) 48.dp else 40.dp)
+                    .clip(innerShape)
+                    .background(Brush.linearGradient(listOf(previewPalette.accent.copy(alpha = 0.4f), previewPalette.cardElevated))),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Default.PlayArrow, null, tint = Color.White, modifier = Modifier.size(18.dp))
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("4K Stream · Home NAS", color = previewPalette.textPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(4.dp)
+                        .clip(innerShape)
+                        .background(previewPalette.border),
+                ) {
+                    Box(
+                        Modifier
+                            .fillMaxWidth(0.62f)
+                            .fillMaxHeight()
+                            .background(previewPalette.accent),
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Text(
+                        "AI · 2×",
+                        Modifier
+                            .background(previewPalette.accent.copy(alpha = 0.16f), innerShape)
+                            .padding(horizontal = 5.dp, vertical = 2.dp),
+                        color = previewPalette.accent,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        "SDR / HDR",
+                        Modifier
+                            .background(previewPalette.secondaryAccent.copy(alpha = 0.16f), innerShape)
+                            .padding(horizontal = 5.dp, vertical = 2.dp),
+                        color = previewPalette.secondaryAccent,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Options(state: SettingsLabUiState, vm: PictureLabViewModel, manage: () -> Unit) {
+    val p = RcTheme.palette
+    val s = RcTheme.style
+    val settings = state.settings
+    val shape = RoundedCornerShape(s.cardCornerRadius)
     Text(
         "Playback & Network Options",
         Modifier.padding(top = 18.dp, bottom = 8.dp),
         p.textPrimary,
         fontWeight = FontWeight.Bold,
     )
-    Column(Modifier.clip(shape).background(p.card).border(1.dp, p.border, shape)) {
+    Column(Modifier.clip(shape).background(p.card.copy(alpha = s.cardAlpha)).border(s.cardBorderWidth, p.border, shape)) {
         Choice(
             "Orientation Mode",
             settings.orientationPreference.label,
@@ -169,11 +403,23 @@ private fun Options(state: SettingsLabUiState, vm: PictureLabViewModel, manage: 
         )
         val hdr = settings.defaultHdrPreference.takeIf { it in state.availableHdrModes } ?: state.availableHdrModes.first()
         Choice(
-            "HDR Output Mode",
+            "HDR / SDR Output Mode",
             hdr.label + " · " + state.hdrStatusSummary,
             state.availableHdrModes,
             HdrModePreference::label,
             vm::selectHdrPreference,
+        )
+        Toggle(
+            "SDR / HDR Lock Across Next & Folders",
+            if (settings.sdrAlwaysOn) "Always On · kept across Next/Prev/Folder" else "Always Off · reset per track",
+            settings.sdrAlwaysOn,
+            vm::setSdrAlwaysOn,
+        )
+        Toggle(
+            "AI Enhancement Master Switch",
+            if (settings.aiAlwaysOn) "Always On · stays active across Next/Prev/Folder" else "Always Off · permanently disabled",
+            settings.aiAlwaysOn,
+            vm::setAiAlwaysOn,
         )
         Toggle("SMB Next-Video Prefetch", "4 MB read-ahead buffer", settings.smbPrefetchEnabled, vm::setSmbPrefetchEnabled)
         Toggle("Timeline Scrub Previews", "Show a frame while dragging", settings.scrubPreviewEnabled, vm::setScrubPreviewEnabled)
@@ -184,11 +430,55 @@ private fun Options(state: SettingsLabUiState, vm: PictureLabViewModel, manage: 
                 .padding(horizontal = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Labels("Manage SMB Shares", "${state.savedSharesCount} saved", Modifier.weight(1f))
+            Labels("Local Network & Sharing", "${state.savedSharesCount} saved hosts · LAN Scan & Share", Modifier.weight(1f))
             Icon(Icons.Default.ChevronRight, null, tint = p.accent)
         }
     }
     Spacer(Modifier.height(16.dp))
+}
+
+@Composable
+private fun DeviceAdaptationCard() {
+    val p = RcTheme.palette
+    val s = RcTheme.style
+    val layout = rememberDeviceLayoutProfile()
+    val shape = RoundedCornerShape(s.cardCornerRadius)
+    var expanded by rememberSaveable { mutableStateOf(false) }
+
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(bottom = 24.dp)
+            .clip(shape)
+            .background(p.card.copy(alpha = s.cardAlpha))
+            .border(s.cardBorderWidth, p.border, shape)
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            Modifier.fillMaxWidth().clickable { expanded = !expanded },
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("Adaptive Display & Device Support", color = p.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    "${layout.formFactor.displayName} · ${layout.widthDp}×${layout.heightDp}dp (${layout.aspectRatioLabel}) · ${layout.gridColumns}-col",
+                    color = p.accent,
+                    fontSize = 11.5.sp,
+                )
+            }
+            Icon(Icons.Default.ExpandMore, null, tint = p.accent)
+        }
+        if (expanded) {
+            HorizontalDivider(color = p.border)
+            DeviceLayoutClassifier.supportedDeviceCatalog.forEach { (device, spec) ->
+                Column(Modifier.padding(vertical = 2.dp)) {
+                    Text(device, color = p.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Text(spec, color = p.textMuted, fontSize = 10.5.sp)
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -245,9 +535,10 @@ private fun Toggle(title: String, detail: String, checked: Boolean, change: (Boo
 }
 
 @Composable
-private fun AiPanel(ai: AiEnhancementUiState, vm: PictureLabViewModel) {
+private fun AiPanel(settings: PlayerSettings, ai: AiEnhancementUiState, vm: PictureLabViewModel) {
     val p = RcTheme.palette
-    val shape = RoundedCornerShape(12.dp)
+    val s = RcTheme.style
+    val shape = RoundedCornerShape(s.cardCornerRadius)
     Column(Modifier.padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(
@@ -259,30 +550,35 @@ private fun AiPanel(ai: AiEnhancementUiState, vm: PictureLabViewModel) {
             Tag("${ai.installedModels.size}/${ai.models.size} INSTALLED", p.accent)
         }
 
-        // Off option (always available)
         val offSelected = ai.activeModelId == null
         Row(
             Modifier
                 .fillMaxWidth()
                 .clip(shape)
-                .background(if (offSelected) p.cardElevated else p.card)
-                .border(1.dp, if (offSelected) p.accent else p.border, shape)
+                .background((if (offSelected) p.cardElevated else p.card).copy(alpha = s.cardAlpha))
+                .border(s.cardBorderWidth, if (offSelected) p.accent else p.border, shape)
                 .selectable(offSelected, role = Role.RadioButton) { vm.selectAiModel(null) }
                 .padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             RadioButton(offSelected, null, colors = RadioButtonDefaults.colors(p.accent, p.textMuted))
-            Labels("Off (Native Video)", "Direct hardware decode without GPU neural shaders", Modifier.weight(1f))
+            Labels(
+                "Off (Native Video)",
+                if (!settings.aiAlwaysOn) "AI Master Switch is Always Off" else "Direct hardware decode without GPU neural shaders",
+                Modifier.weight(1f),
+            )
             if (offSelected) Tag("ACTIVE", p.accent)
         }
 
-        // Downloadable GitHub CNN Models
         ai.models.forEach { status ->
             AiModelRow(
                 status = status,
-                isActive = ai.activeModelId == status.spec.id && status.isInstalled,
-                onSelect = { vm.selectAiModel(status.spec.id) },
+                isActive = ai.activeModelId == status.spec.id && status.isInstalled && settings.aiAlwaysOn,
+                onSelect = {
+                    if (!settings.aiAlwaysOn) vm.setAiAlwaysOn(true)
+                    vm.selectAiModel(status.spec.id)
+                },
                 onDownload = { vm.downloadAiModel(status.spec.id) },
                 onCancel = { vm.cancelAiDownload(status.spec.id) },
                 onDelete = { vm.deleteAiModel(status.spec.id) },
@@ -320,14 +616,15 @@ private fun AiModelRow(
     onDelete: () -> Unit,
 ) {
     val p = RcTheme.palette
-    val shape = RoundedCornerShape(12.dp)
+    val s = RcTheme.style
+    val shape = RoundedCornerShape(s.cardCornerRadius)
     val spec = status.spec
     val sizeKb = (spec.sizeBytes / 1024L).coerceAtLeast(1L)
     val rowModifier = Modifier
         .fillMaxWidth()
         .clip(shape)
-        .background(if (isActive) p.cardElevated else p.card)
-        .border(1.dp, if (isActive) p.accent else p.border, shape)
+        .background((if (isActive) p.cardElevated else p.card).copy(alpha = s.cardAlpha))
+        .border(s.cardBorderWidth, if (isActive) p.accent else p.border, shape)
         .let { base ->
             if (status.isInstalled) base.selectable(isActive, role = Role.RadioButton, onClick = onSelect)
             else base

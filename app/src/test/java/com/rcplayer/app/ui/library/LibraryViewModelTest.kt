@@ -23,8 +23,11 @@ internal class TestSettings : SettingsStore {
     }
     override suspend fun getResumePosition(videoId: String) = resumePositionsFlow.value[videoId] ?: 0L
     override suspend fun setTheme(themeId: RcThemeId) = error("unused")
+    override suspend fun setUiStyle(uiStyle: RcUiStyle) = error("unused")
     override suspend fun setOrientationPreference(preference: OrientationPreference) = error("unused")
     override suspend fun setDefaultHdrPreference(preference: HdrModePreference) = error("unused")
+    override suspend fun setSdrAlwaysOn(enabled: Boolean) = error("unused")
+    override suspend fun setAiAlwaysOn(enabled: Boolean) = error("unused")
     override suspend fun setSmbPrefetchEnabled(enabled: Boolean) = error("unused")
     override suspend fun setScrubPreviewEnabled(enabled: Boolean) = error("unused")
     override suspend fun setActiveAiModelId(modelId: String?) = error("unused")

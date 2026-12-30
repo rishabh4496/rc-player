@@ -11,6 +11,7 @@ import com.rcplayer.app.core.model.HdrModePreference
 import com.rcplayer.app.core.model.OrientationPreference
 import com.rcplayer.app.core.model.PlayerSettings
 import com.rcplayer.app.core.model.RcThemeId
+import com.rcplayer.app.core.model.RcUiStyle
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -71,14 +72,18 @@ class PictureLabViewModel(
         settingsStore.savedSharesFlow,
         aiModelManager.modelsFlow,
     ) { settings, shares, models ->
-        val activeInstalled = settings.activeAiModelId?.let { id ->
-            models.firstOrNull { it.spec.id == id && it.isInstalled }
+        val activeInstalled = if (settings.aiAlwaysOn) {
+            settings.activeAiModelId?.let { id ->
+                models.firstOrNull { it.spec.id == id && it.isInstalled }
+            }
+        } else {
+            null
         }
         val activeId = activeInstalled?.spec?.id
-        val badge = if (activeInstalled != null) {
-            "AI · ${activeInstalled.spec.shortName} · ${settings.aiStrengthPercent}%"
-        } else {
-            "AI · OFF"
+        val badge = when {
+            !settings.aiAlwaysOn -> "AI · ALWAYS OFF"
+            activeInstalled != null -> "AI · ${activeInstalled.spec.shortName} · ${settings.aiStrengthPercent}%"
+            else -> "AI · OFF"
         }
         initial.copy(
             settings = settings,
@@ -95,6 +100,18 @@ class PictureLabViewModel(
 
     fun selectTheme(themeId: RcThemeId) {
         scope.launch { settingsStore.setTheme(themeId) }
+    }
+
+    fun selectUiStyle(uiStyle: RcUiStyle) {
+        scope.launch { settingsStore.setUiStyle(uiStyle) }
+    }
+
+    fun setSdrAlwaysOn(enabled: Boolean) {
+        scope.launch { settingsStore.setSdrAlwaysOn(enabled) }
+    }
+
+    fun setAiAlwaysOn(enabled: Boolean) {
+        scope.launch { settingsStore.setAiAlwaysOn(enabled) }
     }
 
     fun selectOrientation(pref: OrientationPreference) {
