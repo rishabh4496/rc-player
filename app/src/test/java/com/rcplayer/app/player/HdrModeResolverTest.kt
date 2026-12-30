@@ -5,49 +5,56 @@ import androidx.media3.common.MimeTypes
 import com.rcplayer.app.core.model.DeviceHdrCapabilities
 import com.rcplayer.app.core.model.HdrFormat.*
 import com.rcplayer.app.core.model.HdrModePreference.*
-import com.rcplayer.app.core.model.HdrUiState
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class HdrModeResolverTest {
     private val resolver = HdrModeResolver()
     private val device = DeviceHdrCapabilities(setOf(HDR10, DOLBY_VISION), setOf(HDR10))
 
-    @Test fun passthroughRequiresMatchingDisplayAndDecoder() {
-        for (limited in listOf(
-            device.copy(displaySupportedFormats = emptySet()),
-            device.copy(decoderSupportedFormats = emptySet()),
-            device.copy(decoderSupportedFormats = setOf(HLG)),
-        )) {
-            assertEquals(
-                HdrUiState(SDR, SDR_TONE_MAP, listOf(SDR_TONE_MAP), "SDR ONLY", false),
-                resolver.resolve(limited, HDR10, HDR_PASSTHROUGH),
-            )
-        }
+    @Test fun passthroughSettingsLoadAsAuto() {
+        val state = resolver.resolve(device, HDR10, HDR_PASSTHROUGH)
+        assertEquals(AUTO, state.selectedPreference)
+        assertEquals(listOf(AUTO, SDR_TONE_MAP), state.availablePreferences)
+        assertEquals(HDR10, state.activeFormat)
     }
 
-    @Test fun matchingHdr10IsActive() {
-        assertEquals(
-            HdrUiState(HDR10, AUTO, listOf(AUTO, HDR_PASSTHROUGH, SDR_TONE_MAP),
-                "HDR10 · ACTIVE", true, setOf(HDR10)),
-            resolver.resolve(device, HDR10, AUTO),
-        )
+    @Test fun autoPassesThroughOnlyWhenDecoderAndDisplayBothSupportFormat() {
+        assertEquals("HDR10 · ACTIVE", resolver.resolve(device, HDR10, AUTO).statusBadge)
+        assertTrue(resolver.shouldRequestSdrOutput(device, DOLBY_VISION, AUTO, 35))
+        assertFalse(resolver.shouldRequestSdrOutput(device, HDR10, AUTO, 35))
     }
 
-    @Test fun toneMapOverridesHdr() {
-        val state = resolver.resolve(device, HDR10, SDR_TONE_MAP)
+    @Test fun autoRequestsSdrConversionForUnsupportedHdrOnAndroid12Plus() {
+        assertTrue(resolver.shouldRequestSdrOutput(device, DOLBY_VISION, AUTO, 31))
+        assertFalse(resolver.shouldRequestSdrOutput(device, DOLBY_VISION, AUTO, 30))
+        assertEquals("SDR CONVERSION · WAITING", resolver.resolve(device, DOLBY_VISION, AUTO, 35).statusBadge)
+        assertEquals(SDR, resolver.resolve(device, DOLBY_VISION, AUTO, 35, SDR).activeFormat)
+        assertEquals("SDR OUTPUT", resolver.resolve(device, DOLBY_VISION, AUTO, 35, SDR).statusBadge)
+    }
+
+    @Test fun toneMapRequiresApi31AndReportsDecoderOutput() {
+        assertTrue(resolver.shouldRequestSdrOutput(device, HDR10, SDR_TONE_MAP, 31))
+        assertFalse(resolver.shouldRequestSdrOutput(device, HDR10, SDR_TONE_MAP, 30))
+        assertEquals("SDR TONE-MAPPED", resolver.resolve(device, HDR10, SDR_TONE_MAP, 35, SDR).statusBadge)
+        assertEquals("HDR10 · TONE-MAP UNAVAILABLE", resolver.resolve(device, HDR10, SDR_TONE_MAP, 30).statusBadge)
+        assertEquals("HDR10 · TONE-MAP UNSUPPORTED", resolver.resolve(device, HDR10, SDR_TONE_MAP, 35, HDR10).statusBadge)
+    }
+
+    @Test fun hdrDecoderOutputOnAnSdrDisplayIsNotReportedAsConfirmedHdr() {
+        val sdrDisplay = DeviceHdrCapabilities(displaySupportedFormats = emptySet(), decoderSupportedFormats = setOf(HDR10))
+        val state = resolver.resolve(sdrDisplay, HDR10, AUTO, 35, HDR10)
         assertEquals(SDR, state.activeFormat)
-        assertEquals("SDR TONE-MAP", state.statusBadge)
+        assertEquals("HDR10 DECODED · SDR OUTPUT UNCONFIRMED", state.statusBadge)
+        assertFalse(state.deviceSupportsHdr)
     }
 
-    @Test fun dolbyVisionRequiresDecoderEvenWithPassthroughRequested() {
-        val state = resolver.resolve(device, DOLBY_VISION, HDR_PASSTHROUGH)
+    @Test fun sdrVideoAlwaysReportsSdr() {
+        val state = resolver.resolve(device, SDR, SDR_TONE_MAP)
         assertEquals(SDR, state.activeFormat)
-        assertEquals("SDR FALLBACK · Dolby Vision UNSUPPORTED", state.statusBadge)
-    }
-
-    @Test fun sdrVideoDoesNotActivateHdr() {
-        assertEquals("HDR READY · SDR VIDEO", resolver.resolve(device, SDR, AUTO).statusBadge)
+        assertEquals("SDR VIDEO", state.statusBadge)
     }
 
     @Test fun tenBitAloneDoesNotAdvertiseHdrMetadataSupport() {

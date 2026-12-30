@@ -2,6 +2,7 @@ package com.rcplayer.app.player
 
 import android.content.Context
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import androidx.annotation.OptIn
@@ -23,6 +24,7 @@ import androidx.media3.datasource.TransferListener
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter
 import androidx.media3.exoplayer.mediacodec.MediaCodecInfo
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
@@ -42,6 +44,7 @@ import com.rcplayer.app.core.model.ResizeMode
 import com.rcplayer.app.core.model.SmbOperationException
 import com.rcplayer.app.core.model.TrackOption
 import com.rcplayer.app.core.model.VideoItem
+import com.rcplayer.app.player.ai.EnhanceEffect
 import com.rcplayer.app.player.ai.MpvMultiPassGlEffect
 import com.rcplayer.app.player.ai.MpvShaderParser
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -175,10 +178,14 @@ class RcPlaybackEngine(
     private val device = hdrChecker.inspectDeviceCapabilities()
     private val resolver = HdrModeResolver()
     private var preference = HdrModePreference.AUTO
+    private val hdrPreference = AtomicReference(HdrModePreference.AUTO)
+    private val decodedHdrOutput = AtomicReference<HdrFormat?>(null)
     private var videoFormat = HdrFormat.SDR
     private var queue = emptyList<VideoItem>()
-    private var activeAiModelId: String? = null
     private var activeAiToken: Any? = null
+    private var requestedAiModel: AiModelSpec? = null
+    private var aiEffect: MpvMultiPassGlEffect? = null
+    private var aiErrorMessage: String? = null
     private val appContext = context.applicationContext
     private val audioEffects = AudioEffectsController(appContext)
     private val audioDelayMs = AtomicInteger(0)
@@ -188,15 +195,38 @@ class RcPlaybackEngine(
     @Volatile
     private var released: Boolean = false
     private val aiStrength = AtomicReference(0.8f)
+    private val vividAmount = AtomicReference(0f)
+    private val sharpnessAmount = AtomicReference(0f)
+    private val comparisonDivider = AtomicReference(0f)
+    private var vividEnabled = false
+    private var sharpenEnabled = false
+    private var sharpnessPercent = 70
+    private var upscaleEnabled = false
+    private var appliedEffectSignature = VideoEffectPlan()
     private val state = MutableStateFlow(
         PlaybackState(
-            hdrUiState = resolver.resolve(device, videoFormat, preference),
+            hdrUiState = resolver.resolve(device, videoFormat, preference, Build.VERSION.SDK_INT),
             decoderMode = decoderMode,
         ),
     )
     override val stateFlow = state.asStateFlow()
 
-    private val renderersFactory = AudioDelayRenderersFactory(context, audioDelayMs::get).apply {
+    private val renderersFactory = object : AudioDelayRenderersFactory(context, audioDelayMs::get) {
+        override fun getCodecAdapterFactory(): MediaCodecAdapter.Factory = HdrMediaCodecAdapterFactory(
+            delegate = super.getCodecAdapterFactory(),
+            device = device,
+            preferenceProvider = hdrPreference::get,
+            apiLevel = Build.VERSION.SDK_INT,
+        ) { source, output ->
+            runOnPlayerThread {
+                if (source == videoFormat && decodedHdrOutput.get() != output) {
+                    decodedHdrOutput.set(output)
+                    refreshHdrUiState()
+                    updateMediaStats()
+                }
+            }
+        }
+    }.apply {
         setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
         setEnableDecoderFallback(true)
         setMediaCodecSelector(MediaCodecSelector { mimeType, requiresSecureDecoder, requiresTunneling ->
@@ -263,6 +293,7 @@ class RcPlaybackEngine(
                 updateTracks(tracks)
                 updateMediaStats()
                 updateSpatialAudio()
+                updateVideoEffects()
             }
 
             override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
@@ -347,7 +378,7 @@ class RcPlaybackEngine(
             audioChannels = audio?.channelCount?.takeIf { it > 0 } ?: 0,
             audioSampleRateHz = audio?.sampleRate?.takeIf { it > 0 } ?: 0,
             colorSpace = video?.let { format ->
-                when (format.hdrFormat()) {
+                when (decodedHdrOutput.get() ?: format.hdrFormat()) {
                     HdrFormat.SDR -> "SDR"
                     HdrFormat.HDR10 -> "PQ HDR10"
                     HdrFormat.HDR10_PLUS -> "PQ HDR10"
@@ -384,13 +415,20 @@ class RcPlaybackEngine(
                 )
             }
         }
-        state.update {
-            it.copy(
-                audioTracks = audio,
-                subtitleTracks = subtitles,
-                hdrUiState = resolver.resolve(device, videoFormat, preference),
-            )
-        }
+        decodedHdrOutput.set(null)
+        state.update { it.copy(audioTracks = audio, subtitleTracks = subtitles) }
+        refreshHdrUiState()
+    }
+
+    private fun refreshHdrUiState() {
+        val hdrUiState = resolver.resolve(
+            device = device,
+            trackFormat = videoFormat,
+            requested = preference,
+            apiLevel = Build.VERSION.SDK_INT,
+            decodedOutputFormat = decodedHdrOutput.get(),
+        )
+        state.update { it.copy(hdrUiState = hdrUiState) }
     }
 
     private fun Format.hdrFormat() = when {
@@ -547,118 +585,170 @@ class RcPlaybackEngine(
     }
 
     override fun setHdrPreference(preference: HdrModePreference) = runOnPlayerThread {
-        this.preference = preference
-        state.update { it.copy(hdrUiState = resolver.resolve(device, videoFormat, preference)) }
+        val effective = if (preference == HdrModePreference.HDR_PASSTHROUGH) {
+            HdrModePreference.AUTO
+        } else {
+            preference
+        }
+        if (this.preference == effective) return@runOnPlayerThread
+        this.preference = effective
+        hdrPreference.set(effective)
+        decodedHdrOutput.set(null)
+        refreshHdrUiState()
+        if (videoFormat != HdrFormat.SDR) restartCurrentPlayback()
     }
 
     override fun setAiEnhancement(model: AiModelSpec?, shaderSource: String?, strengthPercent: Int) = runOnPlayerThread {
-        val clamped = strengthPercent.coerceIn(0, 100)
-        aiStrength.set(clamped / 100f)
-
+        aiStrength.set(strengthPercent.coerceIn(0, 100) / 100f)
+        aiErrorMessage = null
         if (model == null) {
-            val changed = activeAiModelId != null
-            activeAiModelId = null
+            requestedAiModel = null
+            aiEffect = null
             activeAiToken = null
-            if (changed) {
-                applyVideoEffectsSafely(emptyList())
-            }
-            state.update {
-                it.copy(
-                    activeAiModelId = null,
-                    aiStatusBadge = "AI · OFF",
-                    aiErrorMessage = null,
-                )
-            }
+            updateVideoEffects()
             return@runOnPlayerThread
         }
-
         if (shaderSource.isNullOrBlank()) {
-            val changed = activeAiModelId != null
-            activeAiModelId = null
+            requestedAiModel = null
+            aiEffect = null
             activeAiToken = null
-            if (changed) {
-                applyVideoEffectsSafely(emptyList())
-            }
-            state.update {
-                it.copy(
-                    activeAiModelId = null,
-                    aiStatusBadge = "AI · OFF",
-                    aiErrorMessage = "Installed shader file for ${model.shortName} could not be read.",
-                )
-            }
+            aiErrorMessage = "Installed shader file for ${model.shortName} could not be read."
+            updateVideoEffects()
             return@runOnPlayerThread
         }
-
-        // Strength-only change on already-active model updates GPU blend live without rebuilding pipeline.
-        if (activeAiModelId == model.id) {
-            state.update {
-                it.copy(
-                    activeAiModelId = model.id,
-                    aiStatusBadge = "AI · ${model.shortName} · ${clamped}%",
-                )
-            }
+        if (requestedAiModel?.id == model.id && aiEffect != null) {
+            updateVideoEffects()
             return@runOnPlayerThread
         }
 
         val parsed = runCatching { MpvShaderParser.parse(shaderSource) }.getOrElse { err ->
-            activeAiModelId = null
+            requestedAiModel = null
+            aiEffect = null
             activeAiToken = null
-            applyVideoEffectsSafely(emptyList())
-            state.update {
-                it.copy(
-                    activeAiModelId = null,
-                    aiStatusBadge = "AI · OFF",
-                    aiErrorMessage = "Shader parse error: ${err.message ?: err.javaClass.simpleName}",
-                )
-            }
+            aiErrorMessage = "Shader parse error: ${err.message ?: err.javaClass.simpleName}"
+            updateVideoEffects()
             return@runOnPlayerThread
         }
-
         val token = Any()
-        val effect = MpvMultiPassGlEffect(
+        requestedAiModel = model
+        activeAiToken = token
+        aiEffect = MpvMultiPassGlEffect(
             modelSpec = model,
             parsedShader = parsed,
             strengthProvider = { aiStrength.get() },
+            splitProvider = { comparisonDivider.get() },
             onRuntimeError = { message ->
                 runOnPlayerThread {
                     if (activeAiToken !== token) return@runOnPlayerThread
-                    activeAiModelId = null
+                    requestedAiModel = null
+                    aiEffect = null
                     activeAiToken = null
-                    applyVideoEffectsSafely(emptyList())
-                    state.update {
-                        it.copy(
-                            activeAiModelId = null,
-                            aiStatusBadge = "AI · OFF",
-                            aiErrorMessage = message,
-                        )
-                    }
+                    aiErrorMessage = message
+                    updateVideoEffects()
                 }
             },
         )
-        val applied = applyVideoEffectsSafely(listOf(effect))
-        if (applied) {
-            activeAiModelId = model.id
-            activeAiToken = token
-            state.update {
-                it.copy(
-                    activeAiModelId = model.id,
-                    aiStatusBadge = "AI · ${model.shortName} · ${clamped}%",
-                    aiErrorMessage = null,
-                )
-            }
-        } else {
-            activeAiModelId = null
-            activeAiToken = null
-            state.update {
-                it.copy(
-                    activeAiModelId = null,
-                    aiStatusBadge = "AI · OFF",
-                    aiErrorMessage = "GPU shader pipeline unavailable on this device.",
+        updateVideoEffects()
+    }
+
+    override fun setVideoEnhancements(
+        vividEnabled: Boolean,
+        sharpenEnabled: Boolean,
+        sharpnessPercent: Int,
+        upscaleEnabled: Boolean,
+    ) = runOnPlayerThread {
+        this.vividEnabled = vividEnabled
+        this.sharpenEnabled = sharpenEnabled
+        this.sharpnessPercent = sharpnessPercent.coerceIn(0, 100)
+        this.upscaleEnabled = upscaleEnabled
+        vividAmount.set(if (vividEnabled) VIVID_AMOUNT else 0f)
+        sharpnessAmount.set(if (sharpenEnabled) this.sharpnessPercent / 100f else 0f)
+        updateVideoEffects()
+    }
+
+    override fun setComparisonDivider(position: Float) = runOnPlayerThread {
+        comparisonDivider.set(position.coerceIn(0f, 1f))
+        updateVideoEffects()
+    }
+
+    private fun updateVideoEffects() {
+        val hdrBlocked = videoFormat != HdrFormat.SDR
+        val plan = VideoEffectPolicy.resolve(
+            videoFormat = videoFormat,
+            aiModelId = aiEffect?.modelSpec?.id,
+            vividEnabled = vividEnabled,
+            sharpenEnabled = sharpenEnabled,
+            upscaleEnabled = upscaleEnabled,
+            comparisonDivider = comparisonDivider.get(),
+        )
+        val activeAi = aiEffect.takeIf { plan.aiModelId != null }
+        if (!VideoEffectPolicy.needsRebuild(appliedEffectSignature, plan)) {
+            updateEnhancementState(hdrBlocked)
+            return
+        }
+
+        val effects = buildList<androidx.media3.common.Effect> {
+            if (activeAi != null) add(activeAi)
+            if (plan.attachEnhance) {
+                add(
+                    EnhanceEffect(
+                        upscale = plan.upscale,
+                        sharpness = { sharpnessAmount.get() },
+                        vivid = { vividAmount.get() },
+                        split = { comparisonDivider.get() },
+                    ),
                 )
             }
         }
+        if (applyVideoEffectsSafely(effects)) {
+            appliedEffectSignature = plan
+        } else {
+            appliedEffectSignature = VideoEffectPlan()
+            requestedAiModel = null
+            aiEffect = null
+            activeAiToken = null
+            aiErrorMessage = "GPU video effects are unavailable on this device."
+        }
+        updateEnhancementState(hdrBlocked)
     }
 
+    private fun updateEnhancementState(hdrBlocked: Boolean) {
+        val model = requestedAiModel
+        val active = model != null && aiEffect != null && !hdrBlocked &&
+            appliedEffectSignature.aiModelId == model.id
+        state.update {
+            it.copy(
+                activeAiModelId = model?.id.takeIf { active },
+                aiStatusBadge = when {
+                    hdrBlocked && model != null -> "AI · HDR VIDEO"
+                    active -> "AI · ${model?.shortName} · ${(aiStrength.get() * 100).toInt()}%"
+                    else -> "AI · OFF"
+                },
+                aiErrorMessage = aiErrorMessage,
+                vividEnabled = vividEnabled,
+                sharpenEnabled = sharpenEnabled,
+                sharpnessPercent = sharpnessPercent,
+                upscaleEnabled = upscaleEnabled,
+                comparisonDivider = comparisonDivider.get(),
+                enhancementsBlockedReason = if (hdrBlocked) {
+                    "Vivid, Sharpen, Upscale and AI are disabled on HDR source video to keep its decoder output untouched."
+                } else {
+                    null
+                },
+            )
+        }
+    }
+
+    private fun restartCurrentPlayback() {
+        if (queue.isEmpty()) return
+        val index = exoPlayer.currentMediaItemIndex.takeIf { it in queue.indices } ?: return
+        val position = exoPlayer.currentPosition.coerceAtLeast(0L)
+        val shouldPlay = exoPlayer.playWhenReady
+        exoPlayer.stop()
+        exoPlayer.seekTo(index, position)
+        exoPlayer.prepare()
+        exoPlayer.playWhenReady = shouldPlay
+    }
     private fun applyVideoEffectsSafely(effects: List<androidx.media3.common.Effect>): Boolean {
         val wasLoaded = queue.isNotEmpty() && exoPlayer.playbackState != Player.STATE_IDLE
         val resumeIndex = exoPlayer.currentMediaItemIndex
@@ -692,5 +782,9 @@ class RcPlaybackEngine(
         handler.removeCallbacks(progress)
         audioEffects.release()
         exoPlayer.release()
+    }
+
+    private companion object {
+        const val VIVID_AMOUNT = 1.0f
     }
 }

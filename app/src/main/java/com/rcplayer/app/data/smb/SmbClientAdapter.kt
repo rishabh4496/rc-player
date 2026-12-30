@@ -23,9 +23,12 @@ import java.io.IOException
 import java.net.ConnectException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.TimeoutException
+import java.util.concurrent.locks.ReentrantLock
 
 interface SmbFileHandle : Closeable {
     val length: Long
@@ -80,6 +83,15 @@ internal fun splitSharePath(configuredShare: String, path: String): Pair<String,
     if (configuredShare.isNotBlank()) configuredShare to path
     else path.substringBefore('/') to path.substringAfter('/', "")
 
+internal fun isSmbAuthenticationRefusal(error: SmbError): Boolean =
+    error == SmbError.AuthFailed || error is SmbError.AccessDenied
+
+internal fun shouldRetireSmbSession(error: SmbError): Boolean =
+    error is SmbError.Disconnected || error == SmbError.HostUnreachable || error is SmbError.Unknown
+
+internal fun smbSessionExpired(lastUsedNanos: Long, nowNanos: Long, idleNanos: Long): Boolean =
+    nowNanos - lastUsedNanos >= idleNanos
+
 internal inline fun <T> smbResult(block: () -> T): Result<T> = try {
     Result.success(block())
 } catch (e: Exception) {
@@ -101,54 +113,204 @@ class SmbjClientAdapter(
         val host: String, val port: Int, val username: String, val password: String, val domain: String,
     )
 
+    private data class Endpoint(val host: String, val port: Int)
+
     private class Live(val client: SMBClient, val session: Session) {
-        fun close() = runCatching { client.close() }
+        private val lock = Any()
+        private var users = 0
+        private var retired = false
+        private var closed = false
+        private var lastUsedNanos = System.nanoTime()
+
+        fun acquire(): LiveLease? = synchronized(lock) {
+            if (retired) return@synchronized null
+            users++
+            lastUsedNanos = System.nanoTime()
+            LiveLease(this)
+        }
+
+        fun release() {
+            val closeNow = synchronized(lock) {
+                users--
+                if (users == 0) lastUsedNanos = System.nanoTime()
+                shouldCloseLocked()
+            }
+            if (closeNow) closeClient()
+        }
+
+        fun retire() {
+            val closeNow = synchronized(lock) {
+                retired = true
+                shouldCloseLocked()
+            }
+            if (closeNow) closeClient()
+        }
+
+        fun expiredAt(nowNanos: Long, idleNanos: Long): Boolean = synchronized(lock) {
+            !retired && users == 0 && smbSessionExpired(lastUsedNanos, nowNanos, idleNanos)
+        }
+
+        fun idleSince(): Long? = synchronized(lock) {
+            if (!retired && users == 0) lastUsedNanos else null
+        }
+
+        private fun shouldCloseLocked(): Boolean {
+            if (retired && users == 0 && !closed) {
+                closed = true
+                return true
+            }
+            return false
+        }
+
+        private fun closeClient() {
+            runCatching { client.close() }
+        }
+
+        class LiveLease(private val live: Live) : Closeable {
+            private val released = AtomicBoolean(false)
+            override fun close() {
+                if (released.compareAndSet(false, true)) live.release()
+            }
+        }
+    }
+
+    private data class Acquired(val live: Live, val lease: Live.LiveLease, val newlyCreated: Boolean)
+
+    private class KeyedLocks<K> {
+        private class Ref {
+            val lock = ReentrantLock()
+            var users = 0
+        }
+
+        private val refs = ConcurrentHashMap<K, Ref>()
+
+        fun <T> withLock(key: K, block: () -> T): T {
+            val ref = refs.compute(key) { _, current ->
+                (current ?: Ref()).also { it.users++ }
+            }!!
+            ref.lock.lock()
+            try {
+                return block()
+            } finally {
+                ref.lock.unlock()
+                refs.compute(key) { _, current ->
+                    if (current !== ref) current
+                    else {
+                        current.users--
+                        if (current.users == 0) null else current
+                    }
+                }
+            }
+        }
     }
 
     // Signing in costs several round trips, so a session is reused for every folder and video.
     private val live = ConcurrentHashMap<Login, Live>()
+    private val loginLocks = KeyedLocks<Login>()
+    private val endpointLocks = KeyedLocks<Endpoint>()
+
+    private companion object {
+        const val MAX_CACHED_SESSIONS = 16
+        val SESSION_IDLE_NANOS = TimeUnit.MINUTES.toNanos(5)
+    }
 
     /**
      * Runs [block] on a signed-in session. A reused session that the server has since dropped is
      * discarded and the block retried once on a fresh one.
      */
-    private fun <T> signedIn(config: SmbShareConfig, block: (Session) -> T): T {
-        val login = Login(config.host, config.port, config.username, config.password, config.domain)
+    private fun acquire(config: SmbShareConfig, login: Login): Acquired {
+        evictSessions()
         live[login]?.let { cached ->
-            try {
-                return block(cached.session)
-            } catch (e: Exception) {
-                val error = e.asSmbFailure().error
-                if (error !is SmbError.Disconnected && error != SmbError.HostUnreachable && error !is SmbError.Unknown) throw e
-                live.remove(login, cached)
-                cached.close()
+            if (cached.expiredAt(System.nanoTime(), SESSION_IDLE_NANOS)) {
+                if (live.remove(login, cached)) cached.retire()
+            } else {
+                cached.acquire()?.let { return Acquired(cached, it, false) }
             }
         }
-        return synchronized(live) {
-            live[login]?.let { return@synchronized block(it.session) }
+        return loginLocks.withLock(login) {
+            live[login]?.let { cached ->
+                if (cached.expiredAt(System.nanoTime(), SESSION_IDLE_NANOS)) {
+                    if (live.remove(login, cached)) cached.retire()
+                } else {
+                    cached.acquire()?.let { return@withLock Acquired(cached, it, false) }
+                }
+            }
             val client = SMBClient(settings)
-            try {
-                val (result, session) = signIn(client, config, block)
-                live[login] = Live(client, session)
-                result
+            val session = try {
+                authenticate(client, config)
             } catch (e: Exception) {
                 runCatching { client.close() }
+                throw e
+            }
+            val fresh = Live(client, session)
+            val lease = checkNotNull(fresh.acquire())
+            try {
+                live.put(login, fresh)?.retire()
+                endpointLocks.withLock(Endpoint(login.host, login.port)) {
+                    live.entries.toList().forEach { (otherLogin, otherLive) ->
+                        if (otherLogin.host == login.host && otherLogin.port == login.port && otherLogin != login &&
+                            live.remove(otherLogin, otherLive)
+                        ) {
+                            otherLive.retire()
+                        }
+                    }
+                }
+                evictSessions()
+                Acquired(fresh, lease, newlyCreated = true)
+            } catch (e: Exception) {
+                retire(login, fresh)
+                lease.close()
                 throw e
             }
         }
     }
 
-    /** A blank username tries anonymous first, then guest. */
-    private fun <T> signIn(client: SMBClient, config: SmbShareConfig, block: (Session) -> T): Pair<T, Session> {
+    private fun evictSessions(nowNanos: Long = System.nanoTime()) {
+        live.entries.toList().forEach { (login, cached) ->
+            if (cached.expiredAt(nowNanos, SESSION_IDLE_NANOS) && live.remove(login, cached)) cached.retire()
+        }
+        while (live.size > MAX_CACHED_SESSIONS) {
+            val oldest = live.entries.toList().mapNotNull { (login, cached) ->
+                cached.idleSince()?.let { Triple(login, cached, it) }
+            }.minByOrNull { it.third } ?: break
+            if (live.remove(oldest.first, oldest.second)) oldest.second.retire()
+        }
+    }
+
+    private fun retire(login: Login, cached: Live) {
+        live.remove(login, cached)
+        cached.retire()
+    }
+
+    private fun <T> signedIn(config: SmbShareConfig, block: (Live) -> T): T {
+        val login = Login(config.host.lowercase(Locale.ROOT), config.port, config.username, config.password, config.domain)
+        var retried = false
+        while (true) {
+            val acquired = acquire(config, login)
+            try {
+                return block(acquired.live)
+            } catch (e: Exception) {
+                val error = e.asSmbFailure().error
+                val stale = shouldRetireSmbSession(error)
+                if (stale || acquired.newlyCreated) retire(login, acquired.live)
+                if (!stale || retried) throw e
+                retried = true
+            } finally {
+                acquired.lease.close()
+            }
+        }
+    }
+
+    /** A blank username tries anonymous first, then guest. Only authentication failures trigger fallback. */
+    private fun authenticate(client: SMBClient, config: SmbShareConfig): Session {
         val connection = client.connect(config.host, config.port)
-        fun attempt(context: AuthenticationContext) = connection.authenticate(context).let { block(it) to it }
         if (config.username.isBlank()) {
             return try {
-                attempt(AuthenticationContext.anonymous())
+                connection.authenticate(AuthenticationContext.anonymous())
             } catch (e: Exception) {
                 if (!e.isRefusal()) throw e
                 try {
-                    attempt(AuthenticationContext.guest())
+                    connection.authenticate(AuthenticationContext.guest())
                 } catch (second: Exception) {
                     if (!second.isRefusal()) throw second
                     throw SmbOperationException(SmbError.GuestRefused, second)
@@ -156,11 +318,11 @@ class SmbjClientAdapter(
             }
         }
         val (user, domain) = smbLogin(config.username, config.domain)
-        return attempt(AuthenticationContext(user, config.password.toCharArray(), domain))
+        return connection.authenticate(AuthenticationContext(user, config.password.toCharArray(), domain))
     }
 
     private fun Exception.isRefusal() =
-        asSmbFailure().error.let { it == SmbError.AuthFailed || it is SmbError.AccessDenied }
+        isSmbAuthenticationRefusal(asSmbFailure().error)
 
     private fun Session.disk(name: String): DiskShare = try {
         connectShare(name) as DiskShare
@@ -183,7 +345,7 @@ class SmbjClientAdapter(
     override suspend fun testConnection(config: SmbShareConfig): Result<Unit> = withContext(Dispatchers.IO) {
         smbResult {
             signedIn(config) { session ->
-                if (config.shareName.isBlank()) session.diskShares() else session.disk(config.shareName)
+                if (config.shareName.isBlank()) session.session.diskShares() else session.session.disk(config.shareName)
             }
             Unit
         }
@@ -193,9 +355,9 @@ class SmbjClientAdapter(
         smbResult {
             val parent = relativePath.replace('\\', '/').trim('/')
             signedIn(config) { session ->
-                if (config.shareName.isBlank() && parent.isEmpty()) return@signedIn session.diskShares()
+                if (config.shareName.isBlank() && parent.isEmpty()) return@signedIn session.session.diskShares()
                 val (share, inner) = splitSharePath(config.shareName, parent)
-                session.disk(share).list(inner.replace('/', '\\')).map { file ->
+                session.session.disk(share).list(inner.replace('/', '\\')).map { file ->
                     SmbEntry(
                         name = file.fileName,
                         fullPath = if (parent.isEmpty()) file.fileName else "$parent/" + file.fileName,
@@ -209,15 +371,26 @@ class SmbjClientAdapter(
 
     override fun openFile(config: SmbShareConfig, relativePath: String): SmbFileHandle {
         var openedFile: com.hierynomus.smbj.share.File? = null
+        var openedLive: Live? = null
+        var openedLease: Live.LiveLease? = null
+        val login = Login(config.host.lowercase(Locale.ROOT), config.port, config.username, config.password, config.domain)
         try {
             val (share, inner) = splitSharePath(config.shareName, relativePath.replace('\\', '/').trim('/'))
-            val file = signedIn(config) { session ->
-                session.disk(share).openFile(
-                    inner.replace('/', '\\'), setOf(AccessMask.GENERIC_READ), null,
-                    SMB2ShareAccess.ALL, SMB2CreateDisposition.FILE_OPEN, null,
-                )
+            val (file, fileLive, fileLease) = signedIn(config) { session ->
+                val lease = checkNotNull(session.acquire())
+                try {
+                    session.session.disk(share).openFile(
+                        inner.replace('/', '\\'), setOf(AccessMask.GENERIC_READ), null,
+                        SMB2ShareAccess.ALL, SMB2CreateDisposition.FILE_OPEN, null,
+                    ).let { Triple(it, session, lease) }
+                } catch (e: Exception) {
+                    lease.close()
+                    throw e
+                }
             }
             openedFile = file
+            openedLive = fileLive
+            openedLease = fileLease
             val fileLength = file.fileInformation.standardInformation.endOfFile
             return object : SmbFileHandle {
                 override val length = fileLength
@@ -226,16 +399,25 @@ class SmbjClientAdapter(
                     try {
                         file.read(buffer, offset, destOffset, length)
                     } catch (e: Exception) {
-                        throw IOException("SMB read failed", e.asSmbFailure())
+                        val failure = e.asSmbFailure()
+                        if (shouldRetireSmbSession(failure.error)) retire(login, fileLive)
+                        throw IOException("SMB read failed", failure)
                     }
 
                 override fun close() {
-                    file.closeSilently()
+                    try {
+                        file.closeSilently()
+                    } finally {
+                        fileLease.close()
+                    }
                 }
             }
         } catch (e: Exception) {
             runCatching { openedFile?.closeSilently() }
-            throw e.asSmbFailure()
+            openedLease?.close()
+            val failure = e.asSmbFailure()
+            openedLive?.let { if (shouldRetireSmbSession(failure.error)) retire(login, it) }
+            throw failure
         }
     }
 }

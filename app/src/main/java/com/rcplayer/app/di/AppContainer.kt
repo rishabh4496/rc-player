@@ -218,6 +218,14 @@ class AppContainer(appContext: Context) {
         }
         appScope.launch {
             settingsStore.settingsFlow
+                .map { Triple(it.vividEnabled to it.sharpenEnabled, it.sharpnessPercent, it.upscaleEnabled) }
+                .distinctUntilChanged()
+                .collect { (toggles, sharpness, upscale) ->
+                    playbackEngine.setVideoEnhancements(toggles.first, toggles.second, sharpness, upscale)
+                }
+        }
+        appScope.launch {
+            settingsStore.settingsFlow
                 .map { Pair(it.sdrAlwaysOn, it.defaultHdrPreference) }
                 .distinctUntilChanged()
                 .collect { (alwaysOn, defaultHdr) ->
@@ -226,9 +234,8 @@ class AppContainer(appContext: Context) {
                     playbackEngine.setHdrPreference(effectiveHdrPref)
                 }
         }
-        // Bind installed AI models + Always-On/Off switch + strength directly to Media3 GPU shader pipeline.
-        // Because ExoPlayer retains attached VideoEffects across playlist items, Next/Previous/Folder transitions
-        // stay enhanced continuously with zero lag or rebuild.
+        // Bind the selected model and live strength provider to RcPlaybackEngine's combined effects list.
+        // The engine omits all enhancement effects for HDR source tracks.
         appScope.launch {
             var cachedId: String? = null
             var cachedShader: String? = null

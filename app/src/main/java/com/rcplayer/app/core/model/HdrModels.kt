@@ -10,7 +10,7 @@ enum class HdrFormat(val label: String) {
 
 enum class HdrModePreference(val label: String) {
     AUTO("Auto"),
-    HDR_PASSTHROUGH("HDR Passthrough"),
+    HDR_PASSTHROUGH("Auto"),
     SDR_TONE_MAP("SDR Tone-Map"),
 }
 
@@ -37,9 +37,9 @@ data class HdrUiState(
     companion object {
         fun sdrFallback(): HdrUiState = HdrUiState(
             activeFormat = HdrFormat.SDR,
-            selectedPreference = HdrModePreference.SDR_TONE_MAP,
-            availablePreferences = listOf(HdrModePreference.SDR_TONE_MAP),
-            statusBadge = "SDR ONLY",
+            selectedPreference = HdrModePreference.AUTO,
+            availablePreferences = listOf(HdrModePreference.AUTO, HdrModePreference.SDR_TONE_MAP),
+            statusBadge = "SDR VIDEO",
             deviceSupportsHdr = false,
             supportedFormats = emptySet(),
         )

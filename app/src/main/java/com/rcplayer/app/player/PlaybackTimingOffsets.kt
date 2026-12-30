@@ -9,6 +9,7 @@ import androidx.media3.common.Format
 import androidx.media3.common.util.Consumer
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.ForwardingAudioSink
 import androidx.media3.extractor.text.CuesWithTiming
@@ -53,7 +54,7 @@ internal fun shiftSubtitleCueTiming(cues: CuesWithTiming, delayMs: Int): CuesWit
     CuesWithTiming(cues.cues, shiftMediaTimeUs(cues.startTimeUs, delayMs), cues.durationUs)
 
 @OptIn(UnstableApi::class)
-internal class AudioDelayRenderersFactory(
+internal open class AudioDelayRenderersFactory(
     context: Context,
     private val delayMsProvider: () -> Int,
 ) : DefaultRenderersFactory(context) {

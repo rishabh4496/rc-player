@@ -1,12 +1,19 @@
 package com.rcplayer.app.data.smb
 
+import com.rcplayer.app.core.model.SmbError
 import com.rcplayer.app.core.model.DiscoveredHost
 import com.rcplayer.app.core.model.NetworkProtocol
 import com.rcplayer.app.data.network.discovery.computeSubnetProbeIps
+import com.rcplayer.app.data.network.discovery.boundedWsdAddresses
+import com.rcplayer.app.data.network.discovery.isValidWsdMetadataUrl
 import com.rcplayer.app.data.network.discovery.parseWsdComputerName
 import com.rcplayer.app.data.network.discovery.parseWsdProbeMatch
 import com.rcplayer.app.data.network.discovery.probeSmbServer
 import com.rcplayer.app.data.network.discovery.visibleHosts
+import com.rcplayer.app.data.network.discovery.wsdRemainingTimeoutMs
+import com.rcplayer.app.data.network.discovery.WSD_MAX_XADDRS
+import com.rcplayer.app.data.network.discovery.WSD_METADATA_TOTAL_TIMEOUT_MS
+import java.net.URL
 import java.net.ServerSocket
 import kotlin.concurrent.thread
 import org.junit.Assert.*
@@ -52,14 +59,51 @@ class SmbLoginAndDiscoveryTest {
 
     @Test fun readsWindowsDiscoveryReplies() {
         val match = parseWsdProbeMatch(
-            "<soap:Envelope><wsd:ProbeMatches><wsd:ProbeMatch><wsa:EndpointReference>" +
+            "<soap:Envelope xmlns:soap=\"urn:soap\" xmlns:wsd=\"urn:wsd\" xmlns:wsa=\"urn:wsa\">" +
+                "<wsd:ProbeMatches><wsd:ProbeMatch><wsa:EndpointReference>" +
                 "<wsa:Address>urn:uuid:abc</wsa:Address></wsa:EndpointReference>" +
                 "<wsd:XAddrs>http://192.168.1.4:5357/abc/</wsd:XAddrs></wsd:ProbeMatch></wsd:ProbeMatches></soap:Envelope>",
         )!!
         assertEquals("urn:uuid:abc", match.endpoint)
         assertEquals(listOf("http://192.168.1.4:5357/abc/"), match.addresses)
-        assertEquals("DESKTOP-1", parseWsdComputerName("<pub:Computer>DESKTOP-1/Workgroup:WORKGROUP</pub:Computer>"))
+        assertEquals("DESKTOP-1", parseWsdComputerName(
+            "<pub:Computer xmlns:pub=\"urn:pub\">DESKTOP-1/Workgroup:WORKGROUP</pub:Computer>",
+        ))
         assertNull(parseWsdProbeMatch("<soap:Envelope/>"))
+    }
+
+    @Test fun parsesOnlyMatchingWsDiscoveryFieldsAndSplitsAllWhitespace() {
+        val match = parseWsdProbeMatch(
+            "<s:Envelope xmlns:s=\"urn:soap\" xmlns:d=\"urn:discovery\" xmlns:a=\"urn:addressing\">" +
+                "<s:Body><d:ProbeMatches><d:ProbeMatch><a:EndpointReference>" +
+                "<a:Address>urn:uuid:right</a:Address></a:EndpointReference><d:XAddrs>" +
+                "http://192.168.1.4/a\t http://192.168.1.4/b\nhttps://192.168.1.4/c" +
+                "</d:XAddrs></d:ProbeMatch></d:ProbeMatches></s:Body></s:Envelope>",
+        )!!
+        assertEquals("urn:uuid:right", match.endpoint)
+        assertEquals(listOf("http://192.168.1.4/a", "http://192.168.1.4/b"), match.addresses)
+        assertNull(parseWsdComputerName("<!DOCTYPE x [<!ENTITY name SYSTEM 'file:///etc/passwd'>]>" +
+            "<Computer>&name;</Computer>"))
+    }
+
+    @Test fun boundsMetadataAddressesAndRejectsUnsafeUrls() {
+        assertEquals(WSD_MAX_XADDRS, boundedWsdAddresses((1..(WSD_MAX_XADDRS + 3)).map { "http://192.168.1.4/$it" }).size)
+        assertTrue(isValidWsdMetadataUrl(URL("http://192.168.1.4:5357/metadata"), "192.168.1.4"))
+        assertFalse(isValidWsdMetadataUrl(URL("http://user@192.168.1.4:5357/metadata"), "192.168.1.4"))
+        assertFalse(isValidWsdMetadataUrl(URL("http://192.168.1.5:5357/metadata"), "192.168.1.4"))
+        assertFalse(isValidWsdMetadataUrl(URL("https://192.168.1.4:5357/metadata"), "192.168.1.4"))
+        assertEquals(WSD_METADATA_TOTAL_TIMEOUT_MS, wsdRemainingTimeoutMs(100, 100, WSD_METADATA_TOTAL_TIMEOUT_MS))
+        assertEquals(1_000L, wsdRemainingTimeoutMs(100, 2_100, WSD_METADATA_TOTAL_TIMEOUT_MS))
+        assertEquals(0L, wsdRemainingTimeoutMs(100, 3_100, WSD_METADATA_TOTAL_TIMEOUT_MS))
+    }
+
+    @Test fun smbSessionPolicySeparatesAuthenticationAndConnectionFailures() {
+        assertTrue(isSmbAuthenticationRefusal(SmbError.AuthFailed))
+        assertTrue(isSmbAuthenticationRefusal(SmbError.AccessDenied("Movies")))
+        assertFalse(shouldRetireSmbSession(SmbError.AccessDenied("Movies")))
+        assertTrue(shouldRetireSmbSession(SmbError.Disconnected("lost")))
+        assertTrue(smbSessionExpired(1_000L, 3_000L, 2_000L))
+        assertFalse(smbSessionExpired(1_000L, 2_999L, 2_000L))
     }
 
     @Test fun smbComputerHidesItsOtherServices() {

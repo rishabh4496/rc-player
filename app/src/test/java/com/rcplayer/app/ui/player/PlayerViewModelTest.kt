@@ -5,6 +5,7 @@ import com.rcplayer.app.core.model.*
 import com.rcplayer.app.ui.lab.MemorySettings
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.*
 import org.junit.Assert.*
 import org.junit.Test
@@ -163,6 +164,19 @@ class PlayerViewModelTest {
         assertFalse(vm.uiState.value.isQueueDrawerOpen)
         assertEquals(videos.last(), vm.uiState.value.playback.currentItem)
         assertNull(vm.uiState.value.upNextThumbnail)
+    }
+
+    @Test fun playerPictureControlsPersistEnhancementSettings() = runTest {
+        val vm = player()
+        vm.setVividEnabled(true)
+        vm.setSharpenEnabled(true)
+        vm.setSharpnessPercent(72)
+        vm.setUpscaleEnabled(true)
+        runCurrent()
+        assertTrue(store.settingsFlow.first().vividEnabled)
+        assertTrue(store.settingsFlow.first().sharpenEnabled)
+        assertEquals(72, store.settingsFlow.first().sharpnessPercent)
+        assertTrue(store.settingsFlow.first().upscaleEnabled)
     }
 
     @Test fun midStreamDisconnectAndMissingLocalFileAllowRetryAndSkip() = runTest {

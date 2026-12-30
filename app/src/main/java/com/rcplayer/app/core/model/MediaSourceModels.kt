@@ -179,6 +179,13 @@ data class PlaybackState(
     val activeAiModelId: String? = null,
     val aiStatusBadge: String = "AI · OFF",
     val aiErrorMessage: String? = null,
+    val vividEnabled: Boolean = false,
+    val sharpenEnabled: Boolean = false,
+    val sharpnessPercent: Int = 50,
+    val upscaleEnabled: Boolean = false,
+    /** 0 disables comparison; otherwise the divider position from 0 (left) through 1 (right). */
+    val comparisonDivider: Float = 0f,
+    val enhancementsBlockedReason: String? = null,
     val repeatMode: RepeatMode = RepeatMode.OFF,
     val audioBoostDb: Int = 0,
     val abLoopStartMs: Long? = null,

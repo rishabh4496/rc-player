@@ -161,6 +161,10 @@ private val orientation = stringPreferencesKey("orientation")
 private val hdr = stringPreferencesKey("hdr")
 private val sdrAlwaysOnKey = booleanPreferencesKey("sdr_always_on")
 private val aiAlwaysOnKey = booleanPreferencesKey("ai_always_on")
+private val vividEnabledKey = booleanPreferencesKey("vivid_enabled")
+private val sharpenEnabledKey = booleanPreferencesKey("sharpen_enabled")
+private val sharpnessPercentKey = intPreferencesKey("sharpness_percent")
+private val upscaleEnabledKey = booleanPreferencesKey("upscale_enabled")
 private val prefetch = booleanPreferencesKey("smb_prefetch")
 private val preview = booleanPreferencesKey("scrub_preview")
 private val activeAiModel = stringPreferencesKey("active_ai_model")
@@ -204,6 +208,10 @@ class SettingsStoreImpl(private val persistence: SettingsPersistence) : Settings
             defaultHdrPreference = prefs[hdr].enumOr(defaults.defaultHdrPreference),
             sdrAlwaysOn = prefs[sdrAlwaysOnKey] ?: defaults.sdrAlwaysOn,
             aiAlwaysOn = prefs[aiAlwaysOnKey] ?: defaults.aiAlwaysOn,
+            vividEnabled = prefs[vividEnabledKey] ?: defaults.vividEnabled,
+            sharpenEnabled = prefs[sharpenEnabledKey] ?: defaults.sharpenEnabled,
+            sharpnessPercent = (prefs[sharpnessPercentKey] ?: defaults.sharpnessPercent).coerceIn(0, 100),
+            upscaleEnabled = prefs[upscaleEnabledKey] ?: defaults.upscaleEnabled,
             smbPrefetchEnabled = prefs[prefetch] ?: defaults.smbPrefetchEnabled,
             scrubPreviewEnabled = prefs[preview] ?: defaults.scrubPreviewEnabled,
             activeAiModelId = prefs[activeAiModel]?.takeIf { it.isNotBlank() },
@@ -232,6 +240,11 @@ class SettingsStoreImpl(private val persistence: SettingsPersistence) : Settings
         persistence.edit { it[hdr] = preference.name }
     override suspend fun setSdrAlwaysOn(enabled: Boolean) = persistence.edit { it[sdrAlwaysOnKey] = enabled }
     override suspend fun setAiAlwaysOn(enabled: Boolean) = persistence.edit { it[aiAlwaysOnKey] = enabled }
+    override suspend fun setVividEnabled(enabled: Boolean) = persistence.edit { it[vividEnabledKey] = enabled }
+    override suspend fun setSharpenEnabled(enabled: Boolean) = persistence.edit { it[sharpenEnabledKey] = enabled }
+    override suspend fun setSharpnessPercent(percent: Int) =
+        persistence.edit { it[sharpnessPercentKey] = percent.coerceIn(0, 100) }
+    override suspend fun setUpscaleEnabled(enabled: Boolean) = persistence.edit { it[upscaleEnabledKey] = enabled }
     override suspend fun setSmbPrefetchEnabled(enabled: Boolean) = persistence.edit { it[prefetch] = enabled }
     override suspend fun setScrubPreviewEnabled(enabled: Boolean) = persistence.edit { it[preview] = enabled }
     override suspend fun setActiveAiModelId(modelId: String?) = persistence.edit {

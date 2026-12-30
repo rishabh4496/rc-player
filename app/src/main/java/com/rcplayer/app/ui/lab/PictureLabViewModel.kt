@@ -5,6 +5,7 @@ import com.rcplayer.app.core.contracts.HdrCapabilityChecker
 import com.rcplayer.app.core.contracts.SettingsStore
 import com.rcplayer.app.core.model.AiEnhancementUiState
 import com.rcplayer.app.core.model.AiModelCatalog
+import com.rcplayer.app.core.model.AiModelInstallState
 import com.rcplayer.app.core.model.AiModelStatus
 import com.rcplayer.app.core.model.DeviceHdrCapabilities
 import com.rcplayer.app.core.model.HdrModePreference
@@ -18,6 +19,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.io.File
@@ -48,16 +50,13 @@ class PictureLabViewModel(
     private val scope: CoroutineScope,
     private val aiModelManager: AiModelManager = EmptyAiModelManager,
 ) {
+    private val downloadsStartedHere = mutableSetOf<String>()
     private val device = hdrCapabilityChecker.inspectDeviceCapabilities()
-    private val modes = if (device.supportsAnyHdr) {
-        HdrModePreference.entries
-    } else {
-        listOf(HdrModePreference.SDR_TONE_MAP)
-    }
+    private val modes = listOf(HdrModePreference.AUTO, HdrModePreference.SDR_TONE_MAP)
     private val summary = if (device.supportsAnyHdr) {
         "Supported · " + device.effectiveSupportedHdrFormats.joinToString { it.label }
     } else {
-        "SDR only · HDR unavailable"
+        "SDR display · Auto uses SDR output"
     }
     private val initial = SettingsLabUiState(
         settings = PlayerSettings(),
@@ -99,6 +98,39 @@ class PictureLabViewModel(
         )
     }.stateIn(scope, SharingStarted.Eagerly, initial)
 
+    init {
+        scope.launch {
+            aiModelManager.modelsFlow.collect { models ->
+                val finished = downloadsStartedHere.filter { id ->
+                    models.any { it.spec.id == id && it.isInstalled }
+                }
+                for (id in finished) {
+                    downloadsStartedHere.remove(id)
+                    val settings = uiState.value.settings
+                    val activeModelInstalled = settings.activeAiModelId?.let { activeId ->
+                        models.any { it.spec.id == activeId && it.isInstalled }
+                    } == true
+                    if (shouldAutoActivateDownloadedModel(
+                            downloadStartedHere = true,
+                            downloadFinishedInstalled = true,
+                            hasActiveModel = activeModelInstalled,
+                        )
+                    ) {
+                        settingsStore.setActiveAiModelId(id)
+                    }
+                }
+                downloadsStartedHere.removeAll { id ->
+                    models.any {
+                        it.spec.id == id && it.installState in setOf(
+                            AiModelInstallState.NOT_INSTALLED,
+                            AiModelInstallState.FAILED,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
     fun selectTheme(themeId: RcThemeId) {
         scope.launch { settingsStore.setTheme(themeId) }
     }
@@ -113,6 +145,22 @@ class PictureLabViewModel(
 
     fun setAiAlwaysOn(enabled: Boolean) {
         scope.launch { settingsStore.setAiAlwaysOn(enabled) }
+    }
+
+    fun setVividEnabled(enabled: Boolean) {
+        scope.launch { settingsStore.setVividEnabled(enabled) }
+    }
+
+    fun setSharpenEnabled(enabled: Boolean) {
+        scope.launch { settingsStore.setSharpenEnabled(enabled) }
+    }
+
+    fun setSharpnessPercent(percent: Int) {
+        scope.launch { settingsStore.setSharpnessPercent(percent.coerceIn(0, 100)) }
+    }
+
+    fun setUpscaleEnabled(enabled: Boolean) {
+        scope.launch { settingsStore.setUpscaleEnabled(enabled) }
     }
 
     fun selectOrientation(pref: OrientationPreference) {
@@ -156,17 +204,31 @@ class PictureLabViewModel(
     }
 
     fun downloadAiModel(modelId: String) {
+        val status = aiModelManager.modelsFlow.value.firstOrNull { it.spec.id == modelId }
+        if (status?.installState == AiModelInstallState.NOT_INSTALLED ||
+            status?.installState == AiModelInstallState.FAILED
+        ) {
+            downloadsStartedHere.add(modelId)
+        }
         aiModelManager.downloadModel(modelId)
     }
 
     fun cancelAiDownload(modelId: String) {
+        downloadsStartedHere.remove(modelId)
         aiModelManager.cancelDownload(modelId)
     }
 
     fun deleteAiModel(modelId: String) {
+        downloadsStartedHere.remove(modelId)
         aiModelManager.deleteModel(modelId)
         if (uiState.value.settings.activeAiModelId == modelId) {
             scope.launch { settingsStore.setActiveAiModelId(null) }
         }
     }
 }
+
+internal fun shouldAutoActivateDownloadedModel(
+    downloadStartedHere: Boolean,
+    downloadFinishedInstalled: Boolean,
+    hasActiveModel: Boolean,
+): Boolean = downloadStartedHere && downloadFinishedInstalled && !hasActiveModel

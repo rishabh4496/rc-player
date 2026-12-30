@@ -16,6 +16,7 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
@@ -72,7 +73,8 @@ import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 private enum class Picker(val title: String) {
-    SPEED("Playback speed"), SUBS("Subtitles"), AUDIO("Audio"), DECODER("Decoder mode"), HDR("HDR output"), AI("AI Enhancement"),
+    SPEED("Playback speed"), SUBS("Subtitles"), AUDIO("Audio"), DECODER("Decoder mode"), HDR("HDR output"),
+    PICTURE("Picture enhancements"), AI("AI Enhancement"),
     SLEEP("Sleep timer"), LOOP("Repeat & A-B loop"), STATS("Media info / stream stats"),
 }
 
@@ -397,6 +399,15 @@ private fun PlayerVideoSurface(
                 },
         )
 
+        ComparisonOverlay(
+            divider = state.playback.comparisonDivider.takeIf {
+                state.playback.enhancementsBlockedReason == null &&
+                    (state.playback.vividEnabled || state.playback.sharpenEnabled ||
+                        state.playback.upscaleEnabled || state.playback.activeAiModelId != null)
+            } ?: 0f,
+            onDividerChange = vm::setComparisonDivider,
+        )
+
         if (state.isSpeedBoosted) {
             Text(
                 "2.0× SPEED",
@@ -453,6 +464,78 @@ private fun PlayerVideoSurface(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun ComparisonOverlay(divider: Float, onDividerChange: (Float) -> Unit) {
+    if (divider <= 0f) return
+    val p = RcTheme.palette
+    val currentDivider = rememberUpdatedState(divider)
+    val currentOnChange = rememberUpdatedState(onDividerChange)
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val widthPx = with(androidx.compose.ui.platform.LocalDensity.current) { maxWidth.toPx() }
+        Text(
+            "ORIGINAL",
+            Modifier.align(Alignment.TopStart).padding(start = 10.dp, top = 46.dp)
+                .background(Color.Black.copy(alpha = 0.65f), RoundedCornerShape(8.dp)).padding(6.dp),
+            color = Color.White,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Bold,
+        )
+        Text(
+            "ENHANCED",
+            Modifier.align(Alignment.TopEnd).padding(end = 10.dp, top = 46.dp)
+                .background(Color.Black.copy(alpha = 0.65f), RoundedCornerShape(8.dp)).padding(6.dp),
+            color = Color.White,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Bold,
+        )
+        Box(
+            Modifier
+                .offset(x = maxWidth * divider - 28.dp)
+                .width(56.dp)
+                .fillMaxHeight()
+                .pointerInput(widthPx) {
+                    detectDragGestures { change, dragAmount ->
+                        change.consume()
+                        currentOnChange.value(
+                            (currentDivider.value + dragAmount.x / widthPx.coerceAtLeast(1f)).coerceIn(0.02f, 0.98f),
+                        )
+                    }
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(Modifier.align(Alignment.Center).width(2.dp).fillMaxHeight().background(Color.White))
+            Surface(
+                modifier = Modifier.size(42.dp),
+                shape = RoundedCornerShape(50),
+                color = RcTheme.palette.accent,
+                shadowElevation = 6.dp,
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(Icons.Default.DragHandle, contentDescription = "Drag before and after divider", tint = Color.White)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EnhancementToggle(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    enabled: Boolean = true,
+) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, Modifier.weight(1f), color = RcTheme.palette.textPrimary, fontSize = 13.sp)
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            enabled = enabled,
+            colors = SwitchDefaults.colors(checkedThumbColor = RcTheme.palette.onAccent, checkedTrackColor = RcTheme.palette.accent),
+        )
     }
 }
 
@@ -803,6 +886,7 @@ private fun Tools(state: PlayerUiState, vm: PlayerViewModel, pick: (Picker) -> U
             Tool("Audio", Icons.Default.Audiotrack, wide) { pick(Picker.AUDIO) }
             Tool(playback.activeDecoderLabel, Icons.Default.Memory, wide) { pick(Picker.DECODER) }
             Tool("HDR", Icons.Default.HdrOn, wide) { pick(Picker.HDR) }
+            Tool("Picture", Icons.Default.Tune, wide) { pick(Picker.PICTURE) }
             AiChipButton(playback.aiStatusBadge, playback.activeAiModelId != null) { pick(Picker.AI) }
             Tool(sleepLabel, Icons.Default.Bedtime, wide) { pick(Picker.SLEEP) }
             Tool("Loop", Icons.Default.Repeat, wide) { pick(Picker.LOOP) }
@@ -958,6 +1042,35 @@ private fun SelectionDialog(
                     Picker.DECODER -> DecoderMode.entries.forEach { mode ->
                         Option(mode.label, playback.decoderMode == mode, close) { vm.setDecoderMode(mode) }
                     }
+                    Picker.PICTURE -> {
+                        EnhancementToggle("Vivid enhancement", playback.vividEnabled, vm::setVividEnabled)
+                        Text("Color boost for SDR video. Vivid does not create or indicate HDR.", color = p.textMuted, fontSize = 11.sp)
+                        EnhancementToggle("Sharpen", playback.sharpenEnabled, vm::setSharpenEnabled)
+                        Text("Sharpen strength · ${playback.sharpnessPercent}%", color = p.textPrimary, fontSize = 12.sp)
+                        Slider(
+                            value = playback.sharpnessPercent.toFloat(),
+                            onValueChange = { vm.setSharpnessPercent(it.roundToInt()) },
+                            enabled = playback.sharpenEnabled,
+                            valueRange = 0f..100f,
+                            colors = SliderDefaults.colors(thumbColor = p.accent, activeTrackColor = p.accent, inactiveTrackColor = p.border),
+                        )
+                        EnhancementToggle("Upscale", playback.upscaleEnabled, vm::setUpscaleEnabled)
+                        Text("Upscale renders at a higher output resolution when the device supports it.", color = p.textMuted, fontSize = 11.sp)
+                        val comparisonAvailable = playback.vividEnabled || playback.sharpenEnabled ||
+                            playback.upscaleEnabled || playback.activeAiModelId != null
+                        EnhancementToggle(
+                            "Before / after split",
+                            playback.comparisonDivider > 0f,
+                            { enabled -> vm.setComparisonDivider(if (enabled) 0.5f else 0f) },
+                            enabled = playback.enhancementsBlockedReason == null && comparisonAvailable,
+                        )
+                        if (playback.enhancementsBlockedReason == null && !comparisonAvailable) {
+                            Text("Turn on an enhancement to compare the original and enhanced picture.", color = p.textMuted, fontSize = 11.sp)
+                        }
+                        playback.enhancementsBlockedReason?.let {
+                            Text(it, color = p.accent, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp))
+                        }
+                    }
                     Picker.SUBS -> {
                         Option("Off", playback.subtitleTracks.none { it.selected }, close) { vm.selectSubtitleTrack(null) }
                         playback.subtitleTracks.forEach { track ->
@@ -1075,6 +1188,9 @@ private fun SelectionDialog(
                         }
                     }
                     Picker.AI -> {
+                        playback.enhancementsBlockedReason?.let {
+                            Text(it, color = p.accent, fontSize = 11.sp, modifier = Modifier.padding(bottom = 6.dp))
+                        }
                         Option("Off (Native Video)", state.activeAiModelId == null, close) {
                             vm.selectAiModel(null)
                         }

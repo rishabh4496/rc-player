@@ -36,6 +36,10 @@ interface SettingsStore {
     suspend fun setDefaultHdrPreference(preference: HdrModePreference)
     suspend fun setSdrAlwaysOn(enabled: Boolean)
     suspend fun setAiAlwaysOn(enabled: Boolean)
+    suspend fun setVividEnabled(enabled: Boolean) {}
+    suspend fun setSharpenEnabled(enabled: Boolean) {}
+    suspend fun setSharpnessPercent(percent: Int) {}
+    suspend fun setUpscaleEnabled(enabled: Boolean) {}
     suspend fun setSmbPrefetchEnabled(enabled: Boolean)
     suspend fun setScrubPreviewEnabled(enabled: Boolean)
     suspend fun setActiveAiModelId(modelId: String?)
@@ -101,6 +105,8 @@ interface PlaybackEngine {
     fun selectSubtitleTrack(option: TrackOption?)
     fun setHdrPreference(preference: HdrModePreference)
     fun setAiEnhancement(model: AiModelSpec?, shaderSource: String?, strengthPercent: Int)
+    fun setVideoEnhancements(vividEnabled: Boolean, sharpenEnabled: Boolean, sharpnessPercent: Int, upscaleEnabled: Boolean) {}
+    fun setComparisonDivider(position: Float) {}
     fun setRepeatMode(mode: RepeatMode) {}
     fun setAudioBoostDb(db: Int) {}
     fun setAbLoop(startMs: Long?, endMs: Long?) {}

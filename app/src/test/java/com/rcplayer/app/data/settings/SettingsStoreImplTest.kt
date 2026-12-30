@@ -26,6 +26,10 @@ class SettingsStoreImplTest {
         store.setDefaultHdrPreference(HdrModePreference.HDR_PASSTHROUGH)
         store.setSdrAlwaysOn(false)
         store.setAiAlwaysOn(false)
+        store.setVividEnabled(true)
+        store.setSharpenEnabled(true)
+        store.setSharpnessPercent(65)
+        store.setUpscaleEnabled(true)
         store.setSmbPrefetchEnabled(false)
         assertEquals(true, store.settingsFlow.first().scrubPreviewEnabled)
         store.setScrubPreviewEnabled(false)
@@ -39,6 +43,10 @@ class SettingsStoreImplTest {
                 defaultHdrPreference = HdrModePreference.HDR_PASSTHROUGH,
                 sdrAlwaysOn = false,
                 aiAlwaysOn = false,
+                vividEnabled = true,
+                sharpenEnabled = true,
+                sharpnessPercent = 65,
+                upscaleEnabled = true,
                 smbPrefetchEnabled = false,
                 scrubPreviewEnabled = false,
                 activeAiModelId = "fsrcnnx_x2_8_0_4_1",

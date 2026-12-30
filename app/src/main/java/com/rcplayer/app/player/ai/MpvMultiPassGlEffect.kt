@@ -20,9 +20,10 @@ class MpvMultiPassGlEffect(
     private val parsedShader: ParsedMpvShader,
     private val strengthProvider: () -> Float,
     private val onRuntimeError: (String) -> Unit = {},
+    private val splitProvider: () -> Float = { 0f },
 ) : GlEffect {
     override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram =
-        MpvMultiPassShaderProgram(useHdr, parsedShader, strengthProvider, onRuntimeError)
+        MpvMultiPassShaderProgram(useHdr, parsedShader, strengthProvider, splitProvider, onRuntimeError)
 }
 
 // Keep a texture live through the draw that last samples it, including in-place named updates.
@@ -64,6 +65,7 @@ internal class MpvMultiPassShaderProgram(
     useHdr: Boolean,
     private val shader: ParsedMpvShader,
     private val strengthProvider: () -> Float,
+    private val splitProvider: () -> Float,
     private val onRuntimeError: (String) -> Unit,
 ) : BaseGlShaderProgram(useHdr, 1) {
     private val luma = shader.hookTarget == AiHookTarget.LUMA
@@ -163,6 +165,8 @@ internal class MpvMultiPassShaderProgram(
                 bind("uOrig", 0, original)
                 bind(if (luma) "uEnhancedLuma" else "uEnhancedMain", 1, textures.getValue(shader.hookTarget.name))
                 glUniform1f(location("uStrength"), strengthProvider().coerceIn(0f, 1f))
+                glUniform1f(location("uSplit"), splitProvider().let { if (it.isFinite()) it.coerceIn(0f, 1f) else 0f })
+                glUniform1f(location("uOutputWidth"), output.width.toFloat())
             }
             GlUtil.checkGlError()
         } finally {
@@ -331,6 +335,8 @@ void main() {
 private const val LUMA_BLEND = HEADER + """
 uniform sampler2D uEnhancedLuma;
 uniform float uStrength;
+uniform float uSplit;
+uniform float uOutputWidth;
 void main() {
     vec3 orig = texture(uOrig, vTexCoord).rgb;
     float y = dot(orig, weights);
@@ -338,16 +344,28 @@ void main() {
     float cr = (orig.r - y) / 1.5748;
     float yHi = texture(uEnhancedLuma, vTexCoord).r;
     vec3 rgb = vec3(yHi + 1.5748 * cr, yHi - 0.187324 * cb - 0.468124 * cr, yHi + 1.8556 * cb);
-    fragColor = vec4(mix(orig, clamp(rgb, 0.0, 1.0), uStrength), 1.0);
+    vec3 result = vTexCoord.x < uSplit ? orig : mix(orig, clamp(rgb, 0.0, 1.0), uStrength);
+    if (uSplit > 0.0 && abs(vTexCoord.x - uSplit) <= 1.5 / uOutputWidth) {
+        float line = dot(result, weights) > 0.5 ? 0.0 : 1.0;
+        result = vec3(line);
+    }
+    fragColor = vec4(result, 1.0);
 }
 """
 
 private const val MAIN_BLEND = HEADER + """
 uniform sampler2D uEnhancedMain;
 uniform float uStrength;
+uniform float uSplit;
+uniform float uOutputWidth;
 void main() {
     vec3 orig = texture(uOrig, vTexCoord).rgb;
     vec3 enhanced = texture(uEnhancedMain, vTexCoord).rgb;
-    fragColor = vec4(mix(orig, clamp(enhanced, 0.0, 1.0), uStrength), 1.0);
+    vec3 result = vTexCoord.x < uSplit ? orig : mix(orig, clamp(enhanced, 0.0, 1.0), uStrength);
+    if (uSplit > 0.0 && abs(vTexCoord.x - uSplit) <= 1.5 / uOutputWidth) {
+        float line = dot(result, weights) > 0.5 ? 0.0 : 1.0;
+        result = vec3(line);
+    }
+    fragColor = vec4(result, 1.0);
 }
 """

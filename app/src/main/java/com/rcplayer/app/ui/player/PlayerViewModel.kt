@@ -397,6 +397,19 @@ class PlayerViewModel(
     fun setAiStrength(percent: Int) {
         scope.launch { settingsStore.setAiStrengthPercent(percent.coerceIn(0, 100)) }
     }
+    fun setVividEnabled(enabled: Boolean) {
+        scope.launch { settingsStore.setVividEnabled(enabled) }
+    }
+    fun setSharpenEnabled(enabled: Boolean) {
+        scope.launch { settingsStore.setSharpenEnabled(enabled) }
+    }
+    fun setSharpnessPercent(percent: Int) {
+        scope.launch { settingsStore.setSharpnessPercent(percent.coerceIn(0, 100)) }
+    }
+    fun setUpscaleEnabled(enabled: Boolean) {
+        scope.launch { settingsStore.setUpscaleEnabled(enabled) }
+    }
+    fun setComparisonDivider(position: Float) = playbackEngine.setComparisonDivider(position.coerceIn(0f, 1f))
     fun retryPlayback() = playbackEngine.retryCurrent()
 
     fun toggleControlsLock() {

@@ -30,6 +30,18 @@ internal class MemorySettings : SettingsStore {
     override suspend fun setAiAlwaysOn(enabled: Boolean) {
         settingsFlow.value = settingsFlow.value.copy(aiAlwaysOn = enabled)
     }
+    override suspend fun setVividEnabled(enabled: Boolean) {
+        settingsFlow.value = settingsFlow.value.copy(vividEnabled = enabled)
+    }
+    override suspend fun setSharpenEnabled(enabled: Boolean) {
+        settingsFlow.value = settingsFlow.value.copy(sharpenEnabled = enabled)
+    }
+    override suspend fun setSharpnessPercent(percent: Int) {
+        settingsFlow.value = settingsFlow.value.copy(sharpnessPercent = percent.coerceIn(0, 100))
+    }
+    override suspend fun setUpscaleEnabled(enabled: Boolean) {
+        settingsFlow.value = settingsFlow.value.copy(upscaleEnabled = enabled)
+    }
     override suspend fun setSmbPrefetchEnabled(enabled: Boolean) {
         settingsFlow.value = settingsFlow.value.copy(smbPrefetchEnabled = enabled)
     }
@@ -116,6 +128,38 @@ class PictureLabViewModelTest {
         assertEquals("AI · OFF", vm.uiState.value.aiState.statusBadge)
     }
 
+    @Test fun autoActivationOnlyAppliesToNewPictureLabDownloadsWithoutAnActiveModel() = runTest {
+        val startupId = AiModelCatalog.models[0].id
+        val downloadId = AiModelCatalog.models[1].id
+        val laterId = AiModelCatalog.models[2].id
+        aiManager.modelsFlow.value = aiManager.modelsFlow.value.map { status ->
+            if (status.spec.id == startupId) status.copy(
+                installState = AiModelInstallState.INSTALLED,
+                downloadProgress = 1f,
+                localFilePath = "/tmp/${status.spec.fileName}",
+            ) else status
+        }
+
+        val vm = lab()
+        runCurrent()
+        assertNull(vm.uiState.value.aiState.activeModelId)
+
+        vm.downloadAiModel(downloadId)
+        runCurrent()
+        assertEquals(downloadId, store.settingsFlow.value.activeAiModelId)
+
+        vm.downloadAiModel(laterId)
+        runCurrent()
+        assertEquals(downloadId, store.settingsFlow.value.activeAiModelId)
+    }
+
+    @Test fun autoActivationPredicateRequiresAStartedInstalledDownloadAndNoActiveModel() {
+        assertTrue(shouldAutoActivateDownloadedModel(true, true, false))
+        assertFalse(shouldAutoActivateDownloadedModel(false, true, false))
+        assertFalse(shouldAutoActivateDownloadedModel(true, false, false))
+        assertFalse(shouldAutoActivateDownloadedModel(true, true, true))
+    }
+
     @Test fun persistsEveryTheme() = runTest {
         val vm = lab()
         for (theme in RcThemeId.entries.reversed()) {
@@ -131,7 +175,10 @@ class PictureLabViewModelTest {
         vm.selectHdrPreference(HdrModePreference.SDR_TONE_MAP)
         vm.selectHdrPreference(HdrModePreference.HDR_PASSTHROUGH)
         runCurrent()
-        assertEquals(listOf(HdrModePreference.SDR_TONE_MAP), vm.uiState.value.availableHdrModes)
+        assertEquals(
+            listOf(HdrModePreference.AUTO, HdrModePreference.SDR_TONE_MAP),
+            vm.uiState.value.availableHdrModes,
+        )
         assertEquals(HdrModePreference.SDR_TONE_MAP, store.settingsFlow.value.defaultHdrPreference)
     }
 
@@ -140,7 +187,8 @@ class PictureLabViewModelTest {
         runCurrent()
         assertTrue(vm.uiState.value.hdrStatusSummary.contains("HLG"))
         assertFalse(vm.uiState.value.hdrStatusSummary.contains("HDR10"))
-        assertTrue(HdrModePreference.HDR_PASSTHROUGH in vm.uiState.value.availableHdrModes)
+        assertTrue(HdrModePreference.AUTO in vm.uiState.value.availableHdrModes)
+        assertFalse(HdrModePreference.HDR_PASSTHROUGH in vm.uiState.value.availableHdrModes)
     }
 
     @Test fun persistsOrientationAndNetworkAndPreviewOptions() = runTest {
@@ -154,6 +202,20 @@ class PictureLabViewModelTest {
         assertFalse(saved.smbPrefetchEnabled)
         assertFalse(saved.scrubPreviewEnabled)
         assertEquals(saved, vm.uiState.value.settings)
+    }
+
+    @Test fun persistsPictureEnhancementsAndClampsSharpness() = runTest {
+        val vm = lab()
+        vm.setVividEnabled(true)
+        vm.setSharpenEnabled(true)
+        vm.setSharpnessPercent(140)
+        vm.setUpscaleEnabled(true)
+        runCurrent()
+        assertTrue(store.settingsFlow.value.vividEnabled)
+        assertTrue(store.settingsFlow.value.sharpenEnabled)
+        assertEquals(100, store.settingsFlow.value.sharpnessPercent)
+        assertTrue(store.settingsFlow.value.upscaleEnabled)
+        assertEquals(store.settingsFlow.value, vm.uiState.value.settings)
     }
 
     @Test fun persistsUiStylesAndPermanentAlwaysOnOffLocks() = runTest {

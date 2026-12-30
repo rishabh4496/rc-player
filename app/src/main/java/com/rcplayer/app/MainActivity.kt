@@ -186,6 +186,15 @@ class MainActivity : ComponentActivity() {
             } else {
                 ActivityInfo.COLOR_MODE_DEFAULT
             }
+            if (Build.VERSION.SDK_INT >= 35) {
+                val displayMaxNits = runCatching { display?.hdrCapabilities?.desiredMaxLuminance }.getOrNull()
+                val headroom = if (hdrActive && displayMaxNits != null && displayMaxNits.isFinite()) {
+                    (displayMaxNits / 203f).coerceAtLeast(1f)
+                } else {
+                    1f
+                }
+                runCatching { window.setDesiredHdrHeadroom(headroom) }
+            }
         }
 
         LaunchedEffect(isPlaying, playerVisible, backgroundAudioEnabled) {

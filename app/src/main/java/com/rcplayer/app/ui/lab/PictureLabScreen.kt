@@ -421,6 +421,42 @@ private fun Options(state: SettingsLabUiState, vm: PictureLabViewModel, manage: 
             vm::selectHdrPreference,
         )
         Toggle(
+            "Vivid Enhancement",
+            "Boost color on SDR video; this is not HDR",
+            settings.vividEnabled,
+            vm::setVividEnabled,
+        )
+        Toggle(
+            "Sharpen",
+            "Add edge detail to SDR video",
+            settings.sharpenEnabled,
+            vm::setSharpenEnabled,
+        )
+        Text(
+            "Sharpen strength · ${settings.sharpnessPercent}%",
+            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp),
+            p.textPrimary,
+            fontSize = 12.sp,
+        )
+        Slider(
+            value = settings.sharpnessPercent.toFloat(),
+            onValueChange = { vm.setSharpnessPercent(it.roundToInt()) },
+            enabled = settings.sharpenEnabled,
+            valueRange = 0f..100f,
+            colors = SliderDefaults.colors(
+                thumbColor = p.accent,
+                activeTrackColor = p.accent,
+                inactiveTrackColor = p.border,
+            ),
+            modifier = Modifier.padding(horizontal = 14.dp),
+        )
+        Toggle(
+            "Upscale",
+            "Render video at a higher output resolution",
+            settings.upscaleEnabled,
+            vm::setUpscaleEnabled,
+        )
+        Toggle(
             "SDR / HDR Lock Across Next & Folders",
             if (settings.sdrAlwaysOn) "Always On · kept across Next/Prev/Folder" else "Always Off · reset per track",
             settings.sdrAlwaysOn,
