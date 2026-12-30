@@ -32,6 +32,9 @@ internal class TestSettings : SettingsStore {
     override suspend fun setScrubPreviewEnabled(enabled: Boolean) = error("unused")
     override suspend fun setActiveAiModelId(modelId: String?) = error("unused")
     override suspend fun setAiStrengthPercent(percent: Int) = error("unused")
+    override suspend fun setHomeFolderViewEnabled(enabled: Boolean) {
+        settingsFlow.value = settingsFlow.value.copy(homeFolderViewEnabled = enabled)
+    }
 }
 
 internal class TestPlaylist : PlaylistController {
@@ -129,5 +132,72 @@ class LibraryViewModelTest {
         testScheduler.runCurrent()
         assertArrayEquals(byteArrayOf(42), vm.uiState.value.thumbnails["1"])
         assertEquals(1, thumbnails.requests)
+    }
+
+    @Test fun folderGroupingTracksCountsAndWatchedStatusLive() = runTest {
+        val animeEp1 = first.copy(id = "a1", title = "Show.S01E01.mkv", folderPath = "/storage/Anime/")
+        val animeEp2 = first.copy(id = "a2", title = "Show.S01E02.mkv", folderPath = "/storage/Anime")
+        val movie = first.copy(id = "m1", title = "Movie.mkv", folderPath = "/storage/Movies")
+        val unfiled = first.copy(id = "u1", title = "Clip.mkv", folderPath = null)
+        library.localVideosFlow.value = listOf(animeEp1, animeEp2, movie, unfiled)
+        settings.saveResumePosition("a1", 9_000L)
+        settings.saveResumePosition("a2", 4_000L)
+
+        val vm = LibraryViewModel(library, settings, playlist, thumbnails, backgroundScope)
+        testScheduler.runCurrent()
+
+        val folders = vm.uiState.value.folders
+        assertEquals(listOf("Anime", "Movies", "Root"), folders.map { it.displayName })
+        val animeFolder = folders.first { it.displayName == "Anime" }
+        assertEquals(2, animeFolder.videoCount)
+        assertEquals(1, animeFolder.watchedCount)
+        assertEquals(9_000L, vm.uiState.value.resumePositions["a1"])
+
+        settings.saveResumePosition("a2", 9_500L)
+        testScheduler.runCurrent()
+        assertEquals(2, vm.uiState.value.folders.first { it.displayName == "Anime" }.watchedCount)
+    }
+
+    @Test fun toggleFolderViewPersistsAndOpenCloseFolderFilterVideos() = runTest {
+        val animeEp1 = first.copy(id = "a1", title = "Show.S01E01.mkv", folderPath = "/storage/Anime")
+        val movie = first.copy(id = "m1", title = "Movie.mkv", folderPath = "/storage/Movies")
+        library.localVideosFlow.value = listOf(animeEp1, movie)
+
+        val vm = LibraryViewModel(library, settings, playlist, thumbnails, backgroundScope)
+        testScheduler.runCurrent()
+        assertFalse(vm.uiState.value.folderViewEnabled)
+
+        vm.toggleFolderView()
+        testScheduler.runCurrent()
+        assertTrue(vm.uiState.value.folderViewEnabled)
+        assertTrue(settings.settingsFlow.value.homeFolderViewEnabled)
+
+        vm.openFolder("/storage/Anime")
+        assertEquals("/storage/Anime", vm.uiState.value.selectedFolder)
+        assertEquals(listOf("a1"), vm.uiState.value.localVideos.map { it.id })
+
+        vm.closeFolder()
+        assertNull(vm.uiState.value.selectedFolder)
+        assertEquals(listOf("a1", "m1"), vm.uiState.value.localVideos.map { it.id })
+
+        vm.openFolder("/storage/Movies")
+        vm.toggleFolderView()
+        testScheduler.runCurrent()
+        assertFalse(vm.uiState.value.folderViewEnabled)
+        assertFalse(settings.settingsFlow.value.homeFolderViewEnabled)
+        assertNull(vm.uiState.value.selectedFolder)
+    }
+
+    @Test fun playVideoOrdersEpisodesSequentiallyForAutoNext() = runTest {
+        val ep10 = first.copy(id = "10", title = "Show.S01E10.mkv")
+        val ep2 = first.copy(id = "2", title = "Show.S01E02.mkv")
+        val ep1 = first.copy(id = "1", title = "Show.S01E01.mkv")
+        val vm = LibraryViewModel(library, settings, playlist, thumbnails, backgroundScope)
+
+        vm.playVideo(ep1, listOf(ep10, ep2, ep1))
+
+        assertEquals(listOf("1", "2", "10"), playlist.queueFlow.value.items.map { it.id })
+        assertEquals(0, playlist.queueFlow.value.currentIndex)
+        assertEquals("2", playlist.peekNext()?.id)
     }
 }

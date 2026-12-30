@@ -5,8 +5,10 @@ import android.graphics.BitmapFactory
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -18,6 +20,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -25,6 +28,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.rcplayer.app.core.contracts.RcTheme
 import com.rcplayer.app.core.model.SmbShareConfig
+import com.rcplayer.app.data.library.EpisodeOrdering
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -196,14 +200,51 @@ fun HomeLibraryScreen(
             }
         }
         fullRow {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("Videos", Modifier.weight(1f), color = p.textPrimary, fontWeight = FontWeight.Bold)
-                TextButton(onClick = viewModel::toggleSort) {
-                    Text(if (state.sortByName) "SORT · A–Z" else "SORT ▾", color = p.accent)
+                ViewModePill(
+                    folderViewEnabled = state.folderViewEnabled,
+                    onToggle = viewModel::toggleFolderView,
+                )
+                TextButton(onClick = viewModel::toggleSort, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
+                    Text(if (state.sortByName) "SORT · A–Z" else "SORT ▾", color = p.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
         }
-        if (state.localVideos.isEmpty() && !state.isRefreshing) {
+        val showFolders = !searching && state.folderViewEnabled && state.selectedFolder == null
+        val showFolderBreadcrumb = !searching && state.folderViewEnabled && state.selectedFolder != null
+        if (showFolderBreadcrumb) {
+            val folderName = state.folders.firstOrNull { it.path == state.selectedFolder }?.displayName
+                ?: state.selectedFolder!!.substringAfterLast('/').substringAfterLast('\\').ifBlank { "Root" }
+            fullRow {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(p.card.copy(alpha = RcTheme.style.cardAlpha))
+                        .border(RcTheme.style.cardBorderWidth, p.border, RoundedCornerShape(10.dp))
+                        .clickable(onClick = viewModel::closeFolder)
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, "All Folders", tint = p.accent, modifier = Modifier.size(16.dp))
+                    Text("All Folders / $folderName", color = p.textPrimary, fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+        if (showFolders) {
+            if (state.folders.isEmpty() && !state.isRefreshing) {
+                fullRow {
+                    MediaCard(Modifier.clickable(onClick = onPickLocalFiles)) {
+                        Text("No local videos · Tap + to pick files", color = p.textMuted, fontSize = 13.sp)
+                    }
+                }
+            } else {
+                folderRows(state.folders, onOpenFolder = viewModel::openFolder)
+            }
+        } else if (state.localVideos.isEmpty() && !state.isRefreshing) {
             fullRow {
                 MediaCard(Modifier.clickable(onClick = onPickLocalFiles)) {
                     Text(
@@ -250,6 +291,70 @@ fun RecentScreen(
             }
         } else {
             videoRows(state.recentVideos, state, viewModel, onOpenPlayer, recent = true)
+        }
+    }
+}
+
+@Composable
+private fun ViewModePill(folderViewEnabled: Boolean, onToggle: () -> Unit) {
+    val p = RcTheme.palette
+    val shape = RoundedCornerShape(10.dp)
+    Row(
+        Modifier
+            .clip(shape)
+            .background(p.card)
+            .border(1.dp, p.border, shape)
+            .padding(2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        ViewModeSegment("Folders", selected = folderViewEnabled) { if (!folderViewEnabled) onToggle() }
+        ViewModeSegment("List", selected = !folderViewEnabled) { if (folderViewEnabled) onToggle() }
+    }
+}
+
+@Composable
+private fun ViewModeSegment(label: String, selected: Boolean, onClick: () -> Unit) {
+    val p = RcTheme.palette
+    Text(
+        label,
+        Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (selected) p.accent.copy(alpha = 0.2f) else Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 9.dp, vertical = 4.dp),
+        color = if (selected) p.accent else p.textMuted,
+        fontSize = 11.sp,
+        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+    )
+}
+
+private fun LazyGridScope.folderRows(
+    folders: List<LocalFolderSummary>,
+    onOpenFolder: (String) -> Unit,
+) {
+    items(folders, key = { "folder:${it.path}" }) { folder ->
+        val p = RcTheme.palette
+        val videoLabel = if (folder.videoCount == 1) "1 video" else "${folder.videoCount} videos"
+        MediaCard(Modifier.clickable { onOpenFolder(folder.path) }) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(
+                    Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(RcTheme.style.buttonCornerRadius))
+                        .background(p.accent.copy(alpha = 0.14f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Default.Folder, null, tint = p.accent, modifier = Modifier.size(22.dp))
+                }
+                Column(Modifier.weight(1f)) {
+                    VideoTitle(folder.displayName)
+                    Text("$videoLabel · ${folder.watchedCount} watched", color = p.textMuted, fontSize = 12.sp)
+                }
+                Icon(Icons.Default.ChevronRight, null, tint = p.textMuted, modifier = Modifier.size(18.dp))
+            }
         }
     }
 }
@@ -316,14 +421,54 @@ private fun Thumbnail(video: VideoItem, bytes: ByteArray?, vm: LibraryViewModel,
         RcTheme.style.largePosterThumbnails -> 96.dp
         else -> 72.dp
     }
+    val progress = EpisodeOrdering.watchProgressFraction(video)
+    val watched = EpisodeOrdering.isWatched(video)
     Box(Modifier.width(thumbWidth).aspectRatio(1.55f)
         .clip(RoundedCornerShape(RcTheme.style.buttonCornerRadius))
         .background(Brush.linearGradient(listOf(p.border, p.cardElevated))),
         contentAlignment = Alignment.Center) {
         bitmap?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
         if (large || bitmap == null) Icon(Icons.Default.PlayArrow, null, tint = p.textPrimary)
-        if (video.isHdrCandidate) Text("HDR?", Modifier.align(Alignment.BottomEnd).background(p.accent)
-            .padding(horizontal = 3.dp), color = p.onAccent, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+        if (watched) {
+            Box(
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(4.dp)
+                    .size(18.dp)
+                    .clip(CircleShape)
+                    .background(p.success),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Default.Check, "Watched", tint = p.onAccent, modifier = Modifier.size(12.dp))
+            }
+        }
+        if (video.isHdrCandidate) Text(
+            "HDR?",
+            Modifier
+                .align(Alignment.BottomEnd)
+                .padding(bottom = if (progress > 0.02f) 3.dp else 0.dp)
+                .background(p.accent)
+                .padding(horizontal = 3.dp),
+            color = p.onAccent,
+            fontSize = 9.sp,
+            fontWeight = FontWeight.Bold,
+        )
+        if (progress > 0.02f) {
+            Box(
+                Modifier
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth()
+                    .height(3.dp)
+                    .background(Color.Black.copy(alpha = 0.5f)),
+            ) {
+                Box(
+                    Modifier
+                        .fillMaxHeight()
+                        .fillMaxWidth(progress)
+                        .background(p.accent),
+                )
+            }
+        }
     }
 }
 
