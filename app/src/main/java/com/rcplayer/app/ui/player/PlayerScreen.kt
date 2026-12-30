@@ -85,7 +85,6 @@ fun PlayerScreen(
                 Action(Icons.AutoMirrored.Filled.ArrowBack, "Back", onBack)
                 Text("Now Playing", Modifier.weight(1f), p.textPrimary, fontWeight = FontWeight.Bold)
                 Action(Icons.Default.Fullscreen, "Landscape", onRequestToggleOrientation)
-                AiChipButton(state.playback.aiStatusBadge, state.playback.activeAiModelId != null) { showPicker(Picker.AI) }
             }
             Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(Color.Black)) {
                 Video(exoPlayer, state.playback.resizeMode)

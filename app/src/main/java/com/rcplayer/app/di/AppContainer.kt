@@ -3,9 +3,11 @@ package com.rcplayer.app.di
 import android.content.Context
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
+import com.rcplayer.app.core.model.AiModelCatalog
 import com.rcplayer.app.core.model.MediaSourceType
 import com.rcplayer.app.core.model.SmbShareConfig
 import com.rcplayer.app.core.model.VideoItem
+import com.rcplayer.app.data.ai.AiModelManagerImpl
 import com.rcplayer.app.data.library.LocalLibraryRepositoryImpl
 import com.rcplayer.app.data.library.PlaylistManager
 import com.rcplayer.app.data.preview.ThumbnailCacheManager
@@ -25,9 +27,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicReference
 
 @OptIn(UnstableApi::class)
@@ -53,6 +58,7 @@ class AppContainer(appContext: Context) {
     val mediaLibraryRepository = LocalLibraryRepositoryImpl(context.contentResolver, settingsStore)
     val thumbnailProvider = ThumbnailCacheManager(context)
     val hdrCapabilityChecker = AndroidHdrCapabilityChecker(context)
+    val aiModelManager = AiModelManagerImpl(context, appScope)
 
     val playlistManager = PlaylistManager(
         onNextItemChanged = { nextItem -> scheduleNextSmbPrefetch(nextItem) },
@@ -86,12 +92,14 @@ class AppContainer(appContext: Context) {
         thumbnailProvider = thumbnailProvider,
         settingsStore = settingsStore,
         scope = appScope,
+        aiModelManager = aiModelManager,
     )
 
     val pictureLabViewModel = PictureLabViewModel(
         settingsStore = settingsStore,
         hdrCapabilityChecker = hdrCapabilityChecker,
         scope = appScope,
+        aiModelManager = aiModelManager,
     )
 
     private var lastLoadedQueueSignature: List<String> = emptyList()
@@ -114,6 +122,43 @@ class AppContainer(appContext: Context) {
                     scheduleNextSmbPrefetch(playlistManager.peekNext())
                 }
                 playbackEngine.setHdrPreference(settings.defaultHdrPreference)
+            }
+        }
+        // Bind installed AI models + strength slider directly to Media3 GPU shader pipeline.
+        // Cache loaded shader text so live strength ticks never touch disk I/O.
+        appScope.launch {
+            var cachedId: String? = null
+            var cachedShader: String? = null
+            combine(
+                settingsStore.settingsFlow.map { it.activeAiModelId to it.aiStrengthPercent }.distinctUntilChanged(),
+                aiModelManager.modelsFlow.map { list -> list.filter { it.isInstalled }.map { it.spec.id }.toSet() }.distinctUntilChanged(),
+            ) { (activeId, strength), installedIds ->
+                Triple(activeId, strength, installedIds)
+            }.collectLatest { (activeId, strength, installedIds) ->
+                if (activeId == null || activeId !in installedIds) {
+                    cachedId = null
+                    cachedShader = null
+                    playbackEngine.setAiEnhancement(null, null, strength)
+                } else {
+                    val spec = AiModelCatalog.findById(activeId)
+                    val shader = if (cachedId == activeId && cachedShader != null) {
+                        cachedShader
+                    } else {
+                        runCatching {
+                            withContext(Dispatchers.IO) { aiModelManager.readInstalledShader(activeId) }
+                        }.getOrNull().also {
+                            cachedId = activeId
+                            cachedShader = it
+                        }
+                    }
+                    if (shader == null) {
+                        withContext(Dispatchers.IO) { aiModelManager.refreshInstalled() }
+                        settingsStore.setActiveAiModelId(null)
+                        playbackEngine.setAiEnhancement(spec, null, strength)
+                    } else {
+                        playbackEngine.setAiEnhancement(spec, shader, strength)
+                    }
+                }
             }
         }
         // Load freshly queued playlists into Media3 ExoPlayer with saved resume position.
@@ -190,8 +235,8 @@ class AppContainer(appContext: Context) {
 
     fun release() {
         prefetchJob?.cancel()
+        appScope.cancel()
         smbPrefetchCache.clear()
         playbackEngine.release()
-        appScope.cancel()
     }
 }

@@ -38,10 +38,14 @@ class HttpUrlConnectionModelFetcher : ModelHttpFetcher {
         url: String, destination: File, expectedBytes: Long, onProgress: (Float) -> Unit,
     ) = withContext(Dispatchers.IO) {
         var target = URL(url)
+        val requireHttps = target.protocol.equals("https", ignoreCase = true)
         repeat(11) {
             ensureActive()
             val connection = target.openConnection() as? HttpURLConnection
                 ?: throw IOException("Expected an HTTP or HTTPS model URL")
+            val cancelHook = currentCoroutineContext().job.invokeOnCompletion {
+                runCatching { connection.disconnect() }
+            }
             try {
                 connection.instanceFollowRedirects = false
                 connection.connectTimeout = 12_000
@@ -51,7 +55,11 @@ class HttpUrlConnectionModelFetcher : ModelHttpFetcher {
                     301, 302, 303, 307, 308 -> {
                         val location = connection.getHeaderField("Location")
                             ?: throw IOException("HTTP $code redirect missing Location")
-                        target = URL(target, location)
+                        val next = URL(target, location)
+                        if (requireHttps && !next.protocol.equals("https", ignoreCase = true)) {
+                            throw IOException("Refusing non-HTTPS redirect")
+                        }
+                        target = next
                     }
                     200 -> {
                         val total = if (expectedBytes > 0) expectedBytes else connection.contentLengthLong
@@ -61,6 +69,7 @@ class HttpUrlConnectionModelFetcher : ModelHttpFetcher {
                     else -> throw IOException("Model download failed (HTTP $code)")
                 }
             } finally {
+                cancelHook.dispose()
                 connection.disconnect()
             }
         }

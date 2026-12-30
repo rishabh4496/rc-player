@@ -32,9 +32,12 @@ import com.rcplayer.app.core.model.ResizeMode
 import com.rcplayer.app.core.model.SmbOperationException
 import com.rcplayer.app.core.model.TrackOption
 import com.rcplayer.app.core.model.VideoItem
+import com.rcplayer.app.player.ai.MpvMultiPassGlEffect
+import com.rcplayer.app.player.ai.MpvShaderParser
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import java.util.concurrent.atomic.AtomicReference
 
 @OptIn(UnstableApi::class)
 class RoutingDataSourceFactory(
@@ -112,6 +115,11 @@ class RcPlaybackEngine(
     private var preference = HdrModePreference.AUTO
     private var videoFormat = HdrFormat.SDR
     private var queue = emptyList<VideoItem>()
+    private var activeAiModelId: String? = null
+    private var activeAiToken: Any? = null
+    @Volatile
+    private var released: Boolean = false
+    private val aiStrength = AtomicReference(0.8f)
     private val state = MutableStateFlow(
         PlaybackState(hdrUiState = resolver.resolve(device, videoFormat, preference)),
     )
@@ -130,10 +138,11 @@ class RcPlaybackEngine(
 
     private val handler = Handler(exoPlayer.applicationLooper)
     private fun runOnPlayerThread(block: () -> Unit) {
+        if (released) return
         if (Looper.myLooper() == exoPlayer.applicationLooper) {
-            block()
+            if (!released) block()
         } else {
-            handler.post(block)
+            handler.post { if (!released) block() }
         }
     }
 
@@ -296,8 +305,15 @@ class RcPlaybackEngine(
 
     override fun setAiEnhancement(model: AiModelSpec?, shaderSource: String?, strengthPercent: Int) = runOnPlayerThread {
         val clamped = strengthPercent.coerceIn(0, 100)
-        if (model == null || shaderSource.isNullOrBlank()) {
-            exoPlayer.setVideoEffects(emptyList())
+        aiStrength.set(clamped / 100f)
+
+        if (model == null) {
+            val changed = activeAiModelId != null
+            activeAiModelId = null
+            activeAiToken = null
+            if (changed) {
+                applyVideoEffectsSafely(emptyList())
+            }
             state.update {
                 it.copy(
                     activeAiModelId = null,
@@ -305,7 +321,76 @@ class RcPlaybackEngine(
                     aiErrorMessage = null,
                 )
             }
-        } else {
+            return@runOnPlayerThread
+        }
+
+        if (shaderSource.isNullOrBlank()) {
+            val changed = activeAiModelId != null
+            activeAiModelId = null
+            activeAiToken = null
+            if (changed) {
+                applyVideoEffectsSafely(emptyList())
+            }
+            state.update {
+                it.copy(
+                    activeAiModelId = null,
+                    aiStatusBadge = "AI · OFF",
+                    aiErrorMessage = "Installed shader file for ${model.shortName} could not be read.",
+                )
+            }
+            return@runOnPlayerThread
+        }
+
+        // Strength-only change on already-active model updates GPU blend live without rebuilding pipeline.
+        if (activeAiModelId == model.id) {
+            state.update {
+                it.copy(
+                    activeAiModelId = model.id,
+                    aiStatusBadge = "AI · ${model.shortName} · ${clamped}%",
+                )
+            }
+            return@runOnPlayerThread
+        }
+
+        val parsed = runCatching { MpvShaderParser.parse(shaderSource) }.getOrElse { err ->
+            activeAiModelId = null
+            activeAiToken = null
+            applyVideoEffectsSafely(emptyList())
+            state.update {
+                it.copy(
+                    activeAiModelId = null,
+                    aiStatusBadge = "AI · OFF",
+                    aiErrorMessage = "Shader parse error: ${err.message ?: err.javaClass.simpleName}",
+                )
+            }
+            return@runOnPlayerThread
+        }
+
+        val token = Any()
+        val effect = MpvMultiPassGlEffect(
+            modelSpec = model,
+            parsedShader = parsed,
+            strengthProvider = { aiStrength.get() },
+            onRuntimeError = { message ->
+                runOnPlayerThread {
+                    if (activeAiToken !== token) return@runOnPlayerThread
+                    activeAiModelId = null
+                    activeAiToken = null
+                    applyVideoEffectsSafely(emptyList())
+                    state.update {
+                        it.copy(
+                            activeAiModelId = null,
+                            aiStatusBadge = "AI · OFF",
+                            aiErrorMessage = message,
+                        )
+                    }
+                }
+            },
+        )
+        val applied = applyVideoEffectsSafely(listOf(effect))
+        if (applied) {
+            activeAiModelId = model.id
+            activeAiToken = token
             state.update {
                 it.copy(
                     activeAiModelId = model.id,
@@ -313,10 +398,49 @@ class RcPlaybackEngine(
                     aiErrorMessage = null,
                 )
             }
+        } else {
+            activeAiModelId = null
+            activeAiToken = null
+            state.update {
+                it.copy(
+                    activeAiModelId = null,
+                    aiStatusBadge = "AI · OFF",
+                    aiErrorMessage = "GPU shader pipeline unavailable on this device.",
+                )
+            }
+        }
+    }
+
+    private fun applyVideoEffectsSafely(effects: List<androidx.media3.common.Effect>): Boolean {
+        val wasLoaded = queue.isNotEmpty() && exoPlayer.playbackState != Player.STATE_IDLE
+        val resumeIndex = exoPlayer.currentMediaItemIndex
+        val resumePos = exoPlayer.currentPosition.coerceAtLeast(0L)
+        val shouldPlay = exoPlayer.playWhenReady
+        return try {
+            exoPlayer.setVideoEffects(effects)
+            if (wasLoaded && resumeIndex in queue.indices) {
+                exoPlayer.stop()
+                exoPlayer.seekTo(resumeIndex, resumePos)
+                exoPlayer.prepare()
+                exoPlayer.playWhenReady = shouldPlay
+            }
+            true
+        } catch (_: Exception) {
+            runCatching {
+                exoPlayer.setVideoEffects(emptyList())
+                if (wasLoaded && resumeIndex in queue.indices) {
+                    exoPlayer.seekTo(resumeIndex, resumePos)
+                    exoPlayer.prepare()
+                    exoPlayer.playWhenReady = shouldPlay
+                }
+            }
+            false
         }
     }
 
     override fun release() = runOnPlayerThread {
+        released = true
+        activeAiToken = null
         handler.removeCallbacks(progress)
         exoPlayer.release()
     }

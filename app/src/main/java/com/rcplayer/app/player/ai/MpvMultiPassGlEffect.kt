@@ -42,6 +42,23 @@ internal fun ParsedMpvShader.targetSlots(): List<Int> {
     }
 }
 
+private data class GlTexture(val id: Int, val width: Int, val height: Int, val fbo: Int = 0)
+
+private class GlProgramHandle(val id: Int) {
+    private val uniforms = mutableMapOf<String, Int>()
+    fun location(name: String) = uniforms.getOrPut(name) { glGetUniformLocation(id, name) }
+
+    fun bind(name: String, unit: Int, texture: GlTexture, dimensions: Boolean = false) {
+        glActiveTexture(GL_TEXTURE0 + unit)
+        glBindTexture(GL_TEXTURE_2D, texture.id)
+        glUniform1i(location(name), unit)
+        if (dimensions) {
+            glUniform2f(location("${name}_size"), texture.width.toFloat(), texture.height.toFloat())
+            glUniform2f(location("${name}_pt"), 1f / texture.width, 1f / texture.height)
+        }
+    }
+}
+
 @UnstableApi
 internal class MpvMultiPassShaderProgram(
     useHdr: Boolean,
@@ -49,36 +66,19 @@ internal class MpvMultiPassShaderProgram(
     private val strengthProvider: () -> Float,
     private val onRuntimeError: (String) -> Unit,
 ) : BaseGlShaderProgram(useHdr, 1) {
-    private data class Texture(val id: Int, val width: Int, val height: Int, val fbo: Int = 0)
-
-    private class Program(val id: Int) {
-        private val uniforms = mutableMapOf<String, Int>()
-        fun location(name: String) = uniforms.getOrPut(name) { glGetUniformLocation(id, name) }
-
-        fun bind(name: String, unit: Int, texture: Texture, dimensions: Boolean = false) {
-            glActiveTexture(GL_TEXTURE0 + unit)
-            glBindTexture(GL_TEXTURE_2D, texture.id)
-            glUniform1i(location(name), unit)
-            if (dimensions) {
-                glUniform2f(location("${name}_size"), texture.width.toFloat(), texture.height.toFloat())
-                glUniform2f(location("${name}_pt"), 1f / texture.width, 1f / texture.height)
-            }
-        }
-    }
-
     private val luma = shader.hookTarget == AiHookTarget.LUMA
-    private val programs = mutableListOf<Program>()
-    private val targets = mutableListOf<Texture>()
-    private val textures = mutableMapOf<String, Texture>()
+    private val programs = mutableListOf<GlProgramHandle>()
+    private val targets = mutableListOf<GlTexture>()
+    private val textures = mutableMapOf<String, GlTexture>()
     private val vao = IntArray(1)
     private val vbo = IntArray(1)
     private lateinit var input: Size
     private lateinit var output: Size
-    private lateinit var blend: Program
-    private var prePass: Program? = null
-    private var lumaTarget: Texture? = null
-    private var neural = emptyList<Program>()
-    private var destinations = emptyList<Texture>()
+    private lateinit var blend: GlProgramHandle
+    private var prePass: GlProgramHandle? = null
+    private var lumaTarget: GlTexture? = null
+    private var neural = emptyList<GlProgramHandle>()
+    private var destinations = emptyList<GlTexture>()
     private var halfFloat = true
 
     private inline fun <T> checked(block: () -> T): T = try {
@@ -89,7 +89,9 @@ internal class MpvMultiPassShaderProgram(
     }
 
     override fun configure(inputWidth: Int, inputHeight: Int): Size = checked {
-        val saved = integer(GL_FRAMEBUFFER_BINDING)
+        val savedFbo = integer(GL_FRAMEBUFFER_BINDING)
+        val savedActiveTex = integer(GL_ACTIVE_TEXTURE)
+        val savedTexBinding = integer(GL_TEXTURE_BINDING_2D)
         try {
             clearTargets()
             input = Size(inputWidth, inputHeight)
@@ -104,7 +106,7 @@ internal class MpvMultiPassShaderProgram(
                 blend = link(if (luma) LUMA_BLEND else MAIN_BLEND)
             }
             if (luma) lumaTarget = allocate(inputWidth, inputHeight)
-            val pool = mutableMapOf<Int, Texture>()
+            val pool = mutableMapOf<Int, GlTexture>()
             destinations = shader.targetSlots().mapIndexed { index, slot ->
                 val pass = shader.passes[index]
                 pool.getOrPut(slot) {
@@ -120,15 +122,19 @@ internal class MpvMultiPassShaderProgram(
             destroy()
             throw error
         } finally {
-            glBindFramebuffer(GL_FRAMEBUFFER, saved)
-            glBindTexture(GL_TEXTURE_2D, 0)
+            glBindFramebuffer(GL_FRAMEBUFFER, savedFbo)
+            glActiveTexture(savedActiveTex)
+            glBindTexture(GL_TEXTURE_2D, savedTexBinding)
         }
     }
 
     override fun drawFrame(inputTexId: Int, presentationTimeUs: Long) = checked {
-        val saved = integer(GL_FRAMEBUFFER_BINDING)
-        val original = Texture(inputTexId, input.width, input.height)
-        val destination = Texture(0, output.width, output.height, saved)
+        val savedFbo = integer(GL_FRAMEBUFFER_BINDING)
+        val savedViewport = IntArray(4).also { glGetIntegerv(GL_VIEWPORT, it, 0) }
+        val savedActiveTex = integer(GL_ACTIVE_TEXTURE)
+        val original = GlTexture(inputTexId, input.width, input.height)
+        val destination = GlTexture(0, output.width, output.height, savedFbo)
+        var maxUsedUnits = 2
         glBindVertexArray(vao[0])
         try {
             textures.clear()
@@ -140,6 +146,9 @@ internal class MpvMultiPassShaderProgram(
             }
             for (pass in shader.passes) {
                 val target = destinations[pass.index]
+                if (pass.binds.size > maxUsedUnits) maxUsedUnits = pass.binds.size
+                // Unbind texture units before switching FBO target to avoid driver feedback warnings.
+                unbindTextureUnits(maxUsedUnits)
                 draw(neural[pass.index], target) {
                     pass.binds.forEachIndexed { unit, name ->
                         val source = checkNotNull(textures[name]) { "Missing $name in pass ${pass.index}" }
@@ -149,6 +158,7 @@ internal class MpvMultiPassShaderProgram(
                 }
                 textures[pass.saveAs] = target
             }
+            unbindTextureUnits(maxUsedUnits)
             draw(blend, destination) {
                 bind("uOrig", 0, original)
                 bind(if (luma) "uEnhancedLuma" else "uEnhancedMain", 1, textures.getValue(shader.hookTarget.name))
@@ -156,15 +166,23 @@ internal class MpvMultiPassShaderProgram(
             }
             GlUtil.checkGlError()
         } finally {
-            glBindFramebuffer(GL_FRAMEBUFFER, saved)
-            glViewport(0, 0, output.width, output.height)
+            unbindTextureUnits(maxUsedUnits)
+            glBindFramebuffer(GL_FRAMEBUFFER, savedFbo)
+            glViewport(savedViewport[0], savedViewport[1], savedViewport[2], savedViewport[3])
             glBindVertexArray(0)
-            glActiveTexture(GL_TEXTURE0)
+            glActiveTexture(savedActiveTex)
             glUseProgram(0)
         }
     }
 
-    private inline fun draw(program: Program, target: Texture, uniforms: Program.() -> Unit) {
+    private fun unbindTextureUnits(count: Int) {
+        for (unit in 0 until count) {
+            glActiveTexture(GL_TEXTURE0 + unit)
+            glBindTexture(GL_TEXTURE_2D, 0)
+        }
+    }
+
+    private fun draw(program: GlProgramHandle, target: GlTexture, uniforms: GlProgramHandle.() -> Unit) {
         glBindFramebuffer(GL_FRAMEBUFFER, target.fbo)
         glViewport(0, 0, target.width, target.height)
         glUseProgram(program.id)
@@ -172,13 +190,14 @@ internal class MpvMultiPassShaderProgram(
         glDrawArrays(GL_TRIANGLE_STRIP, 0, 4)
     }
 
-    private fun allocate(width: Int, height: Int): Texture {
+    private fun allocate(width: Int, height: Int): GlTexture {
         val ids = IntArray(2)
         glGenTextures(1, ids, 0)
         glGenFramebuffers(1, ids, 1)
-        val target = Texture(ids[0], width, height, ids[1])
+        val target = GlTexture(ids[0], width, height, ids[1])
         targets.add(target)
         GlUtil.checkGlError()
+        glActiveTexture(GL_TEXTURE0)
         glBindTexture(GL_TEXTURE_2D, target.id)
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR)
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR)
@@ -186,15 +205,23 @@ internal class MpvMultiPassShaderProgram(
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE)
         glBindFramebuffer(GL_FRAMEBUFFER, target.fbo)
 
-        fun attach(format: Int, type: Int): Boolean {
+        fun tryAttach(format: Int, type: Int): Boolean {
+            // Drain any stale GL errors before probing format support.
+            while (glGetError() != GL_NO_ERROR) Unit
             glTexImage2D(GL_TEXTURE_2D, 0, format, width, height, 0, GL_RGBA, type, null)
             glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, target.id, 0)
-            GlUtil.checkGlError()
-            return glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE
+            var ok = true
+            while (true) {
+                val err = glGetError()
+                if (err == GL_NO_ERROR) break
+                ok = false
+            }
+            return ok && glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE
         }
-        if (halfFloat && attach(GL_RGBA16F, GL_HALF_FLOAT)) return target
+        if (halfFloat && tryAttach(GL_RGBA16F, GL_HALF_FLOAT)) return target
         halfFloat = false
-        check(attach(GL_RGBA8, GL_UNSIGNED_BYTE)) { "Incomplete GPU framebuffer ${width}x$height" }
+        check(tryAttach(GL_RGBA8, GL_UNSIGNED_BYTE)) { "Incomplete GPU framebuffer ${width}x$height" }
+        GlUtil.checkGlError()
         return target
     }
 
@@ -218,9 +245,9 @@ internal class MpvMultiPassShaderProgram(
         glBindVertexArray(0)
     }
 
-    private fun link(fragment: String): Program {
+    private fun link(fragment: String): GlProgramHandle {
         val id = glCreateProgram()
-        val program = Program(id)
+        val program = GlProgramHandle(id)
         programs.add(program)
         val status = IntArray(1)
         fun attach(type: Int, source: String) {
@@ -252,6 +279,8 @@ internal class MpvMultiPassShaderProgram(
         }
         targets.clear()
         textures.clear()
+        lumaTarget = null
+        destinations = emptyList()
     }
 
     private fun destroy() {

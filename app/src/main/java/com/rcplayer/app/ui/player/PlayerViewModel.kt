@@ -52,23 +52,24 @@ class PlayerViewModel(
                 }
             }
         }
+        val modelsSource = aiModelManager?.modelsFlow ?: MutableStateFlow(emptyList())
         scope.launch {
-            settingsStore.settingsFlow.collect { settings ->
+            combine(settingsStore.settingsFlow, modelsSource) { settings, models ->
+                val installed = models.filter { it.isInstalled }
+                val validActiveId = settings.activeAiModelId?.takeIf { id ->
+                    installed.any { it.spec.id == id }
+                }
+                Triple(settings, installed, validActiveId)
+            }.collect { (settings, installed, validActiveId) ->
                 state.update {
                     val scrubChanged = it.scrubPreviewEnabled != settings.scrubPreviewEnabled
                     it.copy(
                         scrubPreviewEnabled = settings.scrubPreviewEnabled,
                         scrubPreviewBytes = if (scrubChanged) null else it.scrubPreviewBytes,
-                        activeAiModelId = settings.activeAiModelId,
+                        installedAiModels = installed,
+                        activeAiModelId = validActiveId,
                         aiStrengthPercent = settings.aiStrengthPercent,
                     )
-                }
-            }
-        }
-        aiModelManager?.let { manager ->
-            scope.launch {
-                manager.modelsFlow.collect { models ->
-                    state.update { it.copy(installedAiModels = models.filter { m -> m.isInstalled }) }
                 }
             }
         }
