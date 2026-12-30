@@ -1,5 +1,6 @@
 package com.rcplayer.app.ui.theme
 
+import androidx.compose.material3.ColorScheme
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import com.rcplayer.app.core.contracts.DefaultPulsePalette
@@ -41,6 +42,34 @@ fun paletteFor(themeId: RcThemeId): RcPalette = when (themeId) {
         accent = Color(0xFF8BE9FD), secondaryAccent = Color(0xFFB39DFF),
     )
 }
+
+fun paletteFromDynamicScheme(scheme: ColorScheme): RcPalette {
+    val accent = scheme.primary
+    val onAccent = when {
+        contrastRatio(scheme.onPrimary, accent) >= 4.5f -> scheme.onPrimary
+        contrastRatio(Color.Black, accent) >= contrastRatio(Color.White, accent) -> Color.Black
+        else -> Color.White
+    }
+    val secondaryAccent = if (scheme.tertiary != Color.Unspecified) scheme.tertiary else scheme.secondary
+    return DefaultPulsePalette.copy(
+        id = RcThemeId.MATERIAL_YOU,
+        label = RcThemeId.MATERIAL_YOU.displayName,
+        canvasStart = ensureDarkSurface(scheme.surfaceContainerLow, DefaultPulsePalette.canvasStart),
+        canvasEnd = ensureDarkSurface(scheme.background, DefaultPulsePalette.canvasEnd),
+        card = ensureDarkSurface(scheme.surfaceContainer, DefaultPulsePalette.card),
+        cardElevated = ensureDarkSurface(scheme.surfaceContainerHigh, DefaultPulsePalette.cardElevated),
+        border = scheme.outlineVariant,
+        accent = accent,
+        onAccent = onAccent,
+        secondaryAccent = secondaryAccent,
+        textPrimary = scheme.onSurface,
+        textMuted = scheme.onSurfaceVariant,
+        error = scheme.error,
+    )
+}
+
+private fun ensureDarkSurface(color: Color, fallback: Color): Color =
+    if (color != Color.Unspecified && color.luminance() < 0.1f) color else fallback
 
 fun contrastRatio(fg: Color, bg: Color): Float {
     val a = fg.luminance()

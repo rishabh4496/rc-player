@@ -34,7 +34,7 @@ import com.rcplayer.app.core.model.*
 import com.rcplayer.app.ui.adaptive.DeviceLayoutClassifier
 import com.rcplayer.app.ui.adaptive.rememberDeviceLayoutProfile
 import com.rcplayer.app.ui.components.RcBrandLogo
-import com.rcplayer.app.ui.theme.paletteFor
+import com.rcplayer.app.ui.theme.rememberThemePalette
 import kotlin.math.roundToInt
 
 @Composable
@@ -114,6 +114,7 @@ private val swatches = mapOf(
     RcThemeId.EMBER to listOf(Color(0xFFEFB96B), Color(0xFF21170C)),
     RcThemeId.OLED_BLACK to listOf(Color(0xFF00E5FF), Color.Black),
     RcThemeId.GLACIER to listOf(Color(0xFF63B3FF), Color(0xFF111D2E)),
+    RcThemeId.MATERIAL_YOU to listOf(Color(0xFF8BE9FD), Color(0xFFB39DFF)),
 )
 
 @Composable
@@ -194,49 +195,59 @@ private fun StyleAndThemeStudio(state: SettingsLabUiState, vm: PictureLabViewMod
         }
     }
 
-    // 5 Color Palettes (tap previews in LiveStylePreviewCard before committing via Apply Style)
-    Text("Themes (5)", Modifier.padding(top = 12.dp, bottom = 6.dp), p.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-    Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-        swatches.forEach { (theme, colors) ->
-            val selected = previewTheme == theme
-            Column(
-                Modifier
-                    .weight(1f)
-                    .clip(shape)
-                    .background(p.card.copy(alpha = s.cardAlpha))
-                    .border(1.dp, if (selected) p.accent else p.border, shape)
-                    .selectable(selected, role = Role.RadioButton) {
-                        previewTheme = theme
+    // 6 Color Palettes (tap previews in LiveStylePreviewCard before committing via Apply Style)
+    val dynamicPalette = rememberThemePalette(RcThemeId.MATERIAL_YOU)
+    Text("Themes (6)", Modifier.padding(top = 12.dp, bottom = 6.dp), p.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        swatches.entries.chunked(3).forEach { rowItems ->
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                rowItems.forEach { (theme, defaultColors) ->
+                    val colors = if (theme == RcThemeId.MATERIAL_YOU) {
+                        listOf(dynamicPalette.accent, dynamicPalette.secondaryAccent)
+                    } else {
+                        defaultColors
                     }
-                    .padding(5.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(34.dp)
-                        .background(Brush.linearGradient(colors), RoundedCornerShape(s.buttonCornerRadius)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (selected) {
+                    val selected = previewTheme == theme
+                    Column(
+                        Modifier
+                            .weight(1f)
+                            .clip(shape)
+                            .background(p.card.copy(alpha = s.cardAlpha))
+                            .border(1.dp, if (selected) p.accent else p.border, shape)
+                            .selectable(selected, role = Role.RadioButton) {
+                                previewTheme = theme
+                            }
+                            .padding(5.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
                         Box(
                             Modifier
-                                .size(20.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(Color.Black.copy(alpha = 0.6f)),
+                                .fillMaxWidth()
+                                .height(34.dp)
+                                .background(Brush.linearGradient(colors), RoundedCornerShape(s.buttonCornerRadius)),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Icon(Icons.Default.Check, null, tint = Color.White, modifier = Modifier.size(14.dp))
+                            if (selected) {
+                                Box(
+                                    Modifier
+                                        .size(20.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(Color.Black.copy(alpha = 0.6f)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(Icons.Default.Check, null, tint = Color.White, modifier = Modifier.size(14.dp))
+                                }
+                            }
                         }
+                        Text(
+                            theme.displayName,
+                            color = if (selected) p.accent else p.textPrimary,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
-                Text(
-                    theme.displayName,
-                    color = if (selected) p.accent else p.textPrimary,
-                    fontSize = 11.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
             }
         }
     }
@@ -250,7 +261,7 @@ private fun LiveStylePreviewCard(
     onApply: () -> Unit,
 ) {
     val tokens = remember(style) { styleTokensFor(style) }
-    val rawPalette = remember(themeId) { paletteFor(themeId) }
+    val rawPalette = rememberThemePalette(themeId)
     val previewPalette = remember(rawPalette, tokens) {
         if (tokens.forceTrueBlackCanvas) {
             rawPalette.copy(
@@ -478,7 +489,9 @@ private fun DeviceAdaptationCard() {
         }
         if (expanded) {
             HorizontalDivider(color = p.border)
-            DeviceLayoutClassifier.supportedDeviceCatalog.forEach { (device, spec) ->
+            val devices = DeviceLayoutClassifier.supportedDeviceCatalog +
+                ("Android TV / Google TV (D-Pad Remote)" to "16:9 / 4K TV · D-Pad focus rings & 5-tab rail navigation")
+            devices.forEach { (device, spec) ->
                 Column(Modifier.padding(vertical = 2.dp)) {
                     Text(device, color = p.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     Text(spec, color = p.textMuted, fontSize = 10.5.sp)

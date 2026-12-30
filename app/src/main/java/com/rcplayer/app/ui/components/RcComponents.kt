@@ -4,6 +4,8 @@ import android.graphics.BitmapFactory
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -36,10 +38,15 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -50,6 +57,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.rcplayer.app.core.contracts.RcTheme
 import kotlinx.coroutines.Dispatchers
@@ -98,8 +106,33 @@ fun RcSectionHeader(
     }
 }
 
+fun Modifier.rcFocusableRing(
+    cornerRadius: Dp = 12.dp,
+    addFocusable: Boolean = true,
+): Modifier = composed {
+    var isFocused by remember { mutableStateOf(false) }
+    val p = RcTheme.palette
+    val shape = RoundedCornerShape(cornerRadius)
+    this
+        .onFocusChanged { isFocused = it.isFocused || it.hasFocus }
+        .then(if (addFocusable) Modifier.focusable() else Modifier)
+        .then(
+            if (isFocused) {
+                Modifier
+                    .background(p.accent.copy(alpha = 0.14f), shape)
+                    .border(2.dp, p.accent, shape)
+            } else {
+                Modifier
+            },
+        )
+}
+
 @Composable
-fun RcGlassCard(modifier: Modifier = Modifier, content: @Composable BoxScope.() -> Unit) {
+fun RcGlassCard(
+    modifier: Modifier = Modifier,
+    focusable: Boolean = false,
+    content: @Composable BoxScope.() -> Unit,
+) {
     val p = RcTheme.palette
     val s = RcTheme.style
     Surface(
@@ -109,7 +142,10 @@ fun RcGlassCard(modifier: Modifier = Modifier, content: @Composable BoxScope.() 
         contentColor = p.textPrimary,
         border = BorderStroke(s.cardBorderWidth, p.border),
     ) {
-        Box(content = content)
+        Box(
+            modifier = if (focusable) Modifier.rcFocusableRing(cornerRadius = s.cardCornerRadius) else Modifier,
+            content = content,
+        )
     }
 }
 
@@ -193,6 +229,7 @@ private fun RcNavItem(
     val tint = if (selected) p.accent else p.textMuted
     Column(
         modifier.clip(RoundedCornerShape(12.dp))
+            .rcFocusableRing(cornerRadius = 12.dp, addFocusable = false)
             .selectable(selected, role = Role.Tab, onClick = { onSelect(item) })
             .heightIn(min = 56.dp).padding(vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,

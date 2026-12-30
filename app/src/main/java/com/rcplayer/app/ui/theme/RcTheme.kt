@@ -1,16 +1,32 @@
 package com.rcplayer.app.ui.theme
 
+import android.os.Build
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import com.rcplayer.app.core.contracts.LocalRcPalette
 import com.rcplayer.app.core.contracts.LocalRcStyle
+import com.rcplayer.app.core.contracts.RcPalette
 import com.rcplayer.app.core.contracts.styleTokensFor
 import com.rcplayer.app.core.model.RcThemeId
 import com.rcplayer.app.core.model.RcUiStyle
+
+@Composable
+fun rememberThemePalette(themeId: RcThemeId): RcPalette {
+    val dynamicScheme = if (themeId == RcThemeId.MATERIAL_YOU && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        dynamicDarkColorScheme(LocalContext.current)
+    } else {
+        null
+    }
+    return remember(themeId, dynamicScheme) {
+        if (dynamicScheme != null) paletteFromDynamicScheme(dynamicScheme) else paletteFor(themeId)
+    }
+}
 
 @Composable
 fun RcPlayerTheme(
@@ -19,17 +35,17 @@ fun RcPlayerTheme(
     content: @Composable () -> Unit,
 ) {
     val styleTokens = remember(uiStyle) { styleTokensFor(uiStyle) }
-    val palette = remember(themeId, styleTokens) {
-        val base = paletteFor(themeId)
+    val basePalette = rememberThemePalette(themeId)
+    val palette = remember(basePalette, styleTokens) {
         if (styleTokens.forceTrueBlackCanvas) {
-            base.copy(
+            basePalette.copy(
                 canvasStart = Color.Black,
                 canvasEnd = Color.Black,
                 card = Color(0xFF07090D),
                 cardElevated = Color(0xFF0E121A),
             )
         } else {
-            base
+            basePalette
         }
     }
     val colors = remember(palette) {
