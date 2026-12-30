@@ -11,3 +11,5 @@
 .superpowers/
 *.keystore
 *.jks
+keystore.properties
+/keystore/
