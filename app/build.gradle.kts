@@ -106,6 +106,8 @@ dependencies {
     implementation(libs.androidx.media3.effect)
 
     implementation(libs.smbj)
+    implementation(libs.commons.net)
+    implementation(libs.jsch)
     implementation(libs.bouncycastle.bcprov)
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.androidx.security.crypto)

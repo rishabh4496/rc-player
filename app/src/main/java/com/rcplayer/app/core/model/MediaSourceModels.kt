@@ -3,6 +3,7 @@ package com.rcplayer.app.core.model
 enum class MediaSourceType {
     LOCAL,
     SMB,
+    NETWORK,
 }
 
 data class VideoItem(
