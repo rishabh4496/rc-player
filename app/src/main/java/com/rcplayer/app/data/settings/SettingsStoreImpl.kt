@@ -22,6 +22,7 @@ import com.rcplayer.app.core.model.PlayerSettings
 import com.rcplayer.app.core.model.RcThemeId
 import com.rcplayer.app.core.model.RcUiStyle
 import com.rcplayer.app.core.model.SmbShareConfig
+import com.rcplayer.app.core.model.SubtitleSizePreset
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Dispatchers
@@ -125,6 +126,8 @@ private val prefetch = booleanPreferencesKey("smb_prefetch")
 private val preview = booleanPreferencesKey("scrub_preview")
 private val activeAiModel = stringPreferencesKey("active_ai_model")
 private val aiStrength = intPreferencesKey("ai_strength")
+private val subtitleSize = stringPreferencesKey("subtitle_size")
+private val backgroundAudioEnabled = booleanPreferencesKey("background_audio_enabled")
 private const val POSITION = "position:"
 private const val ORDER = "share_order:"
 
@@ -151,6 +154,8 @@ class SettingsStoreImpl(private val persistence: SettingsPersistence) : Settings
             scrubPreviewEnabled = prefs[preview] ?: defaults.scrubPreviewEnabled,
             activeAiModelId = prefs[activeAiModel]?.takeIf { it.isNotBlank() },
             aiStrengthPercent = (prefs[aiStrength] ?: defaults.aiStrengthPercent).coerceIn(0, 100),
+            subtitleSize = prefs[subtitleSize].enumOr(defaults.subtitleSize),
+            backgroundAudioEnabled = prefs[backgroundAudioEnabled] ?: defaults.backgroundAudioEnabled,
         )
     }.distinctUntilChanged()
 
@@ -169,6 +174,10 @@ class SettingsStoreImpl(private val persistence: SettingsPersistence) : Settings
     }
     override suspend fun setAiStrengthPercent(percent: Int) =
         persistence.edit { it[aiStrength] = percent.coerceIn(0, 100) }
+    override suspend fun setSubtitleSize(preset: SubtitleSizePreset) =
+        persistence.edit { it[subtitleSize] = preset.name }
+    override suspend fun setBackgroundAudioEnabled(enabled: Boolean) =
+        persistence.edit { it[backgroundAudioEnabled] = enabled }
 
     override val resumePositionsFlow = persistence.data.map { it.longs(POSITION) }.distinctUntilChanged()
     override suspend fun saveResumePosition(videoId: String, positionMs: Long) =

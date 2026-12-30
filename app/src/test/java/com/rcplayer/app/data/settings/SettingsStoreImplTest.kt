@@ -6,6 +6,7 @@ import com.rcplayer.app.core.model.PlayerSettings
 import com.rcplayer.app.core.model.RcThemeId
 import com.rcplayer.app.core.model.RcUiStyle
 import com.rcplayer.app.core.model.SmbShareConfig
+import com.rcplayer.app.core.model.SubtitleSizePreset
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -66,5 +67,14 @@ class SettingsStoreImplTest {
         assertEquals(listOf(updated, guest), store.savedSharesFlow.first())
         store.deleteSmbShare(share.id)
         assertEquals(listOf(guest), store.savedSharesFlow.first())
+    }
+
+    @Test fun subtitleSizeAndBackgroundAudioSurviveReopening() = runTest {
+        store.setSubtitleSize(SubtitleSizePreset.EXTRA_LARGE)
+        store.setBackgroundAudioEnabled(true)
+
+        val reopened = SettingsStoreImpl(persistence)
+        assertEquals(SubtitleSizePreset.EXTRA_LARGE, reopened.settingsFlow.first().subtitleSize)
+        assertEquals(true, reopened.settingsFlow.first().backgroundAudioEnabled)
     }
 }
