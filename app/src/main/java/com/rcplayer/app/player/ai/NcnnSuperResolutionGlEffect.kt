@@ -14,7 +14,6 @@ import com.rcplayer.app.core.model.AiModelSpec
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.Executors
-import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
@@ -35,6 +34,15 @@ internal class NcnnSlowResultTracker(private val lateResultLimit: Int = 3) {
     fun reset() {
         consecutiveLateResults = 0
     }
+}
+
+/** Keep model load, inference, and teardown on one process-wide thread for NCNN's OpenMP runtime. */
+internal object NcnnRuntimeWorker {
+    private val executor = Executors.newSingleThreadExecutor { task ->
+        Thread(task, "rcplayer-ncnn-runtime").apply { isDaemon = true }
+    }
+
+    fun execute(task: () -> Unit) = executor.execute(task)
 }
 
 @UnstableApi
@@ -85,9 +93,6 @@ private class NcnnSuperResolutionProgram(
         val effectGeneration: Long,
     )
 
-    private val executor = Executors.newSingleThreadExecutor { task ->
-        Thread(task, "rcplayer-ncnn-inference").apply { isDaemon = true }
-    }
     private val nativeHandle = AtomicLong(0L)
     private val effectGeneration = AtomicLong(0L)
     private val nativeReady = AtomicBoolean(false)
@@ -113,7 +118,7 @@ private class NcnnSuperResolutionProgram(
     private var recentFramePeriodUs = DEFAULT_FRAME_PERIOD_US
 
     init {
-        executor.execute {
+        NcnnRuntimeWorker.execute {
             var handle = 0L
             try {
                 handle = NcnnNative.create(
@@ -283,7 +288,7 @@ private class NcnnSuperResolutionProgram(
                             ?: directBuffer(outputBytes)
                         val handle = nativeHandle.get()
                         val requestGeneration = effectGeneration.get()
-                        executor.execute {
+                        NcnnRuntimeWorker.execute {
                             try {
                                 check(handle != 0L) { "NCNN runtime is not ready" }
                                 check(NcnnNative.process(handle, framePixels, frameWidth, frameHeight, outputPixels)) {
@@ -310,8 +315,6 @@ private class NcnnSuperResolutionProgram(
                                 workerBusy.set(false)
                             }
                         }
-                    } catch (error: RejectedExecutionException) {
-                        workerBusy.set(false)
                     } catch (error: Exception) {
                         workerBusy.set(false)
                         throw error
@@ -429,13 +432,10 @@ private class NcnnSuperResolutionProgram(
             nativeHandle.get().takeIf { it != 0L }?.let { handle ->
                 runCatching { NcnnNative.cancel(handle) }
             }
-            executor.execute {
+            NcnnRuntimeWorker.execute {
                 val handle = nativeHandle.getAndSet(0L)
                 if (handle != 0L) runCatching { NcnnNative.destroy(handle) }
             }
-            executor.shutdown()
-        } catch (error: RejectedExecutionException) {
-            executor.shutdownNow()
         } finally {
             super.release()
         }
