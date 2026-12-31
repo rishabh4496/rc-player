@@ -106,7 +106,15 @@ private class NcnnSuperResolutionProgram(
     private val vbo = IntArray(1)
     private val readFbo = IntArray(1)
     private val enhancedTexture = IntArray(1)
+    private val viewportState = IntArray(4)
+    private val integerState = IntArray(1)
     private var program = 0
+    private var originalSamplerLocation = -1
+    private var enhancedSamplerLocation = -1
+    private var strengthLocation = -1
+    private var splitLocation = -1
+    private var outputWidthLocation = -1
+    private var hasEnhancedLocation = -1
     private var input = Size(0, 0)
     private var output = Size(0, 0)
     private var inputPixels = ByteBuffer.allocateDirect(0)
@@ -220,7 +228,7 @@ private class NcnnSuperResolutionProgram(
             lastPresentationTimeUs = presentationTimeUs
             val maxEnhancedFrameAgeUs = recentFramePeriodUs
             val savedFramebuffer = integer(GL_FRAMEBUFFER_BINDING)
-            val savedViewport = IntArray(4).also { glGetIntegerv(GL_VIEWPORT, it, 0) }
+            glGetIntegerv(GL_VIEWPORT, viewportState, 0)
             val savedActiveTexture = integer(GL_ACTIVE_TEXTURE)
             val savedPackAlignment = integer(GL_PACK_ALIGNMENT)
             try {
@@ -322,23 +330,23 @@ private class NcnnSuperResolutionProgram(
                 }
 
                 glBindFramebuffer(GL_FRAMEBUFFER, savedFramebuffer)
-                glViewport(savedViewport[0], savedViewport[1], savedViewport[2], savedViewport[3])
+                glViewport(viewportState[0], viewportState[1], viewportState[2], viewportState[3])
                 glPixelStorei(GL_PACK_ALIGNMENT, savedPackAlignment)
                 glBindVertexArray(vao[0])
                 glUseProgram(program)
                 glActiveTexture(GL_TEXTURE0)
                 glBindTexture(GL_TEXTURE_2D, inputTexId)
-                glUniform1i(glGetUniformLocation(program, "uOrig"), 0)
+                glUniform1i(originalSamplerLocation, 0)
                 glActiveTexture(GL_TEXTURE1)
                 glBindTexture(GL_TEXTURE_2D, enhancedTexture[0])
-                glUniform1i(glGetUniformLocation(program, "uEnhanced"), 1)
-                glUniform1f(glGetUniformLocation(program, "uStrength"), strengthProvider().coerceIn(0f, 1f))
+                glUniform1i(enhancedSamplerLocation, 1)
+                glUniform1f(strengthLocation, strengthProvider().coerceIn(0f, 1f))
                 val split = splitProvider().let { if (it.isFinite()) it.coerceIn(0f, 1f) else 0f }
-                glUniform1f(glGetUniformLocation(program, "uSplit"), split)
-                glUniform1f(glGetUniformLocation(program, "uOutputWidth"), output.width.toFloat())
+                glUniform1f(splitLocation, split)
+                glUniform1f(outputWidthLocation, output.width.toFloat())
                 val resultAgeUs = presentationTimeUs - enhancedFrameTimeUs
                 val enhancedIsCurrent = hasEnhancedFrame && resultAgeUs in 0..maxEnhancedFrameAgeUs
-                glUniform1i(glGetUniformLocation(program, "uHasEnhanced"), if (enhancedIsCurrent) 1 else 0)
+                glUniform1i(hasEnhancedLocation, if (enhancedIsCurrent) 1 else 0)
                 glDrawArrays(GL_TRIANGLE_STRIP, 0, 4)
                 GlUtil.checkGlError()
             } finally {
@@ -350,7 +358,7 @@ private class NcnnSuperResolutionProgram(
                 glBindVertexArray(0)
                 glUseProgram(0)
                 glBindFramebuffer(GL_FRAMEBUFFER, savedFramebuffer)
-                glViewport(savedViewport[0], savedViewport[1], savedViewport[2], savedViewport[3])
+                glViewport(viewportState[0], viewportState[1], viewportState[2], viewportState[3])
                 glPixelStorei(GL_PACK_ALIGNMENT, savedPackAlignment)
                 glActiveTexture(savedActiveTexture)
             }
@@ -409,11 +417,24 @@ private class NcnnSuperResolutionProgram(
         glDeleteShader(vertex)
         glDeleteShader(fragment)
         check(linked[0] == GL_TRUE) { "NCNN blend shader link failed: ${glGetProgramInfoLog(program)}" }
+        originalSamplerLocation = glGetUniformLocation(program, "uOrig")
+        enhancedSamplerLocation = glGetUniformLocation(program, "uEnhanced")
+        strengthLocation = glGetUniformLocation(program, "uStrength")
+        splitLocation = glGetUniformLocation(program, "uSplit")
+        outputWidthLocation = glGetUniformLocation(program, "uOutputWidth")
+        hasEnhancedLocation = glGetUniformLocation(program, "uHasEnhanced")
+        check(
+            originalSamplerLocation >= 0 && enhancedSamplerLocation >= 0 && strengthLocation >= 0 &&
+                splitLocation >= 0 && outputWidthLocation >= 0 && hasEnhancedLocation >= 0,
+        ) { "NCNN blend shader is missing a required uniform" }
     }
 
     private fun directBuffer(capacity: Int) = ByteBuffer.allocateDirect(capacity).order(ByteOrder.nativeOrder())
 
-    private fun integer(key: Int): Int = IntArray(1).also { glGetIntegerv(key, it, 0) }[0]
+    private fun integer(key: Int): Int {
+        glGetIntegerv(key, integerState, 0)
+        return integerState[0]
+    }
 
     private fun destroyTargets() {
         if (readFbo[0] != 0) glDeleteFramebuffers(1, readFbo, 0)
