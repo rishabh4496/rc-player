@@ -2,6 +2,10 @@ package com.rcplayer.app.ui.lab
 
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -494,7 +498,7 @@ private fun Options(state: SettingsLabUiState, vm: PictureLabViewModel, manage: 
         )
         Toggle(
             "AI Enhancement Master Switch",
-            if (settings.aiAlwaysOn) "Always On · stays active across Next/Prev/Folder" else "Always Off · permanently disabled",
+            if (settings.aiAlwaysOn) "Enabled across video changes when the selected model is supported" else "Disabled; turn on to use the selected AI model",
             settings.aiAlwaysOn,
             vm::setAiAlwaysOn,
         )
@@ -686,10 +690,11 @@ private fun AiPanel(settings: PlayerSettings, ai: AiEnhancementUiState, vm: Pict
     val p = RcTheme.palette
     val s = RcTheme.style
     val shape = RoundedCornerShape(s.cardCornerRadius)
+    var strengthPercent by remember(ai.strengthPercent) { mutableIntStateOf(ai.strengthPercent) }
     Column(Modifier.padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(
-                "GPU Neural Shader Packs (AI)",
+                "AI Enhancement Models",
                 Modifier.weight(1f),
                 p.textPrimary,
                 fontWeight = FontWeight.Bold,
@@ -697,7 +702,7 @@ private fun AiPanel(settings: PlayerSettings, ai: AiEnhancementUiState, vm: Pict
             Tag("${ai.installedModels.size}/${ai.models.size} INSTALLED", p.accent)
         }
         Text(
-            "Real-time CNN shader packs (GLSL) compiled by your GPU. Files are KB-sized because the network weights live inside the shader source code — these are not MB-sized ONNX/TFLite weights. Download a pack, then select it to apply during SDR playback (HDR sources stay untouched).",
+            "Anime4K and FSRCNNX run as GPU GLSL shaders. Real-ESRGAN AnimeVideo-v3 and Real-CUGAN are genuine NCNN models with separate weights. Inference runs in the background; if it falls behind, AI pauses and original frames stay visible. GPU readback can briefly stall. AI enhancement is SDR-only.",
             color = p.textMuted,
             fontSize = 11.5.sp,
             lineHeight = 15.sp,
@@ -718,7 +723,7 @@ private fun AiPanel(settings: PlayerSettings, ai: AiEnhancementUiState, vm: Pict
             RadioButton(offSelected, null, colors = RadioButtonDefaults.colors(p.accent, p.textMuted))
             Labels(
                 "Off (Native Video)",
-                if (!settings.aiAlwaysOn) "AI Master Switch is Always Off" else "Direct hardware decode without GPU neural shaders",
+                if (!settings.aiAlwaysOn) "AI enhancement is disabled in Settings" else "Direct hardware decode without GPU neural shaders",
                 Modifier.weight(1f),
             )
             if (offSelected) Tag("SELECTED", p.accent)
@@ -743,15 +748,16 @@ private fun AiPanel(settings: PlayerSettings, ai: AiEnhancementUiState, vm: Pict
             Modifier.padding(top = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("Enhancement Strength · ${ai.strengthPercent}%", Modifier.weight(1f), p.textPrimary, fontSize = 13.sp)
+            Text("Enhancement Strength · ${strengthPercent}%", Modifier.weight(1f), p.textPrimary, fontSize = 13.sp)
             Tag(
                 text = aiStrengthSelectionTag(ai, settings.aiAlwaysOn),
                 color = if (hasSelectedModel) p.accent else p.textMuted,
             )
         }
         Slider(
-            value = ai.strengthPercent.toFloat(),
-            onValueChange = { vm.setAiStrength(it.roundToInt()) },
+            value = strengthPercent.toFloat(),
+            onValueChange = { strengthPercent = it.roundToInt() },
+            onValueChangeFinished = { vm.setAiStrength(strengthPercent) },
             enabled = hasSelectedModel,
             valueRange = 0f..100f,
             colors = SliderDefaults.colors(
@@ -793,19 +799,35 @@ private fun AiModelRow(
     val s = RcTheme.style
     val shape = RoundedCornerShape(s.cardCornerRadius)
     val spec = status.spec
-    val sizeKb = (spec.sizeBytes / 1024L).coerceAtLeast(1L)
+    val runtimeSize = if (spec.runtime == AiModelRuntime.NCNN) String.format(java.util.Locale.ROOT, "%.2f MiB weights", spec.totalArtifactBytes / (1024.0 * 1024.0)) else "${(spec.sizeBytes / 1024L).coerceAtLeast(1L)} KB shader"
+    val runtimeLabel = if (spec.runtime == AiModelRuntime.NCNN) "NCNN inference" else "GPU shader"
+    val rowBackground by animateColorAsState(
+        targetValue = (if (isSelected) p.cardElevated else p.card).copy(alpha = s.cardAlpha),
+        animationSpec = tween(180),
+        label = "aiModelBackground",
+    )
+    val rowBorder by animateColorAsState(
+        targetValue = if (isSelected) p.accent else p.border,
+        animationSpec = tween(180),
+        label = "aiModelBorder",
+    )
+    val animatedProgress by animateFloatAsState(
+        targetValue = status.downloadProgress.coerceIn(0f, 1f),
+        animationSpec = tween(180),
+        label = "aiModelDownloadProgress",
+    )
     val rowModifier = Modifier
         .fillMaxWidth()
         .clip(shape)
-        .background((if (isSelected) p.cardElevated else p.card).copy(alpha = s.cardAlpha))
-        .border(s.cardBorderWidth, if (isSelected) p.accent else p.border, shape)
+        .background(rowBackground)
+        .border(s.cardBorderWidth, rowBorder, shape)
         .let { base ->
             if (status.isInstalled) base.selectable(isSelected, role = Role.RadioButton, onClick = onSelect)
             else base
         }
         .padding(horizontal = 12.dp, vertical = 8.dp)
 
-    Column(rowModifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(rowModifier.animateContentSize(tween(180)), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (status.isInstalled) {
                 RadioButton(isSelected, null, colors = RadioButtonDefaults.colors(p.accent, p.textMuted))
@@ -814,13 +836,15 @@ private fun AiModelRow(
                 Text(spec.displayName, color = p.textPrimary, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
                 Text(spec.subtitle, color = p.textMuted, fontSize = 11.5.sp, lineHeight = 15.sp)
                 Text(
-                    "${spec.repoName} · ${spec.scaleFactor}× · GPU shader · ${sizeKb} KB · ${spec.license}",
+                    "${spec.repoName} · ${spec.scaleFactor}× · $runtimeLabel · $runtimeSize · ${spec.license}",
                     color = p.textMuted.copy(alpha = 0.8f),
                     fontSize = 10.5.sp,
                 )
                 if (status.isInstalled) {
                     Text(
-                        if (isSelected) "Selected · ready for SDR playback" else "Downloaded · tap this row to select for SDR playback",
+                        if (isSelected && spec.runtime == AiModelRuntime.NCNN) "Selected · background SDR inference; enhancement depends on device speed"
+                        else if (isSelected) "Selected · ready for SDR playback"
+                        else "Downloaded · tap this row to select for SDR playback",
                         color = p.accent,
                         fontSize = 10.5.sp,
                     )
@@ -859,7 +883,7 @@ private fun AiModelRow(
         if (status.installState == AiModelInstallState.DOWNLOADING) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 LinearProgressIndicator(
-                    progress = { status.downloadProgress.coerceIn(0f, 1f) },
+                    progress = { animatedProgress },
                     modifier = Modifier.weight(1f),
                     color = p.accent,
                     trackColor = p.border,

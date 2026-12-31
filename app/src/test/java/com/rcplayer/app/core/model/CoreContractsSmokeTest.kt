@@ -9,16 +9,23 @@ import org.junit.Test
 class CoreContractsSmokeTest {
 
     @Test
-    fun aiCatalogHasPinnedVerifiedGpuShaderPacksAndStartsUninstalled() {
-        assertEquals(12, AiModelCatalog.models.size)
+    fun aiCatalogHasPinnedVerifiedModelsAndStartsUninstalled() {
+        assertEquals(14, AiModelCatalog.models.size)
         assertTrue(AiModelCatalog.models.all { it.downloadUrl.startsWith("https://") })
         assertTrue(AiModelCatalog.models.all { it.sha256.matches(Regex("[0-9a-f]{64}")) })
         assertTrue(AiModelCatalog.models.all { it.sizeBytes > 0L })
-        assertTrue(AiModelCatalog.models.all { it.fileName.endsWith(".glsl") })
         assertEquals(AiModelCatalog.models.size, AiModelCatalog.models.map { it.id }.distinct().size)
         assertEquals(AiModelCatalog.models.size, AiModelCatalog.models.map { it.fileName }.distinct().size)
-        assertTrue(AiModelCatalog.models.all {
-            it.downloadUrl.endsWith("/${it.fileName}")
+        assertTrue(AiModelCatalog.models.filter { it.runtime == AiModelRuntime.GLSL_SHADER }.all {
+            it.fileName.endsWith(".glsl") && it.additionalArtifacts.isEmpty()
+        })
+        assertTrue(AiModelCatalog.models.all { model ->
+            model.downloadUrl.endsWith("/${model.fileName}") &&
+            model.artifacts.all { artifact ->
+                artifact.downloadUrl.startsWith("https://") &&
+                    artifact.downloadUrl.endsWith("/${artifact.fileName}") &&
+                    artifact.sha256.matches(Regex("[0-9a-f]{64}")) && artifact.sizeBytes > 0L
+            }
         })
         val anime4k = AiModelCatalog.models.filter { it.repoName.contains("Anime4K") }
         assertTrue(anime4k.isNotEmpty())
@@ -26,6 +33,18 @@ class CoreContractsSmokeTest {
         // The heavier packs are real 10-25 pass shaders and must remain part of the catalog.
         assertTrue(anime4k.any { it.sizeBytes > 100_000L })
         assertTrue(anime4k.any { it.sizeBytes > 200_000L })
+        val ncnn = AiModelCatalog.models.filter { it.runtime == AiModelRuntime.NCNN }.associateBy { it.id }
+        val animeVideo = ncnn.getValue("realesr_animevideov3_ncnn_x2")
+        assertEquals(listOf("realesr-animevideov3-x2.param", "realesr-animevideov3-x2.bin"), animeVideo.artifacts.map { it.fileName })
+        assertEquals(1_250_541L, animeVideo.totalArtifactBytes)
+        val realCugan = ncnn.getValue("realcugan_up2x_conservative_ncnn")
+        assertEquals(listOf("up2x-conservative.param", "up2x-conservative.bin"), realCugan.artifacts.map { it.fileName })
+        assertEquals("in0", realCugan.ncnnInputBlob)
+        assertEquals("out0", realCugan.ncnnOutputBlob)
+        assertEquals(18, realCugan.ncnnTilePadding)
+        assertEquals(18, realCugan.ncnnOutputCrop)
+        assertEquals(256, realCugan.ncnnTileSize)
+        assertEquals(2_578_409L, realCugan.totalArtifactBytes)
         val state = AiEnhancementUiState()
         assertFalse(state.isProcessingActive)
         assertEquals("AI · OFF", state.statusBadge)

@@ -29,9 +29,11 @@ Native Android video player built with **Kotlin**, **Jetpack Compose**, **Androi
   - Lock **SDR / HDR Output Mode** and **AI Enhancement Master Switch** to **Always On** or **Always Off** across Next, Previous, Playlist, and Folder transitions without pipeline rebuilds.
 - **Adaptive Screen Ratios & Multi-Form-Factor Support:**
   - 5 player aspect/resize modes (`Fit`, `Fill`, `Zoom`, `21:9`, `Stretch`), display-cutout short-edges fullscreen (`LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES`), portrait & immersive landscape player, and responsive grid/rail/side-by-side layouts tuned for **Galaxy S26 Ultra**, **Nothing Phone (2)**, **Galaxy Z Fold / Flip**, **Xiaomi Pad 7 / Pad 8**, **Redmi Pad**, **Realme Pad**, **Lenovo Tab**, **OnePlus Pad Go**, and **Galaxy Tab**.
-- **On-Demand Real-Time GPU AI Super-Resolution (OpenGL ES 3.0):** Download verified open-source GLSL neural CNN models on demand in **Settings → AI Super-Resolution Models** (SHA-256 verified, zero pre-installed models, installed-only activation, live `Strength` blend slider):
-  - `FSRCNNX x2 Fast (8-0-4-1)` & `FSRCNNX x2 High (16-0-4-1)` (`igv/FSRCNN-TensorFlow`, LGPL-3.0)
-  - `Anime4K Upscale CNN x2 (S/M)`, `Anime4K Upscale + Denoise x2`, `Anime4K Restore CNN (M)` (`bloc97/Anime4K`, MIT)
+- **Android AI Enhancement:** Download hash-verified models on demand in **Settings → AI Enhancement Models**.
+  - Anime4K and FSRCNNX GLSL shaders use the existing OpenGL ES 3.0 SDR playback path.
+  - Real-ESRGAN AnimeVideo-v3 x2 and Real-CUGAN x2 Conservative use genuine NCNN `.param` + `.bin` weights (about **1.19 MiB** and **2.46 MiB**) with the pinned Android Vulkan runtime and CPU fallback.
+  - NCNN inference runs asynchronously with one frame in flight. If a result misses the playback cadence, AI pauses and decoded video continues; seek and item changes reset the inference state. It is SDR-only and is not described as real-time. GPU readback can still cause brief stalls.
+  - See [the full model compatibility audit](docs/ai-model-compatibility.md) for why ArtCNN, CuNNy, other Real-ESRGAN checkpoint formats, temporal restorers, and interpolation models are not exposed as playable models.
 - **Device-Aware HDR:** Queries real `Display.HdrCapabilities` + `MediaCodecList` profiles (`HDR10`, `HDR10+`, `HLG`, `Dolby Vision`) and toggles `COLOR_MODE_HDR` only when hardware supports it; falls back honestly to `SDR ONLY` on SDR displays.
 - **Zero Greetings or Filler Copy:** Clean, purpose-built media controls across Home, Network, Recent, Settings, and Player.
 

@@ -111,6 +111,9 @@ interface PlaybackEngine {
     fun setHdrPreference(preference: HdrModePreference)
     fun setHdrRemasterStrength(percent: Int) {}
     fun setAiEnhancement(model: AiModelSpec?, shaderSource: String?, strengthPercent: Int)
+    fun setAiEnhancementNative(model: AiModelSpec?, modelFiles: List<String>, strengthPercent: Int) {
+        setAiEnhancement(model, null, strengthPercent)
+    }
     fun setVideoEnhancements(vividEnabled: Boolean, sharpenEnabled: Boolean, sharpnessPercent: Int, upscaleEnabled: Boolean) {}
     fun setComparisonDivider(position: Float) {}
     fun setRepeatMode(mode: RepeatMode) {}
@@ -133,6 +136,7 @@ interface AiModelManager {
     fun cancelDownload(modelId: String)
     fun deleteModel(modelId: String)
     fun getInstalledFile(modelId: String): File?
+    fun getInstalledModelFiles(modelId: String): List<File>? = getInstalledFile(modelId)?.let(::listOf)
     fun readInstalledShader(modelId: String): String?
 }
 

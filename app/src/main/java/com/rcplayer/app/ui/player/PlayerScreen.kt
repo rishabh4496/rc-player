@@ -168,7 +168,9 @@ fun PlayerScreen(
                             drawer = state.isQueueDrawerOpen, onSingleTap = viewModel::togglePlayPause)
                         Row(Modifier.padding(10.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             Pill(state.playback.hdrUiState.statusBadge)
-                            if (state.playback.activeAiModelId != null) Pill(state.playback.aiStatusBadge)
+                            if (state.playback.activeAiModelId != null || state.playback.aiErrorMessage != null) {
+                                Pill(state.playback.aiStatusBadge)
+                            }
                             state.playback.currentItem?.let { Pill(source(it)) }
                         }
                         Status(state, viewModel)
@@ -692,7 +694,9 @@ private fun Landscape(
                     Action(Icons.AutoMirrored.Filled.ArrowBack, "Back", back)
                     Title(playback, Modifier.weight(1f), wide = true)
                     Pill(playback.hdrUiState.statusBadge)
-                    if (playback.activeAiModelId != null) Pill(playback.aiStatusBadge)
+                    if (playback.activeAiModelId != null || playback.aiErrorMessage != null) {
+                        Pill(playback.aiStatusBadge)
+                    }
                     if (playback.isNextPrefetched) Pill("PREFETCHED NEXT")
                     onEnterPip?.let { Action(Icons.Default.PictureInPictureAlt, "Picture in picture", it) }
                     Action(Icons.Default.Lock, "Lock controls", { changeTray(false); vm.toggleControlsLock() })
@@ -1316,7 +1320,7 @@ private fun LivePanel(
                         }
                         if (state.installedAiModels.isEmpty()) {
                             Text(
-                                "No GPU neural shader packs downloaded yet. These are small GLSL shader files (KB-sized because the CNN weights live inside the code), not MB model weights. Download one in Settings to run real-time GPU enhancement on SDR video.",
+                                "No AI models downloaded yet. Install Anime4K / FSRCNNX shaders or the Real-ESRGAN and Real-CUGAN NCNN models in Settings.",
                                 color = p.textMuted,
                                 fontSize = 12.sp,
                                 modifier = Modifier.padding(vertical = 8.dp),
@@ -1324,26 +1328,30 @@ private fun LivePanel(
                         } else {
                             state.installedAiModels.forEach { installed ->
                                 Option(
-                                    "${installed.spec.displayName} · GPU shader (${installed.spec.scaleFactor}×)",
+                                    "${installed.spec.displayName} · ${if (installed.spec.runtime == AiModelRuntime.NCNN) "NCNN frame inference" else "GPU shader"} (${installed.spec.scaleFactor}×)",
                                     state.activeAiModelId == installed.spec.id,
                                 ) { vm.selectAiModel(installed.spec.id) }
                             }
                             Text(
-                                "Runs the downloaded neural shader live on SDR video. Use Before / after split in Picture to compare.",
+                                "Enhancements run on SDR video. Real-ESRGAN AnimeVideo-v3 and Real-CUGAN run in the background. If inference falls behind, AI pauses and original playback continues. Frame readback can briefly stall. Use Before / after split in Picture to compare.",
                                 color = p.textMuted,
                                 fontSize = 11.sp,
                                 modifier = Modifier.padding(top = 4.dp),
                             )
                             if (state.activeAiModelId != null) {
+                                var strengthPercent by remember(state.aiStrengthPercent) {
+                                    mutableIntStateOf(state.aiStrengthPercent)
+                                }
                                 Text(
-                                    "Strength · ${state.aiStrengthPercent}%",
+                                    "Strength · ${strengthPercent}%",
                                     color = p.textPrimary,
                                     fontSize = 12.sp,
                                     modifier = Modifier.padding(top = 8.dp),
                                 )
                                 Slider(
-                                    value = state.aiStrengthPercent.toFloat(),
-                                    onValueChange = { vm.setAiStrength(it.toInt()) },
+                                    value = strengthPercent.toFloat(),
+                                    onValueChange = { strengthPercent = it.roundToInt() },
+                                    onValueChangeFinished = { vm.setAiStrength(strengthPercent) },
                                     valueRange = 0f..100f,
                                     colors = SliderDefaults.colors(
                                         thumbColor = p.accent,
@@ -1408,7 +1416,7 @@ private fun LivePanel(
                         StatRow("Frame rate", if (stats.frameRate > 0f) String.format(Locale.ROOT, "%.2f fps", stats.frameRate) else "Unknown")
                         StatRow("Bitrate", if (stats.videoBitrateKbps > 0) "${stats.videoBitrateKbps} kbps" else "Unknown")
                         StatRow("HDR / color", stats.colorSpace ?: playback.hdrUiState.statusBadge)
-                        StatRow("AI shader", playback.activeAiModelId ?: "Off")
+                        StatRow("AI model", playback.activeAiModelId ?: "Off")
                         StatRow("Decoder", "${playback.activeDecoderLabel} · ${playback.decoderMode.label}")
                         StatRow(
                             "Audio",

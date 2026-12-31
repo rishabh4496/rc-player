@@ -92,7 +92,7 @@ class PlayerViewModel(
                     null
                 }
                 Triple(settings, installed, validActiveId)
-            }.collect { (settings, installed, validActiveId) ->
+            }.distinctUntilChanged().collect { (settings, installed, validActiveId) ->
                 state.update {
                     val scrubChanged = it.scrubPreviewEnabled != settings.scrubPreviewEnabled
                     it.copy(

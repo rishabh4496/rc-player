@@ -4,14 +4,18 @@ import android.content.Context
 import com.rcplayer.app.core.contracts.AiModelManager
 import com.rcplayer.app.core.model.AiModelCatalog
 import com.rcplayer.app.core.model.AiModelInstallState.*
+import com.rcplayer.app.core.model.AiModelArtifact
+import com.rcplayer.app.core.model.AiModelRuntime
 import com.rcplayer.app.core.model.AiModelSpec
 import com.rcplayer.app.core.model.AiModelStatus
+import com.rcplayer.app.core.model.artifacts
 import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
+import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.security.MessageDigest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -88,7 +92,15 @@ class HttpUrlConnectionModelFetcher : ModelHttpFetcher {
             destination.outputStream().use { output ->
                 val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
                 var written = 0L
-                onProgress(0f)
+                var lastProgressAtMs = 0L
+                fun reportProgress(progress: Float, force: Boolean = false) {
+                    val nowMs = System.nanoTime() / 1_000_000L
+                    if (force || nowMs - lastProgressAtMs >= PROGRESS_INTERVAL_MS) {
+                        onProgress(progress.coerceIn(0f, 1f))
+                        lastProgressAtMs = nowMs
+                    }
+                }
+                reportProgress(0f, force = true)
                 while (true) {
                     context.ensureActive()
                     val count = input.read(buffer)
@@ -99,11 +111,15 @@ class HttpUrlConnectionModelFetcher : ModelHttpFetcher {
                     if (total > 0 && written > total) {
                         throw IOException("Model download exceeded the expected size ($total bytes)")
                     }
-                    if (total > 0) onProgress((written.toFloat() / total).coerceAtMost(1f))
+                    if (total > 0) reportProgress(written.toFloat() / total)
                 }
             }
         }
         onProgress(1f)
+    }
+
+    private companion object {
+        const val PROGRESS_INTERVAL_MS = 100L
     }
 }
 
@@ -126,11 +142,12 @@ class AiModelManagerImpl(
         refreshInstalled()
     }
 
-    private fun AiModelSpec.file() = File(modelsDir, fileName)
-    private fun AiModelSpec.partial() = File(modelsDir, "$fileName.tmp")
-    private fun AiModelSpec.installed() = AiModelStatus(this, INSTALLED, 1f, file().absolutePath)
+    private fun AiModelArtifact.file() = File(modelsDir, fileName)
+    private fun AiModelArtifact.partial() = File(modelsDir, "$fileName.tmp")
+    private fun AiModelSpec.files() = artifacts.map { it.file() }
+    private fun AiModelSpec.installed() = AiModelStatus(this, INSTALLED, 1f, files().first().absolutePath)
 
-    private fun AiModelSpec.verifiedBytes(source: File): ByteArray? {
+    private fun AiModelArtifact.verifiedBytes(source: File): ByteArray? {
         if (!source.isFile || source.length() == 0L) return null
         if (sizeBytes > 0 && source.length() != sizeBytes) return null
         val bytes = try {
@@ -147,13 +164,16 @@ class AiModelManagerImpl(
     override fun refreshInstalled() {
         val active = statuses.value.filter { it.spec.id in jobs }
         modelsDir.listFiles()?.filter { it.name.endsWith(".tmp") }?.forEach { temp ->
-            if (active.none { it.spec.partial() == temp }) temp.delete()
+            if (active.none { status -> status.spec.artifacts.any { it.partial() == temp } }) temp.delete()
         }
         statuses.value = catalog.map { spec ->
-            active.find { it.spec == spec } ?: if (spec.verifiedBytes(spec.file()) != null) {
+            val isVerified = spec.artifacts.zip(spec.files()).all { (artifact, file) ->
+                artifact.verifiedBytes(file) != null
+            }
+            active.find { it.spec == spec } ?: if (isVerified) {
                 spec.installed()
             } else {
-                spec.file().delete()
+                spec.files().forEach(File::delete)
                 AiModelStatus(spec)
             }
         }
@@ -187,36 +207,57 @@ class AiModelManagerImpl(
     }
 
     private suspend fun download(spec: AiModelSpec, job: Job) {
-        val temp = spec.partial()
+        val total = spec.artifacts.sumOf { it.sizeBytes }.coerceAtLeast(1L)
+        var completed = 0L
         try {
             modelsDir.mkdirs()
-            fetcher.download(spec.downloadUrl, temp, spec.sizeBytes) { progress ->
-                synchronized(this) {
+            spec.artifacts.forEach { artifact ->
+                val temp = artifact.partial()
+                try {
+                    fetcher.download(artifact.downloadUrl, temp, artifact.sizeBytes) { progress ->
+                        synchronized(this) {
+                            job.ensureActive()
+                            val overall = (completed + (artifact.sizeBytes * progress)).toFloat() / total
+                            publish(AiModelStatus(spec, DOWNLOADING, overall.coerceIn(0f, 1f)))
+                        }
+                    }
                     job.ensureActive()
-                    publish(AiModelStatus(spec, DOWNLOADING, progress.coerceIn(0f, 1f)))
+                    if (artifact.verifiedBytes(temp) == null) {
+                        throw IOException("SHA-256 verification failed for ${artifact.fileName}")
+                    }
+                    synchronized(this) {
+                        job.ensureActive()
+                        Files.move(temp.toPath(), artifact.file().toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
+                    }
+                } finally {
+                    temp.delete()
                 }
+                completed += artifact.sizeBytes
             }
             job.ensureActive()
-            if (spec.verifiedBytes(temp) == null) {
-                throw IOException("SHA-256 verification failed for ${spec.fileName}")
-            }
             synchronized(this) {
                 job.ensureActive()
-                Files.move(temp.toPath(), spec.file().toPath(), ATOMIC_MOVE)
                 jobs.remove(spec.id)
                 publish(spec.installed())
             }
         } catch (cancelled: CancellationException) {
+            spec.artifacts.forEach {
+                it.partial().delete()
+                it.file().delete()
+            }
             throw cancelled
         } catch (error: Exception) {
             synchronized(this) {
-                job.ensureActive()
-                temp.delete()
+                spec.artifacts.forEach {
+                    it.partial().delete()
+                    it.file().delete()
+                }
+                if (!job.isActive) {
+                    throw CancellationException("Model download cancelled").also { it.initCause(error) }
+                }
                 jobs.remove(spec.id)
                 publish(AiModelStatus(spec, FAILED, errorMessage = error.message ?: "Download failed"))
             }
-        } finally {
-            temp.delete()
         }
     }
 
@@ -225,7 +266,7 @@ class AiModelManagerImpl(
         val spec = catalog.find { it.id == modelId } ?: return
         val job = jobs.remove(modelId) ?: return
         job.cancel()
-        spec.partial().delete()
+        spec.artifacts.forEach { it.partial().delete() }
         publish(AiModelStatus(spec))
     }
 
@@ -233,16 +274,28 @@ class AiModelManagerImpl(
     override fun deleteModel(modelId: String) {
         val spec = catalog.find { it.id == modelId } ?: return
         jobs.remove(modelId)?.cancel()
-        spec.partial().delete()
-        spec.file().delete()
+        spec.artifacts.forEach { artifact ->
+            artifact.partial().delete()
+            artifact.file().delete()
+        }
         publish(AiModelStatus(spec))
     }
 
     override fun getInstalledFile(modelId: String): File? =
-        statuses.value.find { it.spec.id == modelId && it.isInstalled }?.spec?.file()?.takeIf { it.isFile }
+        getInstalledModelFiles(modelId)?.firstOrNull()
+
+    override fun getInstalledModelFiles(modelId: String): List<File>? {
+        val spec = statuses.value.find { it.spec.id == modelId && it.isInstalled }?.spec ?: return null
+        val files = spec.files()
+        return files.takeIf { candidates ->
+            spec.artifacts.zip(candidates).all { (artifact, file) -> artifact.verifiedBytes(file) != null }
+        }
+    }
 
     override fun readInstalledShader(modelId: String): String? {
+        val spec = catalog.firstOrNull { it.id == modelId }?.takeIf { it.runtime == AiModelRuntime.GLSL_SHADER }
+            ?: return null
         val file = getInstalledFile(modelId) ?: return null
-        return catalog.first { it.id == modelId }.verifiedBytes(file)?.toString(Charsets.UTF_8)
+        return spec.artifacts.first().verifiedBytes(file)?.toString(Charsets.UTF_8)
     }
 }

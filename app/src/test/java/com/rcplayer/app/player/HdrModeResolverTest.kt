@@ -96,6 +96,17 @@ class HdrModeResolverTest {
         assertFalse(resolver.shouldRequestSdrToHlg(hlgDevice, HDR10, HDR_REMASTER, 35))
     }
 
+    @Test fun ncnnKeepsSdrRemasterAndSuppressesDecoderHlgRequest() {
+        val hlgDevice = DeviceHdrCapabilities(
+            displaySupportedFormats = setOf(HLG),
+            decoderSupportedFormats = setOf(HLG),
+        )
+        val ncnnPreference = resolver.preferenceForDecoder(HDR_REMASTER, ncnnModelSelected = true)
+        assertEquals(AUTO, ncnnPreference)
+        assertFalse(resolver.shouldRequestSdrToHlg(hlgDevice, SDR, ncnnPreference, 35))
+        assertEquals(HDR_REMASTER, resolver.preferenceForDecoder(HDR_REMASTER, ncnnModelSelected = false))
+    }
+
     @Test fun sdrToHlgIsReportedOnlyAfterDecoderConfirmsHlgAndDeclinesToSdrOtherwise() {
         val hlgDevice = DeviceHdrCapabilities(
             displaySupportedFormats = setOf(HLG),

@@ -1,4 +1,6 @@
 import java.util.Properties
+import java.net.URL
+import java.security.MessageDigest
 
 plugins {
     alias(libs.plugins.android.application)
@@ -6,19 +8,82 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
+val ncnnArchive = layout.buildDirectory.file("downloads/ncnn-20261020-android-vulkan-shared.zip")
+val ncnnSdkRoot = layout.buildDirectory.dir("ncnn-sdk/ncnn-20261020-android-vulkan-shared")
+val ncnnRuntimeJniLibs = layout.buildDirectory.dir("generated/ncnn-jniLibs")
+val prepareNcnnAndroidSdk by tasks.registering {
+    outputs.dir(ncnnSdkRoot)
+    outputs.dir(ncnnRuntimeJniLibs)
+    doLast {
+        val archive = ncnnArchive.get().asFile
+        val sdkRoot = ncnnSdkRoot.get().asFile
+        val expectedSha256 = "1b01048590564bae1c3d2d2a2b37ff101d50ad86c2cd2dc862bce7087905444d"
+        val expectedUrl = "https://github.com/Tencent/ncnn/releases/download/20261020/ncnn-20261020-android-vulkan-shared.zip"
+        if (!archive.isFile) {
+            archive.parentFile.mkdirs()
+            URL(expectedUrl).openStream().use { input ->
+                archive.outputStream().use { output -> input.copyTo(output) }
+            }
+        }
+        val actualSha256 = MessageDigest.getInstance("SHA-256")
+            .digest(archive.readBytes()).joinToString("") { "%02x".format(it) }
+        if (actualSha256 != expectedSha256) {
+            archive.delete()
+            throw GradleException("NCNN SDK SHA-256 verification failed")
+        }
+        if (listOf("arm64-v8a", "armeabi-v7a", "x86", "x86_64").any { abi ->
+                !sdkRoot.resolve("$abi/lib/cmake/ncnn/ncnnConfig.cmake").isFile
+            }
+        ) {
+            project.copy {
+                from(zipTree(archive))
+                into(layout.buildDirectory.dir("ncnn-sdk").get().asFile)
+            }
+        }
+        listOf("arm64-v8a", "armeabi-v7a", "x86", "x86_64").forEach { abi ->
+            val source = sdkRoot.resolve("$abi/lib/libncnn.so")
+            check(source.isFile) { "NCNN runtime library not found for $abi" }
+            val target = ncnnRuntimeJniLibs.get().dir(abi).file("libncnn.so").asFile
+            target.parentFile.mkdirs()
+            source.copyTo(target, overwrite = true)
+        }
+    }
+}
+
 android {
     namespace = "com.rcplayer.app"
     compileSdk = 36
+    ndkVersion = "30.0.16248370"
 
     defaultConfig {
         applicationId = "com.rcplayer.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 11
-        versionName = "0.5.1-beta6"
+        versionCode = 12
+        versionName = "0.5.1-beta7"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        ndk {
+            abiFilters += setOf("arm64-v8a", "armeabi-v7a", "x86", "x86_64")
+        }
+
+        externalNativeBuild {
+            cmake {
+                arguments += "-DNCNN_SDK_ROOT=${ncnnSdkRoot.get().asFile.absolutePath}"
+                cppFlags += "-std=c++17"
+            }
+        }
     }
+
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
+    }
+
+    sourceSets.getByName("main").jniLibs.srcDir(ncnnRuntimeJniLibs)
 
     val keystorePropsFile = rootProject.file("keystore.properties")
     val keystoreProps = Properties().apply {
@@ -40,6 +105,11 @@ android {
     }
 
     buildTypes {
+        debug {
+            if (providers.gradleProperty("sideBySideDebug").orNull == "true") {
+                applicationIdSuffix = ".audit"
+            }
+        }
         release {
             isMinifyEnabled = false
             val releaseConfig = signingConfigs.getByName("release")
@@ -82,6 +152,11 @@ android {
     testOptions {
         unitTests.isReturnDefaultValues = true
     }
+}
+
+tasks.configureEach {
+    if (name.startsWith("configureCMake")) dependsOn(prepareNcnnAndroidSdk)
+    if (name.startsWith("merge") && name.endsWith("JniLibFolders")) dependsOn(prepareNcnnAndroidSdk)
 }
 
 dependencies {

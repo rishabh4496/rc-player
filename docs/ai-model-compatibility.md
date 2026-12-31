@@ -1,0 +1,42 @@
+# AI model playback compatibility
+
+RC Player applies enhancement to decoded SDR video frames through a Media3 OpenGL ES 3.0 fragment-effect chain. A model is marked available only when its source format is supported by an implemented renderer and its artifacts pass the catalog's size and SHA-256 checks.
+
+## Implemented
+
+| Family | Runtime in RC Player | Playback status |
+| --- | --- | --- |
+| Anime4K | OpenGL ES GLSL multi-pass shaders | Existing live SDR shader path |
+| FSRCNNX | OpenGL ES GLSL shader | Existing live SDR shader path |
+| Real-ESRGAN AnimeVideo-v3 x2 | Tencent NCNN Android Vulkan runtime, with CPU fallback; 128px tiles | Experimental asynchronous SDR inference; a stale result pauses AI and preserves decoded playback |
+| Real-CUGAN x2 Conservative | Tencent NCNN Android Vulkan runtime, with CPU fallback; `in0`/`out0` graph, 18px padded/cropped tile border, 256px tiles | Genuine 2.46 MiB model pair, experimental asynchronous SDR inference |
+
+The AnimeVideo-v3 `.param` and `.bin` files are downloaded independently from an immutable mirror and verified against pinned hashes. They are byte-identical to the official Real-ESRGAN NCNN release pair and total about 1.19 MiB. The Real-CUGAN `up2x-conservative` pair is downloaded from the official NCNN port at a pinned commit and verified against its own hashes; the files total about 2.46 MiB. These are trained neural models, not shader placeholders. PyTorch `.pth` checkpoints are not loaded by NCNN. RC Player includes the upstream FSRCNNX GPL-3.0 and NCNN port MIT license texts in its app assets.
+
+The playback effect reads occasional Media3 frames into a single in-flight NCNN worker and runs the network in model-specific tiles. It only presents an enhanced result when its presentation timestamp is within one observed frame interval; older output is discarded to avoid motion ghosting. After three consecutive stale results, inference pauses and playback stays on the decoded source so a slow model cannot keep consuming GPU time. A stale result from an older playback generation is ignored. Seeking and item transitions reset this state. GPU readback can still cause a brief stall. On the Android emulator, Real-CUGAN processed one 1280×720 frame through Vulkan in about 1.28 seconds, so the player correctly showed `AI SLOW` and continued the source video. That is a compatibility smoke test, not a device-wide performance claim or a real-time result. Output is capped at 3840x2160, AI processing supports SDR input, and the runtime falls back to NCNN CPU inference when Vulkan loading or inference fails.
+
+## Audited but not added
+
+| Family | Reason |
+| --- | --- |
+| ArtCNN C4F16/C4F32 | The published GLSL uses `//!COMPUTE` workgroups and float16 extensions. The current renderer only accepts fragment hooks; its separate ONNX files would need another runtime and a different execution path. |
+| CuNNy | Its published mpv GLSL also uses compute shaders; dp4a variants require Vulkan. |
+| RAVU and NNEDI3 | These are traditional prescalers rather than trained AI models. Their mpv hooks also depend on auxiliary lookup textures, compute, or texture-gather support not present in RC Player's shader path. |
+| Real-ESRGAN general x4v3 | The official checkpoint is PyTorch `.pth`; it is not the AnimeVideo-v3 NCNN export used here. |
+| Real-ESRGAN x4plus and x4plus-anime | Official NCNN `.param`/`.bin` files exist, but x4 output and multi-megabyte weights add substantial memory and per-frame cost. They are not exposed for live playback without target-device measurements. |
+| SPAN, SCUNet, NAFNet | The linked checkpoints are PyTorch weights without an Android-ready runtime/model package in the cited repositories. |
+| RealBasicVSR, FastDVDnet | These use temporal video context and their official inference stacks are PyTorch based; processing isolated frames in the current hook would not be a faithful implementation. |
+| Practical-RIFE and RIFE NCNN | Frame interpolation requires pairs of neighboring frames and explicit output timestamp/cadence management, outside the current Media3 per-frame effect interface. |
+
+## Source references
+
+- [Anime4K](https://github.com/bloc97/Anime4K) and [FSRCNNX](https://github.com/igv/FSRCNN-TensorFlow)
+- [Official Real-ESRGAN v0.2.5.0 NCNN release archive](https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesrgan-ncnn-vulkan-20220424-ubuntu.zip)
+- [Real-ESRGAN AnimeVideo-v3 model instructions](https://github.com/xinntao/Real-ESRGAN/blob/master/docs/anime_video_model.md)
+- [Real-CUGAN official NCNN models at the pinned port commit](https://github.com/nihui/realcugan-ncnn-vulkan/tree/395302c5c70f1bff604c974e92e0a87e45c9f9ee/models/models-se)
+- [Real-CUGAN NCNN port and MIT license](https://github.com/nihui/realcugan-ncnn-vulkan/tree/395302c5c70f1bff604c974e92e0a87e45c9f9ee)
+- [Kototoro NCNN super-resolution notes](https://github.com/Kototoro-app/Kototoro/blob/devel/docs/architecture/ncnn-super-resolution.md)
+- [Tencent NCNN Android Vulkan SDK](https://github.com/Tencent/ncnn/releases/tag/20261020)
+- [Tencent NCNN Android build instructions](https://github.com/Tencent/ncnn/wiki/how-to-build)
+- [Real-CUGAN NCNN-Vulkan port and release packages](https://github.com/nihui/realcugan-ncnn-vulkan)
+- [ArtCNN](https://github.com/Artoriuz/ArtCNN), [CuNNy](https://github.com/funnyplanter/CuNNy), and [mpv-prescalers](https://github.com/bjin/mpv-prescalers)

@@ -5,6 +5,7 @@ import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import com.rcplayer.app.core.model.AiModelCatalog
+import com.rcplayer.app.core.model.AiModelRuntime
 import com.rcplayer.app.core.model.HdrModePreference
 import com.rcplayer.app.core.model.MediaSourceType
 import com.rcplayer.app.core.model.NetworkHostProfile
@@ -239,6 +240,7 @@ class AppContainer(appContext: Context) {
         appScope.launch {
             var cachedId: String? = null
             var cachedShader: String? = null
+            var cachedNativeFiles: List<String>? = null
             combine(
                 settingsStore.settingsFlow
                     .map { Triple(it.aiAlwaysOn, it.activeAiModelId, it.aiStrengthPercent) }
@@ -250,28 +252,64 @@ class AppContainer(appContext: Context) {
                 Pair(Triple(alwaysOn, activeId, strength), installedIds)
             }.collectLatest { (cfg, installedIds) ->
                 val (alwaysOn, activeId, strength) = cfg
-                if (!alwaysOn || activeId == null || activeId !in installedIds) {
+                if (!alwaysOn || activeId == null) {
                     cachedId = null
                     cachedShader = null
+                    cachedNativeFiles = null
                     playbackEngine.setAiEnhancement(null, null, strength)
-                } else {
-                    val spec = AiModelCatalog.findById(activeId)
-                    val shader = if (cachedId == activeId && cachedShader != null) {
-                        cachedShader
-                    } else {
-                        runCatching {
-                            withContext(Dispatchers.IO) { aiModelManager.readInstalledShader(activeId) }
-                        }.getOrNull().also {
-                            cachedId = activeId
-                            cachedShader = it
+                } else if (activeId !in installedIds) {
+                    cachedId = activeId
+                    cachedShader = null
+                    cachedNativeFiles = null
+                    when (val spec = AiModelCatalog.findById(activeId)) {
+                        null -> playbackEngine.setAiEnhancement(null, null, strength)
+                        else -> if (spec.runtime == AiModelRuntime.NCNN) {
+                            playbackEngine.setAiEnhancementNative(spec, emptyList(), strength)
+                        } else {
+                            playbackEngine.setAiEnhancement(spec, null, strength)
                         }
                     }
-                    if (shader == null) {
-                        withContext(Dispatchers.IO) { aiModelManager.refreshInstalled() }
-                        settingsStore.setActiveAiModelId(null)
-                        playbackEngine.setAiEnhancement(spec, null, strength)
+                } else {
+                    val spec = AiModelCatalog.findById(activeId)
+                    if (spec?.runtime == AiModelRuntime.NCNN) {
+                        val nativeFiles = if (cachedId == activeId && cachedNativeFiles != null) {
+                            cachedNativeFiles
+                        } else {
+                            runCatching {
+                                withContext(Dispatchers.IO) {
+                                    aiModelManager.getInstalledModelFiles(activeId)?.map { it.absolutePath }
+                                }
+                            }.getOrNull().also {
+                                cachedId = activeId
+                                cachedShader = null
+                                cachedNativeFiles = it
+                            }
+                        }
+                        if (nativeFiles == null) {
+                            withContext(Dispatchers.IO) { aiModelManager.refreshInstalled() }
+                            playbackEngine.setAiEnhancementNative(spec, emptyList(), strength)
+                        } else {
+                            playbackEngine.setAiEnhancementNative(spec, nativeFiles, strength)
+                        }
                     } else {
-                        playbackEngine.setAiEnhancement(spec, shader, strength)
+                        val shader = if (cachedId == activeId && cachedShader != null) {
+                            cachedShader
+                        } else {
+                            runCatching {
+                                withContext(Dispatchers.IO) { aiModelManager.readInstalledShader(activeId) }
+                            }.getOrNull().also {
+                                cachedId = activeId
+                                cachedShader = it
+                                cachedNativeFiles = null
+                            }
+                        }
+                        if (shader == null) {
+                            withContext(Dispatchers.IO) { aiModelManager.refreshInstalled() }
+                            settingsStore.setActiveAiModelId(null)
+                            playbackEngine.setAiEnhancement(spec, null, strength)
+                        } else {
+                            playbackEngine.setAiEnhancement(spec, shader, strength)
+                        }
                     }
                 }
             }

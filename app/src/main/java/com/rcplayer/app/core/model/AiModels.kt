@@ -5,6 +5,18 @@ enum class AiHookTarget {
     LUMA,
 }
 
+enum class AiModelRuntime {
+    GLSL_SHADER,
+    NCNN,
+}
+
+data class AiModelArtifact(
+    val fileName: String,
+    val downloadUrl: String,
+    val sha256: String,
+    val sizeBytes: Long,
+)
+
 enum class AiModelInstallState {
     NOT_INSTALLED,
     DOWNLOADING,
@@ -25,13 +37,22 @@ data class AiModelSpec(
     val sha256: String,
     val sizeBytes: Long,
     val fileName: String,
+    val runtime: AiModelRuntime = AiModelRuntime.GLSL_SHADER,
+    val additionalArtifacts: List<AiModelArtifact> = emptyList(),
+    val ncnnInputBlob: String = "data",
+    val ncnnOutputBlob: String = "output",
+    val ncnnTilePadding: Int = 12,
+    val ncnnOutputCrop: Int = 0,
+    val ncnnTileSize: Int = 128,
 )
 
-/**
- * Real-time GPU neural shader packs. These are GLSL/mpv multi-pass shaders: their CNN weights
- * live directly inside the shader source, so KB-sized files are expected. Every entry is pinned
- * to a reproducible URL and verified by exact size + SHA-256 before it can be activated.
- */
+val AiModelSpec.artifacts: List<AiModelArtifact>
+    get() = listOf(AiModelArtifact(fileName, downloadUrl, sha256, sizeBytes)) + additionalArtifacts
+
+val AiModelSpec.totalArtifactBytes: Long
+    get() = artifacts.sumOf { it.sizeBytes }
+
+/** Shader sources and mobile neural models with pinned URLs and artifact hashes. */
 object AiModelCatalog {
     private const val ANIME4K_TAG = "v4.0.1"
     private const val ANIME4K_BASE = "https://raw.githubusercontent.com/bloc97/Anime4K/$ANIME4K_TAG/glsl"
@@ -68,7 +89,7 @@ object AiModelCatalog {
             shortName = "FSRCNNX Fast",
             subtitle = "2× live-action CNN upscaler · 720p→1440p / 1080p→4K · GPU neural shader",
             repoName = "igv/FSRCNN-TensorFlow (release 1.1)",
-            license = "LGPL-3.0",
+            license = "GPL-3.0",
             scaleFactor = 2,
             hookTarget = AiHookTarget.LUMA,
             downloadUrl = "https://github.com/igv/FSRCNN-TensorFlow/releases/download/1.1/FSRCNNX_x2_8-0-4-1.glsl",
@@ -82,13 +103,64 @@ object AiModelCatalog {
             shortName = "FSRCNNX High",
             subtitle = "2× high-capacity CNN upscaler · flagship GPUs · GPU neural shader",
             repoName = "igv/FSRCNN-TensorFlow (release 1.1)",
-            license = "LGPL-3.0",
+            license = "GPL-3.0",
             scaleFactor = 2,
             hookTarget = AiHookTarget.LUMA,
             downloadUrl = "https://github.com/igv/FSRCNN-TensorFlow/releases/download/1.1/FSRCNNX_x2_16-0-4-1.glsl",
             sha256 = "d5a24a271e5d9a3f7f7a053b150c460a44c25b3cf7f770857d57cc3a2e1c9965",
             sizeBytes = 246_868L,
             fileName = "FSRCNNX_x2_16-0-4-1.glsl",
+        ),
+        AiModelSpec(
+            id = "realesr_animevideov3_ncnn_x2",
+            displayName = "Real-ESRGAN AnimeVideo-v3 x2 (NCNN)",
+            shortName = "AnimeVideo-v3 NCNN",
+            subtitle = "Genuine 2× neural frame inference · experimental live SDR path",
+            repoName = "xinntao/Real-ESRGAN v0.2.5.0 · NCNN export",
+            license = "BSD-3-Clause",
+            scaleFactor = 2,
+            hookTarget = AiHookTarget.MAIN,
+            downloadUrl = "https://raw.githubusercontent.com/ollm/opencomic-ai-models/334cc9806f22110633989fe2e8f341872dfa5477/models/upscale/models/realesr-animevideov3-x2.param",
+            sha256 = "b88ff4f00ebf019a7fdac17fdd45a7fd3665d37509efc5baf2e4da2e24420a04",
+            sizeBytes = 3_173L,
+            fileName = "realesr-animevideov3-x2.param",
+            runtime = AiModelRuntime.NCNN,
+            additionalArtifacts = listOf(
+                AiModelArtifact(
+                    fileName = "realesr-animevideov3-x2.bin",
+                    downloadUrl = "https://raw.githubusercontent.com/ollm/opencomic-ai-models/334cc9806f22110633989fe2e8f341872dfa5477/models/upscale/models/realesr-animevideov3-x2.bin",
+                    sha256 = "548a36f9c3f4ab8da56cd3b13badf23968bee207b396dad14d04b830e5f2ab2d",
+                    sizeBytes = 1_247_368L,
+                ),
+            ),
+        ),
+        AiModelSpec(
+            id = "realcugan_up2x_conservative_ncnn",
+            displayName = "Real-CUGAN 2x Conservative (NCNN)",
+            shortName = "Real-CUGAN 2x",
+            subtitle = "Genuine anime 2× neural upscaler · conservative texture recovery",
+            repoName = "nihui/realcugan-ncnn-vulkan (20220728)",
+            license = "MIT",
+            scaleFactor = 2,
+            hookTarget = AiHookTarget.MAIN,
+            downloadUrl = "https://raw.githubusercontent.com/nihui/realcugan-ncnn-vulkan/395302c5c70f1bff604c974e92e0a87e45c9f9ee/models/models-se/up2x-conservative.param",
+            sha256 = "4b3b5c5710ad1d00503c8243417aa75f13fe497723e8b4952e8b1abfc08f9b84",
+            sizeBytes = 4_761L,
+            fileName = "up2x-conservative.param",
+            runtime = AiModelRuntime.NCNN,
+            additionalArtifacts = listOf(
+                AiModelArtifact(
+                    fileName = "up2x-conservative.bin",
+                    downloadUrl = "https://raw.githubusercontent.com/nihui/realcugan-ncnn-vulkan/395302c5c70f1bff604c974e92e0a87e45c9f9ee/models/models-se/up2x-conservative.bin",
+                    sha256 = "91c72c136e7ff8556323d4449c5ceeff22d9829bf8463a01137cadb8d59b84a0",
+                    sizeBytes = 2_573_648L,
+                ),
+            ),
+            ncnnInputBlob = "in0",
+            ncnnOutputBlob = "out0",
+            ncnnTilePadding = 18,
+            ncnnOutputCrop = 18,
+            ncnnTileSize = 256,
         ),
         anime4k(
             id = "anime4k_upscale_cnn_x2_s",

@@ -13,6 +13,14 @@ class HdrModeResolver {
      */
     fun normalizePreference(requested: HdrModePreference): HdrModePreference = requested.normalized()
 
+    /** NCNN consumes SDR frames, so keep software remaster and skip decoder SDR→HLG. */
+    fun preferenceForDecoder(requested: HdrModePreference, ncnnModelSelected: Boolean): HdrModePreference =
+        if (ncnnModelSelected && normalizePreference(requested) == HdrModePreference.HDR_REMASTER) {
+            HdrModePreference.AUTO
+        } else {
+            normalizePreference(requested)
+        }
+
     /**
      * Only asks the decoder for an SDR output when the paired decoder + display cannot present
      * the source HDR format. HDR tracks are never rewritten just because a mode is selected.

@@ -421,6 +421,24 @@ class RcPlaybackEngineStateTest {
         combinedEnhance.onFirstFrameDrawn?.invoke()
         assertEquals(3, firstFrames)
 
+        val nativeSpec = AiModelCatalog.models.single { it.id == "realesr_animevideov3_ncnn_x2" }
+        val nativeCombined = buildVideoEffectChain(
+            plan = VideoEffectPlan(aiModelId = nativeSpec.id, attachEnhance = true, remaster = true),
+            aiModel = nativeSpec,
+            parsedAiShader = null,
+            aiStrengthProvider = { 0.8f },
+            sharpnessProvider = { 0f },
+            vividProvider = { 0f },
+            splitProvider = { 0f },
+            remasterProvider = { 0.75f },
+            onAiRuntimeError = { aiErrors++ },
+            onEnhanceRuntimeError = { enhanceErrors++ },
+            onFinalEffectFirstFrameDrawn = { firstFrames++ },
+            nativeModelFiles = listOf("model.param", "model.bin"),
+        )
+        assertEquals(2, nativeCombined.size)
+        assertNull((nativeCombined[1] as EnhanceEffect).onFirstFrameDrawn)
+
         val context = ContextWrapper(null)
         val aiProgram = combinedAi.toGlShaderProgram(context, useHdr = false) as BaseGlShaderProgram
         val enhanceProgram = combinedEnhance.toGlShaderProgram(context, useHdr = false) as BaseGlShaderProgram

@@ -34,6 +34,7 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import com.rcplayer.app.core.contracts.HdrCapabilityChecker
 import com.rcplayer.app.core.contracts.PlaybackEngine
 import com.rcplayer.app.core.model.AiModelSpec
+import com.rcplayer.app.core.model.AiModelRuntime
 import com.rcplayer.app.core.model.DecoderMode
 import com.rcplayer.app.core.model.EqPreset
 import com.rcplayer.app.core.model.HdrFormat
@@ -49,6 +50,7 @@ import com.rcplayer.app.core.model.VideoItem
 import com.rcplayer.app.player.ai.EnhanceEffect
 import com.rcplayer.app.player.ai.MpvMultiPassGlEffect
 import com.rcplayer.app.player.ai.MpvShaderParser
+import com.rcplayer.app.player.ai.NcnnSuperResolutionGlEffect
 import com.rcplayer.app.player.ai.ParsedMpvShader
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -331,24 +333,50 @@ internal fun buildVideoEffectChain(
     onAiRuntimeError: (String) -> Unit,
     onEnhanceRuntimeError: (String) -> Unit,
     onFinalEffectFirstFrameDrawn: () -> Unit,
+    nativeModelFiles: List<String> = emptyList(),
+    onAiInferenceTooSlow: () -> Unit = {},
 ): List<androidx.media3.common.Effect> {
-    val activeAiModel = aiModel.takeIf { plan.aiModelId != null && parsedAiShader != null }
+    val activeAiModel = aiModel?.takeIf { model ->
+        plan.aiModelId != null && when (model.runtime) {
+            AiModelRuntime.GLSL_SHADER -> parsedAiShader != null
+            AiModelRuntime.NCNN -> nativeModelFiles.size == 2
+        }
+    }
     val activeAiShader = parsedAiShader.takeIf { activeAiModel != null }
-    val attachAi = activeAiModel != null && activeAiShader != null
+    val attachAi = activeAiModel != null
     val aiIsFinalEffect = attachAi && !plan.attachEnhance
+    val ncnnAiIsAttached = attachAi && activeAiModel?.runtime == AiModelRuntime.NCNN
 
     return buildList {
         if (attachAi) {
-            add(
-                MpvMultiPassGlEffect(
-                    modelSpec = checkNotNull(activeAiModel),
-                    parsedShader = checkNotNull(activeAiShader),
-                    strengthProvider = aiStrengthProvider,
-                    onRuntimeError = onAiRuntimeError,
-                    splitProvider = splitProvider,
-                    onFirstFrameDrawn = if (aiIsFinalEffect) onFinalEffectFirstFrameDrawn else null,
-                ),
-            )
+            val model = checkNotNull(activeAiModel)
+            if (model.runtime == AiModelRuntime.NCNN) {
+                add(
+                    NcnnSuperResolutionGlEffect(
+                        modelSpec = model,
+                        paramPath = nativeModelFiles[0],
+                        weightsPath = nativeModelFiles[1],
+                        strengthProvider = aiStrengthProvider,
+                        splitProvider = splitProvider,
+                        onRuntimeError = onAiRuntimeError,
+                        onInferenceTooSlow = onAiInferenceTooSlow,
+                        // NCNN is asynchronous. The downstream EnhanceEffect can draw immediately
+                        // before NCNN has produced a fresh frame, so only NCNN can confirm AI active.
+                        onFirstFrameDrawn = onFinalEffectFirstFrameDrawn,
+                    ),
+                )
+            } else {
+                add(
+                    MpvMultiPassGlEffect(
+                        modelSpec = model,
+                        parsedShader = checkNotNull(activeAiShader),
+                        strengthProvider = aiStrengthProvider,
+                        onRuntimeError = onAiRuntimeError,
+                        splitProvider = splitProvider,
+                        onFirstFrameDrawn = if (aiIsFinalEffect) onFinalEffectFirstFrameDrawn else null,
+                    ),
+                )
+            }
         }
         if (plan.attachEnhance) {
             add(
@@ -359,7 +387,7 @@ internal fun buildVideoEffectChain(
                     split = splitProvider,
                     remaster = { if (plan.remaster) remasterProvider() else 0f },
                     onRuntimeError = onEnhanceRuntimeError,
-                    onFirstFrameDrawn = onFinalEffectFirstFrameDrawn,
+                    onFirstFrameDrawn = if (ncnnAiIsAttached) null else onFinalEffectFirstFrameDrawn,
                 ),
             )
         }
@@ -385,6 +413,7 @@ class RcPlaybackEngine(
     private var queue = emptyList<VideoItem>()
     private var requestedAiModel: AiModelSpec? = null
     private var parsedAiShader: ParsedMpvShader? = null
+    private var requestedNativeModelFiles: List<String> = emptyList()
     private var aiErrorMessage: String? = null
     private val appContext = context.applicationContext
     private val audioEffects = AudioEffectsController(appContext)
@@ -416,7 +445,13 @@ class RcPlaybackEngine(
             delegate = super.getCodecAdapterFactory(),
             device = device,
             apiLevel = Build.VERSION.SDK_INT,
-            preferenceProvider = { preference },
+            preferenceProvider = {
+                resolver.preferenceForDecoder(
+                    requested = preference,
+                    ncnnModelSelected = requestedAiModel?.runtime == AiModelRuntime.NCNN &&
+                        requestedNativeModelFiles.size == 2,
+                )
+            },
         ) { source, output, requestHlg ->
             runOnPlayerThread {
                 val requestStillMatches = source != HdrFormat.SDR || requestHlg == resolver.shouldRequestSdrToHlg(
@@ -512,6 +547,10 @@ class RcPlaybackEngine(
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 state.update { it.copy(abLoopStartMs = null, abLoopEndMs = null) }
+                if (aiErrorMessage?.contains("slower than playback") == true) {
+                    aiErrorMessage = null
+                    updateVideoEffects(forceRecover = true)
+                }
             }
 
             override fun onPlayerError(error: PlaybackException) {
@@ -681,6 +720,7 @@ class RcPlaybackEngine(
         queue = items.toList()
         activeVideoTrack = null
         decodedHdrOutput.set(null)
+        if (aiErrorMessage?.contains("slower than playback") == true) aiErrorMessage = null
         lastErrorWasVideoEffect = false
         effectState.clearFailedPlan()
         state.update { it.copy(errorMessage = null) }
@@ -861,38 +901,76 @@ class RcPlaybackEngine(
     }
 
     override fun setAiEnhancement(model: AiModelSpec?, shaderSource: String?, strengthPercent: Int) = runOnPlayerThread {
+        applyAiEnhancement(model, shaderSource, emptyList(), strengthPercent)
+    }
+
+    override fun setAiEnhancementNative(model: AiModelSpec?, modelFiles: List<String>, strengthPercent: Int) = runOnPlayerThread {
+        applyAiEnhancement(model, null, modelFiles, strengthPercent)
+    }
+
+    private fun applyAiEnhancement(
+        model: AiModelSpec?,
+        shaderSource: String?,
+        modelFiles: List<String>,
+        strengthPercent: Int,
+    ) {
         aiStrength.set(strengthPercent.coerceIn(0, 100) / 100f)
         aiErrorMessage = null
         if (model == null) {
             requestedAiModel = null
             parsedAiShader = null
+            requestedNativeModelFiles = emptyList()
             effectState.clearFailedPlan()
             updateVideoEffects()
-            return@runOnPlayerThread
+            return
+        }
+        if (model.runtime == AiModelRuntime.NCNN) {
+            if (modelFiles.size != 2 || modelFiles.any { it.isBlank() }) {
+                requestedAiModel = null
+                parsedAiShader = null
+                requestedNativeModelFiles = emptyList()
+                aiErrorMessage = "Verified NCNN model files for ${model.shortName} are missing."
+                effectState.clearFailedPlan()
+                updateVideoEffects()
+                return
+            }
+            if (requestedAiModel?.id == model.id && requestedNativeModelFiles == modelFiles) {
+                updateVideoEffects()
+                return
+            }
+            requestedAiModel = model
+            parsedAiShader = null
+            requestedNativeModelFiles = modelFiles
+            effectState.clearFailedPlan()
+            updateVideoEffects()
+            return
         }
         if (shaderSource.isNullOrBlank()) {
             requestedAiModel = null
             parsedAiShader = null
+            requestedNativeModelFiles = emptyList()
             aiErrorMessage = "Installed shader file for ${model.shortName} could not be read."
             effectState.clearFailedPlan()
             updateVideoEffects()
-            return@runOnPlayerThread
+            return
         }
         if (requestedAiModel?.id == model.id && parsedAiShader != null) {
             updateVideoEffects()
-            return@runOnPlayerThread
+            return
         }
 
         val parsed = runCatching { MpvShaderParser.parse(shaderSource) }.getOrElse { err ->
             requestedAiModel = null
             parsedAiShader = null
+            requestedNativeModelFiles = emptyList()
             aiErrorMessage = "Shader parse error: ${err.message ?: err.javaClass.simpleName}"
             effectState.clearFailedPlan()
             updateVideoEffects()
-            return@runOnPlayerThread
+            return
         }
         requestedAiModel = model
         parsedAiShader = parsed
+        requestedNativeModelFiles = emptyList()
         effectState.clearFailedPlan()
         updateVideoEffects()
     }
@@ -936,8 +1014,16 @@ class RcPlaybackEngine(
         effectState.onAiRuntimeError(generation) ?: return
         requestedAiModel = null
         parsedAiShader = null
+        requestedNativeModelFiles = emptyList()
         aiErrorMessage = message
         updateVideoEffects(forceRecover = true)
+    }
+
+    private fun handleAiInferenceTooSlow(generation: Long) {
+        if (!effectState.isCurrentGeneration(generation) || requestedAiModel?.runtime != AiModelRuntime.NCNN) return
+        effectState.resetFirstFrameConfirmation()
+        aiErrorMessage = "${requestedAiModel?.shortName ?: "NCNN model"} is slower than playback on this device; AI paused and the decoded video remains visible. Seek or change videos to retry."
+        updateEnhancementState(videoFormat != HdrFormat.SDR)
     }
 
     private fun handleEnhanceEffectRuntimeError(generation: Long, message: String) {
@@ -959,7 +1045,9 @@ class RcPlaybackEngine(
 
     private fun updateVideoEffects(forceRecover: Boolean = false) {
         val hdrBlocked = videoFormat != HdrFormat.SDR
-        val activeModel = requestedAiModel?.takeIf { parsedAiShader != null }
+        val activeModel = requestedAiModel?.takeIf {
+            if (it.runtime == AiModelRuntime.NCNN) requestedNativeModelFiles.size == 2 else parsedAiShader != null
+        }
         val resolvedPlan = VideoEffectPolicy.resolve(
             videoFormat = videoFormat,
             aiModelId = activeModel?.id,
@@ -996,12 +1084,16 @@ class RcPlaybackEngine(
             onAiRuntimeError = { message ->
                 runOnPlayerThread { handleAiEffectRuntimeError(generation, message) }
             },
+            onAiInferenceTooSlow = {
+                runOnPlayerThread { handleAiInferenceTooSlow(generation) }
+            },
             onEnhanceRuntimeError = { message ->
                 runOnPlayerThread { handleEnhanceEffectRuntimeError(generation, message) }
             },
             onFinalEffectFirstFrameDrawn = {
                 runOnPlayerThread { handleEffectFirstFrameDrawn(generation) }
             },
+            nativeModelFiles = requestedNativeModelFiles,
         )
         val hadVideoEffectError = lastErrorWasVideoEffect || isVideoEffectPlaybackError(exoPlayer.playerError)
         if (applyVideoEffectsSafely(effects, forceRecover = forceRecover)) {
@@ -1012,6 +1104,7 @@ class RcPlaybackEngine(
             effectState.onApplyFailed(generation, plan)
             requestedAiModel = null
             parsedAiShader = null
+            requestedNativeModelFiles = emptyList()
             aiErrorMessage = "GPU video effects are unavailable on this device."
         }
         updateEnhancementState(hdrBlocked)
@@ -1026,6 +1119,9 @@ class RcPlaybackEngine(
                 hdrUiState = hdrUiState,
                 activeAiModelId = model?.id.takeIf { active },
                 aiStatusBadge = when {
+                    !hdrBlocked && model?.runtime == AiModelRuntime.NCNN && aiErrorMessage?.contains("slower than playback") == true -> "AI SLOW"
+                    !hdrBlocked && model != null && aiErrorMessage != null -> "AI ERROR"
+                    !hdrBlocked && model == null && aiErrorMessage != null -> "AI ERROR"
                     hdrBlocked && model != null -> "AI · HDR VIDEO"
                     active -> "AI · ${model?.shortName} · ${(aiStrength.get() * 100).toInt()}%"
                     else -> "AI · OFF"
