@@ -67,6 +67,10 @@ class PlayerViewModelTest {
             val q = queueFlow.value
             queueFlow.value = q.copy(failedItemReasons = q.failedItemReasons + (itemId to reason))
         }
+        override fun clearItemFailed(itemId: String) {
+            val q = queueFlow.value
+            queueFlow.value = q.copy(failedItemReasons = q.failedItemReasons - itemId)
+        }
         override fun setQueue(items: List<VideoItem>, startIndex: Int) = error("unused")
         override fun enqueue(item: VideoItem) = error("unused")
         override fun removeAt(index: Int) = error("unused")
@@ -203,13 +207,14 @@ class PlayerViewModelTest {
             vm.retryPlayback()
             runCurrent()
             assertNull(vm.uiState.value.playback.errorMessage)
+            assertNull(vm.uiState.value.queue.failedItemReasons[videos[index].id])
             assertEquals(videos[index], vm.uiState.value.playback.currentItem)
             engine.stateFlow.value = failed
             runCurrent()
             vm.playNext()
             runCurrent()
             assertEquals(videos[index + 1], vm.uiState.value.queue.currentItem)
-            assertEquals(message, vm.uiState.value.queue.failedItemReasons[videos[index].id])
+            assertNull(vm.uiState.value.queue.failedItemReasons[videos[index].id])
             assertNull(vm.uiState.value.playback.errorMessage)
         }
     }

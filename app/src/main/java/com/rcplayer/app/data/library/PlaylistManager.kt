@@ -88,5 +88,14 @@ class PlaylistManager(
         }
     }
 
+    override fun clearItemFailed(itemId: String) {
+        synchronized(lock) {
+            val old = queue.value
+            if (itemId in old.failedItemReasons) {
+                queue.value = old.copy(failedItemReasons = old.failedItemReasons - itemId)
+            }
+        }
+    }
+
     override fun peekNext() = queue.value.nextItem
 }

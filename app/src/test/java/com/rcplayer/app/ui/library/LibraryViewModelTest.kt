@@ -50,6 +50,7 @@ internal class TestPlaylist : PlaylistController {
     override fun previous() = error("unused")
     override fun selectIndex(index: Int) = error("unused")
     override fun markItemFailed(itemId: String, reason: String) = error("unused")
+    override fun clearItemFailed(itemId: String) = error("unused")
     override fun peekNext() = queueFlow.value.nextItem
 }
 

@@ -150,6 +150,7 @@ interface PlaylistController {
     fun previous(): VideoItem?
     fun selectIndex(index: Int): VideoItem?
     fun markItemFailed(itemId: String, reason: String)
+    fun clearItemFailed(itemId: String)
     fun peekNext(): VideoItem?
 }
 

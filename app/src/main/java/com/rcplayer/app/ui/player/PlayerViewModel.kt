@@ -53,10 +53,17 @@ class PlayerViewModel(
                 val id = playback.currentItem?.id
                 val reason = playback.errorMessage
                 val queue = playlistController.queueFlow.value
+                val previousId = state.value.playback.currentItem?.id
+                if (previousId != null && previousId != id && previousId in queue.failedItemReasons) {
+                    playlistController.clearItemFailed(previousId)
+                }
                 if (id != null && reason != null && queue.currentItem?.id == id &&
                     queue.failedItemReasons[id] != reason
                 ) {
                     playlistController.markItemFailed(id, reason)
+                } else if (id != null && reason == null && id in queue.failedItemReasons) {
+                    // Retry or selecting a previously failed item removes the stale row warning.
+                    playlistController.clearItemFailed(id)
                 }
                 val shouldFinishEndOfVideoTimer = state.value.sleepTimerEndOfVideo && (
                     playback.currentItem?.id != state.value.playback.currentItem?.id ||

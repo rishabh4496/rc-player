@@ -83,6 +83,9 @@ internal class MpvMultiPassShaderProgram(
     private val textures = mutableMapOf<String, GlTexture>()
     private val vao = IntArray(1)
     private val vbo = IntArray(1)
+    // drawFrame is serialized on Media3's GL thread, so these query buffers can be reused.
+    private val viewportState = IntArray(4)
+    private val integerState = IntArray(1)
     private lateinit var input: Size
     private lateinit var output: Size
     private lateinit var blend: GlProgramHandle
@@ -146,7 +149,7 @@ internal class MpvMultiPassShaderProgram(
     override fun drawFrame(inputTexId: Int, presentationTimeUs: Long) {
         checked {
             val savedFbo = integer(GL_FRAMEBUFFER_BINDING)
-            val savedViewport = IntArray(4).also { glGetIntegerv(GL_VIEWPORT, it, 0) }
+            glGetIntegerv(GL_VIEWPORT, viewportState, 0)
             val savedActiveTex = integer(GL_ACTIVE_TEXTURE)
             val original = GlTexture(inputTexId, input.width, input.height)
             val destination = GlTexture(0, output.width, output.height, savedFbo)
@@ -186,7 +189,7 @@ internal class MpvMultiPassShaderProgram(
             } finally {
                 unbindTextureUnits(maxUsedUnits)
                 glBindFramebuffer(GL_FRAMEBUFFER, savedFbo)
-                glViewport(savedViewport[0], savedViewport[1], savedViewport[2], savedViewport[3])
+                glViewport(viewportState[0], viewportState[1], viewportState[2], viewportState[3])
                 glBindVertexArray(0)
                 glActiveTexture(savedActiveTex)
                 glUseProgram(0)
@@ -294,7 +297,10 @@ internal class MpvMultiPassShaderProgram(
         return program
     }
 
-    private fun integer(key: Int): Int = IntArray(1).also { glGetIntegerv(key, it, 0) }[0]
+    private fun integer(key: Int): Int {
+        glGetIntegerv(key, integerState, 0)
+        return integerState[0]
+    }
 
     private fun clearTargets() {
         for (target in targets) {

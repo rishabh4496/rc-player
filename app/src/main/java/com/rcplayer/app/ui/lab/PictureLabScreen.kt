@@ -2,8 +2,6 @@ package com.rcplayer.app.ui.lab
 
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.selection.selectable
@@ -801,21 +799,18 @@ private fun AiModelRow(
     val spec = status.spec
     val runtimeSize = if (spec.runtime == AiModelRuntime.NCNN) String.format(java.util.Locale.ROOT, "%.2f MiB weights", spec.totalArtifactBytes / (1024.0 * 1024.0)) else "${(spec.sizeBytes / 1024L).coerceAtLeast(1L)} KB shader"
     val runtimeLabel = if (spec.runtime == AiModelRuntime.NCNN) "NCNN inference" else "GPU shader"
-    val rowBackground by animateColorAsState(
-        targetValue = (if (isSelected) p.cardElevated else p.card).copy(alpha = s.cardAlpha),
-        animationSpec = tween(180),
-        label = "aiModelBackground",
-    )
-    val rowBorder by animateColorAsState(
-        targetValue = if (isSelected) p.accent else p.border,
-        animationSpec = tween(180),
-        label = "aiModelBorder",
-    )
-    val animatedProgress by animateFloatAsState(
-        targetValue = status.downloadProgress.coerceIn(0f, 1f),
-        animationSpec = tween(180),
-        label = "aiModelDownloadProgress",
-    )
+    // Keep offscreen catalog rows cheap to compose. Animate progress only while a download is active.
+    val animatedProgress = if (status.installState == AiModelInstallState.DOWNLOADING) {
+        animateFloatAsState(
+            targetValue = status.downloadProgress.coerceIn(0f, 1f),
+            animationSpec = tween(180),
+            label = "aiModelDownloadProgress",
+        ).value
+    } else {
+        status.downloadProgress.coerceIn(0f, 1f)
+    }
+    val rowBackground = (if (isSelected) p.cardElevated else p.card).copy(alpha = s.cardAlpha)
+    val rowBorder = if (isSelected) p.accent else p.border
     val rowModifier = Modifier
         .fillMaxWidth()
         .clip(shape)
@@ -827,7 +822,7 @@ private fun AiModelRow(
         }
         .padding(horizontal = 12.dp, vertical = 8.dp)
 
-    Column(rowModifier.animateContentSize(tween(180)), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(rowModifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (status.isInstalled) {
                 RadioButton(isSelected, null, colors = RadioButtonDefaults.colors(p.accent, p.textMuted))
