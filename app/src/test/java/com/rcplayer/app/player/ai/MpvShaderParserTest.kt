@@ -5,6 +5,21 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MpvShaderParserTest {
+    @Test fun parsesOfficialNnedi3Nns16IntoFourPassTwoTimesLumaShader() {
+        val source = javaClass.getResourceAsStream("/com/rcplayer/app/player/ai/nnedi3-nns16-win8x6.hook")!!
+            .bufferedReader()
+            .use { it.readText() }
+        val shader = MpvShaderParser.parse(source)
+
+        assertEquals(AiHookTarget.LUMA, shader.hookTarget)
+        assertEquals(4, shader.passes.size)
+        assertEquals(2, shader.outputWidthScale)
+        assertEquals(2, shader.outputHeightScale)
+        assertEquals(-0.5f, shader.outputOffsetX)
+        assertEquals(-0.5f, shader.outputOffsetY)
+        assertTrue(shader.passes.any { it.glEs300FragmentSource.contains("#define HOOKED_texOff LUMA_texOff") })
+    }
+
     @Test fun animeDescriptionsStayWithFollowingHookAndMainCanBeReplaced() {
         val shader = MpvShaderParser.parse("""
             //!DESC First

@@ -700,7 +700,7 @@ private fun AiPanel(settings: PlayerSettings, ai: AiEnhancementUiState, vm: Pict
             Tag("${ai.installedModels.size}/${ai.models.size} INSTALLED", p.accent)
         }
         Text(
-            "Anime4K, FSRCNNX, and FSRCNN-s run as GPU GLSL shaders. Real-ESRGAN AnimeVideo-v3 and Real-CUGAN use genuine NCNN weights. NCNN inference runs in the background; if it falls behind, AI pauses and original frames stay visible. GPU readback can briefly stall. AI enhancement is SDR-only.",
+            "Anime4K, FSRCNNX, FSRCNN-s, and NNEDI3 NNS16 run as GPU GLSL shaders. Real-ESRGAN AnimeVideo-v3 and Real-CUGAN use genuine NCNN weights. NCNN inference runs in the background; if it falls behind, AI pauses and original frames stay visible. GPU readback can briefly stall. AI enhancement is SDR-only.",
             color = p.textMuted,
             fontSize = 11.5.sp,
             lineHeight = 15.sp,

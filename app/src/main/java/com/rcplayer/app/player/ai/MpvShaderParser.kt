@@ -29,7 +29,7 @@ data class ParsedMpvShader(
 
 object MpvShaderParser {
     private val identifier = Regex("[A-Za-z_][A-Za-z0-9_]*")
-    private val doubleScale = Regex("""(?:^|\s)2(?:\.0+)?\s+\*""")
+    private val doubleScale = Regex("""(?:^|\s)2(?:\.0+)?(?:\s+\*|\s+HOOKED\.[wh]\s+\*)""")
     private val hookFunction = Regex("""\bvec4\s+hook\s*\(\s*(?:void)?\s*\)\s*\{""")
     private val directive = Regex("""//!([A-Z]+)(?:\s+(.*))?""")
 
@@ -76,15 +76,30 @@ object MpvShaderParser {
         }
         val target = passes.first().hookTarget
         require(passes.all { it.hookTarget == target }) { "Mixed hook targets are unsupported" }
+        var hookedWidthScale = 1
+        var hookedHeightScale = 1
+        val resolvedPasses = passes.map { pass ->
+            val widthScale = hookedWidthScale * pass.widthScale
+            val heightScale = hookedHeightScale * pass.heightScale
+            require(widthScale in 1..2 && heightScale in 1..2) {
+                "Only exact 1x or 2x neural scaling is supported in pass ${pass.index}"
+            }
+            val resolved = pass.copy(widthScale = widthScale, heightScale = heightScale)
+            if (resolved.saveAs == target.name) {
+                hookedWidthScale = widthScale
+                hookedHeightScale = heightScale
+            }
+            resolved
+        }
         val available = mutableSetOf("MAIN", target.name)
-        for (pass in passes) {
+        for (pass in resolvedPasses) {
             for (name in pass.binds) {
                 require(name in available) { "Unknown texture $name in pass ${pass.index}" }
             }
             available.add(pass.saveAs)
         }
-        val output = passes.lastOrNull { it.saveAs == target.name } ?: passes.last()
-        val (outputOffsetX, outputOffsetY) = passes
+        val output = resolvedPasses.lastOrNull { it.saveAs == target.name } ?: resolvedPasses.last()
+        val (outputOffsetX, outputOffsetY) = resolvedPasses
             .filter { it.saveAs == target.name }
             .fold(0f to 0f) { (x, y), pass ->
                 (x + pass.offsetX) to (y + pass.offsetY)
@@ -92,7 +107,7 @@ object MpvShaderParser {
         return ParsedMpvShader(
             target,
             maxOf(output.widthScale, output.heightScale),
-            passes,
+            resolvedPasses,
             output.widthScale,
             output.heightScale,
             outputOffsetX,

@@ -10,14 +10,14 @@ class CoreContractsSmokeTest {
 
     @Test
     fun aiCatalogHasPinnedVerifiedModelsAndStartsUninstalled() {
-        assertEquals(15, AiModelCatalog.models.size)
+        assertEquals(16, AiModelCatalog.models.size)
         assertTrue(AiModelCatalog.models.all { it.downloadUrl.startsWith("https://") })
         assertTrue(AiModelCatalog.models.all { it.sha256.matches(Regex("[0-9a-f]{64}")) })
         assertTrue(AiModelCatalog.models.all { it.sizeBytes > 0L })
         assertEquals(AiModelCatalog.models.size, AiModelCatalog.models.map { it.id }.distinct().size)
         assertEquals(AiModelCatalog.models.size, AiModelCatalog.models.map { it.fileName }.distinct().size)
         assertTrue(AiModelCatalog.models.filter { it.runtime == AiModelRuntime.GLSL_SHADER }.all {
-            it.fileName.endsWith(".glsl") && it.additionalArtifacts.isEmpty()
+            (it.fileName.endsWith(".glsl") || it.fileName.endsWith(".hook")) && it.additionalArtifacts.isEmpty()
         })
         assertTrue(AiModelCatalog.models.all { model ->
             model.downloadUrl.endsWith("/${model.fileName}") &&
@@ -37,6 +37,10 @@ class CoreContractsSmokeTest {
         assertEquals("FSRCNN_x2_r2_8-0-2.glsl", fsrcnnS.fileName)
         assertEquals("GPL-3.0", fsrcnnS.license)
         assertEquals(58_882L, fsrcnnS.sizeBytes)
+        val nnedi3 = AiModelCatalog.models.single { it.id == "nnedi3_nns16_win8x6_x2" }
+        assertEquals("LGPL-3.0", nnedi3.license)
+        assertEquals(48_421L, nnedi3.sizeBytes)
+        assertEquals("cf0b9febc11d172b4db97a5159c4dc7d4316f4bca64e028516e951e07f5b9ae8", nnedi3.sha256)
         assertEquals(
             "bf086c1738d0d1d222bb327c0881383b4e4df5e0e719402152925a9aa3f3d213",
             fsrcnnS.sha256,

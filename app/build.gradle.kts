@@ -59,8 +59,8 @@ android {
         applicationId = "com.rcplayer.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 17
-        versionName = "0.5.1-beta12"
+        versionCode = 18
+        versionName = "0.5.1-beta13"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

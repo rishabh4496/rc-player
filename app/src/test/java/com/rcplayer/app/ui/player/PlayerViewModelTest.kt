@@ -142,11 +142,17 @@ class PlayerViewModelTest {
         override fun release() = error("unused")
     }
     private val requests = mutableListOf<Long>()
+    private val cancelledRequests = mutableListOf<Long>()
     private val frames = object : ThumbnailProvider {
         override suspend fun getThumbnail(item: VideoItem) = item.id.toByteArray()
         override suspend fun getScrubFrame(item: VideoItem, positionMs: Long): ByteArray {
             requests += positionMs
-            delay(50)
+            try {
+                delay(50)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                cancelledRequests += positionMs
+                throw cancelled
+            }
             return byteArrayOf(positionMs.toByte())
         }
         override fun clear() = Unit
@@ -285,6 +291,23 @@ class PlayerViewModelTest {
         assertTrue(requests.isEmpty())
         assertNull(vm.uiState.value.scrubPreviewBytes)
         assertEquals(40L, vm.uiState.value.scrubPositionMs)
+    }
+
+    @Test fun newerScrubPreviewCancelsObsoleteFrameExtraction() = runTest {
+        val vm = player()
+        vm.onScrubPreview(10)
+        runCurrent()
+        assertEquals(listOf(10L), requests)
+
+        advanceTimeBy(10)
+        vm.onScrubPreview(30)
+        runCurrent()
+        assertEquals(listOf(10L, 30L), requests)
+        assertEquals(listOf(10L), cancelledRequests)
+
+        advanceTimeBy(50)
+        runCurrent()
+        assertArrayEquals(byteArrayOf(30), vm.uiState.value.scrubPreviewBytes)
     }
 
     @Test fun sleepTimerCountsDownAndPausesPlayback() = runTest {

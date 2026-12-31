@@ -140,7 +140,7 @@ class PlayerViewModel(
                 .distinctUntilChanged().collectLatest { item ->
                     if (item == null) return@collectLatest
                     // Finish a frame during a continuous drag, skipping intermediate positions.
-                    state.map { it.scrubPositionMs }.filterNotNull().distinctUntilChanged().collect { position ->
+                    state.map { it.scrubPositionMs }.filterNotNull().distinctUntilChanged().collectLatest { position ->
                         val bytes = optionalImage { thumbnailProvider.getScrubFrame(item, position) }
                         state.update {
                             if (it.playback.currentItem == item && it.scrubPreviewEnabled && it.scrubPositionMs != null)

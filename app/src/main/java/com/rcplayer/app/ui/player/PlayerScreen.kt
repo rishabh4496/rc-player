@@ -191,6 +191,8 @@ fun PlayerScreen(
 @Composable
 private fun Video(exo: ExoPlayer?, mode: ResizeMode, subtitleStyle: SubtitleStyleConfig) {
     BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        val outputResizeMode = remember(mode) { playerViewResizeMode(mode) }
+        val subtitleStyleApplication = remember { SubtitleStyleApplication() }
         val cinema = mode == ResizeMode.CINEMA_21_9
         val cinemaRatio = 21f / 9f
         val playerModifier = if (cinema) {
@@ -207,24 +209,48 @@ private fun Video(exo: ExoPlayer?, mode: ResizeMode, subtitleStyle: SubtitleStyl
             },
             onRelease = { it.player = null },
             update = { view ->
-                if (view.player !== exo) view.player = exo
-                view.resizeMode = playerViewResizeMode(mode)
-                view.subtitleView?.apply {
-                    setFixedTextSize(TypedValue.COMPLEX_UNIT_SP, subtitleStyle.sizePreset.textSizeSp)
-                    setStyle(
-                        CaptionStyleCompat(
-                            subtitleStyle.textColorArgb.toInt(),
-                            PlatformColor.argb((subtitleStyle.backgroundOpacity * 255).roundToInt(), 0, 0, 0),
-                            PlatformColor.TRANSPARENT,
-                            if (subtitleStyle.edgeOutline) CaptionStyleCompat.EDGE_TYPE_OUTLINE else CaptionStyleCompat.EDGE_TYPE_NONE,
-                            subtitleStyle.textColorArgb.toInt(),
-                            null,
-                        ),
-                    )
-                    setBottomPaddingFraction(subtitleStyle.bottomPaddingFraction)
+                if (view.player !== exo) {
+                    view.player = exo
+                    subtitleStyleApplication.clear()
+                }
+                if (view.resizeMode != outputResizeMode) view.resizeMode = outputResizeMode
+                view.subtitleView?.let { subtitles ->
+                    if (subtitleStyleApplication.needsApply(subtitles, subtitleStyle)) {
+                        subtitles.setFixedTextSize(TypedValue.COMPLEX_UNIT_SP, subtitleStyle.sizePreset.textSizeSp)
+                        subtitles.setStyle(
+                            CaptionStyleCompat(
+                                subtitleStyle.textColorArgb.toInt(),
+                                PlatformColor.argb((subtitleStyle.backgroundOpacity * 255).roundToInt(), 0, 0, 0),
+                                PlatformColor.TRANSPARENT,
+                                if (subtitleStyle.edgeOutline) CaptionStyleCompat.EDGE_TYPE_OUTLINE else CaptionStyleCompat.EDGE_TYPE_NONE,
+                                subtitleStyle.textColorArgb.toInt(),
+                                null,
+                            ),
+                        )
+                        subtitles.setBottomPaddingFraction(subtitleStyle.bottomPaddingFraction)
+                        subtitleStyleApplication.markApplied(subtitles, subtitleStyle)
+                    }
                 }
             },
         )
+    }
+}
+
+private class SubtitleStyleApplication {
+    private var appliedView: androidx.media3.ui.SubtitleView? = null
+    private var appliedStyle: SubtitleStyleConfig? = null
+
+    fun needsApply(view: androidx.media3.ui.SubtitleView, style: SubtitleStyleConfig) =
+        appliedView !== view || appliedStyle != style
+
+    fun markApplied(view: androidx.media3.ui.SubtitleView, style: SubtitleStyleConfig) {
+        appliedView = view
+        appliedStyle = style
+    }
+
+    fun clear() {
+        appliedView = null
+        appliedStyle = null
     }
 }
 
@@ -1320,7 +1346,7 @@ private fun LivePanel(
                         }
                         if (state.installedAiModels.isEmpty()) {
                             Text(
-                                "No AI models downloaded yet. Install Anime4K / FSRCNN shaders or the Real-ESRGAN and Real-CUGAN NCNN models in Settings.",
+                                "No AI models downloaded yet. Install Anime4K, FSRCNN, or NNEDI3 shaders or the Real-ESRGAN and Real-CUGAN NCNN models in Settings.",
                                 color = p.textMuted,
                                 fontSize = 12.sp,
                                 modifier = Modifier.padding(vertical = 8.dp),
