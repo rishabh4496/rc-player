@@ -10,7 +10,7 @@ class CoreContractsSmokeTest {
 
     @Test
     fun aiCatalogHasPinnedVerifiedModelsAndStartsUninstalled() {
-        assertEquals(16, AiModelCatalog.models.size)
+        assertEquals(18, AiModelCatalog.models.size)
         assertTrue(AiModelCatalog.models.all { it.downloadUrl.startsWith("https://") })
         assertTrue(AiModelCatalog.models.all { it.sha256.matches(Regex("[0-9a-f]{64}")) })
         assertTrue(AiModelCatalog.models.all { it.sizeBytes > 0L })
@@ -33,6 +33,16 @@ class CoreContractsSmokeTest {
         // The heavier packs are real 10-25 pass shaders and must remain part of the catalog.
         assertTrue(anime4k.any { it.sizeBytes > 100_000L })
         assertTrue(anime4k.any { it.sizeBytes > 200_000L })
+        val animeDenoiseS = AiModelCatalog.models.single { it.id == "anime4k_upscale_denoise_cnn_x2_s" }
+        assertEquals("Anime4K_Upscale_Denoise_CNN_x2_S.glsl", animeDenoiseS.fileName)
+        assertEquals(18_667L, animeDenoiseS.sizeBytes)
+        assertEquals("1a45ad3aa20d8368399f2fd46791deed957c2fd0a4afd131cc92516827abab93", animeDenoiseS.sha256)
+        assertEquals(2, animeDenoiseS.scaleFactor)
+        val animeRestoreSoftM = AiModelCatalog.models.single { it.id == "anime4k_restore_cnn_soft_m" }
+        assertEquals("Anime4K_Restore_CNN_Soft_M.glsl", animeRestoreSoftM.fileName)
+        assertEquals(36_016L, animeRestoreSoftM.sizeBytes)
+        assertEquals("a78a2c76898e08e09e442a9628c64208c26e8e15789649b8755223f009794c02", animeRestoreSoftM.sha256)
+        assertEquals(1, animeRestoreSoftM.scaleFactor)
         val fsrcnnS = AiModelCatalog.models.single { it.id == "fsrcnn_s_x2_fast" }
         assertEquals("FSRCNN_x2_r2_8-0-2.glsl", fsrcnnS.fileName)
         assertEquals("GPL-3.0", fsrcnnS.license)

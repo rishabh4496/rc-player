@@ -5,6 +5,33 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MpvShaderParserTest {
+    @Test fun parsesOfficialAnime4KRestoreSoftMAndUpscaleDenoiseSShaders() {
+        fun fixture(name: String) = javaClass.getResourceAsStream("/com/rcplayer/app/player/ai/$name")!!
+            .bufferedReader()
+            .use { it.readText() }
+
+        val restore = MpvShaderParser.parse(fixture("Anime4K_Restore_CNN_Soft_M.glsl"))
+        assertEquals(AiHookTarget.MAIN, restore.hookTarget)
+        assertEquals(8, restore.passes.size)
+        assertEquals(1, restore.outputScaleFactor)
+        assertEquals(1, restore.outputWidthScale)
+        assertEquals(1, restore.outputHeightScale)
+        assertEquals(
+            225L * 1024 * 1024,
+            MpvShaderParser.estimateIntermediateAllocationBytes(2560, 1440, restore),
+        )
+        assertThrows(IllegalArgumentException::class.java) {
+            MpvShaderParser.estimateIntermediateAllocationBytes(3840, 2160, restore)
+        }
+
+        val upscaleDenoise = MpvShaderParser.parse(fixture("Anime4K_Upscale_Denoise_CNN_x2_S.glsl"))
+        assertEquals(AiHookTarget.MAIN, upscaleDenoise.hookTarget)
+        assertEquals(5, upscaleDenoise.passes.size)
+        assertEquals(2, upscaleDenoise.outputScaleFactor)
+        assertEquals(2, upscaleDenoise.outputWidthScale)
+        assertEquals(2, upscaleDenoise.outputHeightScale)
+    }
+
     @Test fun parsesOfficialNnedi3Nns16IntoFourPassTwoTimesLumaShader() {
         val source = javaClass.getResourceAsStream("/com/rcplayer/app/player/ai/nnedi3-nns16-win8x6.hook")!!
             .bufferedReader()
