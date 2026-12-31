@@ -9,6 +9,7 @@ import androidx.media3.common.VideoFrameProcessingException
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.BaseGlShaderProgram
 import com.rcplayer.app.core.model.AiModelCatalog
+import com.rcplayer.app.core.model.AiModelRuntime
 import com.rcplayer.app.core.model.DecoderMode
 import com.rcplayer.app.core.model.DeviceHdrCapabilities
 import com.rcplayer.app.core.model.HdrFormat
@@ -30,6 +31,15 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RcPlaybackEngineStateTest {
+    @Test fun changingStrengthDoesNotHidePausedNcnnInferenceWarning() {
+        val model = AiModelCatalog.models.first { it.runtime == AiModelRuntime.NCNN }
+        val files = listOf("model.param", "model.bin")
+
+        assertTrue(shouldRetainAiSlowPause(true, model, model.id, files, files))
+        assertFalse(shouldRetainAiSlowPause(true, model, model.id, files, listOf("other.param", "other.bin")))
+        assertFalse(shouldRetainAiSlowPause(false, model, model.id, files, files))
+    }
+
     @Test fun onlySmbUsesShareFactory() {
         val smb = DataSource.Factory { error("Unexpected open") }
         val default = DataSource.Factory { error("Unexpected open") }

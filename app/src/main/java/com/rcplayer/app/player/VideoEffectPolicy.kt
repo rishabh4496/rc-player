@@ -1,5 +1,7 @@
 package com.rcplayer.app.player
 
+import com.rcplayer.app.core.model.AiModelRuntime
+import com.rcplayer.app.core.model.AiModelSpec
 import com.rcplayer.app.core.model.HdrFormat
 
 /** Effect-list shape. Numeric controls are deliberately excluded because their providers are read per frame. */
@@ -38,3 +40,15 @@ object VideoEffectPolicy {
 
     fun needsRebuild(previous: VideoEffectPlan, next: VideoEffectPlan): Boolean = previous != next
 }
+
+/** Keep the NCNN pause visible until a different model or a playback retry can resume inference. */
+internal fun shouldRetainAiSlowPause(
+    slowPauseIsActive: Boolean,
+    model: AiModelSpec?,
+    requestedModelId: String?,
+    modelFiles: List<String>,
+    requestedModelFiles: List<String>,
+): Boolean = slowPauseIsActive &&
+    model?.runtime == AiModelRuntime.NCNN &&
+    model.id == requestedModelId &&
+    modelFiles == requestedModelFiles

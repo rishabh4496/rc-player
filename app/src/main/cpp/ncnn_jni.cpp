@@ -3,6 +3,8 @@
 #include <net.h>
 #include <gpu.h>
 
+#include "ncnn_tile_geometry.h"
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -114,10 +116,20 @@ bool process_frame(
             const int center_height = center_y1 - y;
             const int source_x0 = engine.output_crop > 0 ? x - tile_padding : std::max(0, x - tile_padding);
             const int source_y0 = engine.output_crop > 0 ? y - tile_padding : std::max(0, y - tile_padding);
-            const int source_x1 = engine.output_crop > 0 ? center_x1 + tile_padding : std::min(width, center_x1 + tile_padding);
-            const int source_y1 = engine.output_crop > 0 ? center_y1 + tile_padding : std::min(height, center_y1 + tile_padding);
-            const int source_width = source_x1 - source_x0;
-            const int source_height = source_y1 - source_y0;
+            const int unaligned_source_x1 = engine.output_crop > 0
+                ? center_x1 + tile_padding
+                : std::min(width, center_x1 + tile_padding);
+            const int unaligned_source_y1 = engine.output_crop > 0
+                ? center_y1 + tile_padding
+                : std::min(height, center_y1 + tile_padding);
+            const int unaligned_source_width = unaligned_source_x1 - source_x0;
+            const int unaligned_source_height = unaligned_source_y1 - source_y0;
+            const int source_width = engine.output_crop > 0
+                ? rcplayer::alignNcnnInputDimension(unaligned_source_width, scale)
+                : unaligned_source_width;
+            const int source_height = engine.output_crop > 0
+                ? rcplayer::alignNcnnInputDimension(unaligned_source_height, scale)
+                : unaligned_source_height;
 
             ncnn::Mat tile;
             if (engine.output_crop > 0) {

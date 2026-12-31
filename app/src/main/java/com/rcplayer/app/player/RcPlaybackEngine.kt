@@ -914,8 +914,15 @@ class RcPlaybackEngine(
         modelFiles: List<String>,
         strengthPercent: Int,
     ) {
+        val keepSlowPauseVisible = shouldRetainAiSlowPause(
+            slowPauseIsActive = aiErrorMessage?.contains("slower than playback") == true,
+            model = model,
+            requestedModelId = requestedAiModel?.id,
+            modelFiles = modelFiles,
+            requestedModelFiles = requestedNativeModelFiles,
+        )
         aiStrength.set(strengthPercent.coerceIn(0, 100) / 100f)
-        aiErrorMessage = null
+        if (!keepSlowPauseVisible) aiErrorMessage = null
         if (model == null) {
             requestedAiModel = null
             parsedAiShader = null
