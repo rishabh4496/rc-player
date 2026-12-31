@@ -11,6 +11,8 @@ data class MpvShaderPass(
     val widthScale: Int,
     val heightScale: Int,
     val components: Int,
+    val offsetX: Float,
+    val offsetY: Float,
     val rawBody: String,
     val glEs300FragmentSource: String,
 )
@@ -21,6 +23,8 @@ data class ParsedMpvShader(
     val passes: List<MpvShaderPass>,
     val outputWidthScale: Int = outputScaleFactor,
     val outputHeightScale: Int = outputScaleFactor,
+    val outputOffsetX: Float = 0f,
+    val outputOffsetY: Float = 0f,
 )
 
 object MpvShaderParser {
@@ -42,10 +46,20 @@ object MpvShaderParser {
             val fields = headers.subList(start, end).filterNotNull().groupBy({ it[1] }, { it[2] })
             fun value(key: String) = fields[key]?.last()
             fun scale(key: String) = if (doubleScale.containsMatchIn(value(key).orEmpty())) 2 else 1
+            fun offset(): Pair<Float, Float> = value("OFFSET")?.let { directive ->
+                val parts = directive.trim().split(Regex("\\s+"))
+                require(parts.size == 2) { "Unsupported //!OFFSET in pass $index" }
+                val x = parts[0].toFloatOrNull()?.takeIf { it.isFinite() }
+                    ?: throw IllegalArgumentException("Invalid //!OFFSET in pass $index")
+                val y = parts[1].toFloatOrNull()?.takeIf { it.isFinite() }
+                    ?: throw IllegalArgumentException("Invalid //!OFFSET in pass $index")
+                x to y
+            } ?: (0f to 0f)
             val hook = AiHookTarget.valueOf(fields.getValue("HOOK").single())
             val save = value("SAVE") ?: hook.name
             val components = value("COMPONENTS")?.toInt() ?: 4
             require(components in 1..4) { "Invalid COMPONENTS in pass $index" }
+            val outputOffset = offset()
             val body = (start until end).filter { headers[it] == null }.joinToString("\n") { lines[it] }.trim()
             require(hookFunction.containsMatchIn(body)) { "Missing vec4 hook() in pass $index" }
 
@@ -55,7 +69,8 @@ object MpvShaderParser {
             require(identifier.matches(save) && binds.all(identifier::matches)) { "Invalid texture name in pass $index" }
             MpvShaderPass(
                 index, value("DESC").orEmpty(), hook, binds.toList(), save,
-                scale("WIDTH"), scale("HEIGHT"), components, body,
+                scale("WIDTH"), scale("HEIGHT"), components,
+                outputOffset.first, outputOffset.second, body,
                 fragmentSource(binds, hook.name, alias, body),
             )
         }
@@ -69,12 +84,19 @@ object MpvShaderParser {
             available.add(pass.saveAs)
         }
         val output = passes.lastOrNull { it.saveAs == target.name } ?: passes.last()
+        val (outputOffsetX, outputOffsetY) = passes
+            .filter { it.saveAs == target.name }
+            .fold(0f to 0f) { (x, y), pass ->
+                (x + pass.offsetX) to (y + pass.offsetY)
+            }
         return ParsedMpvShader(
             target,
             maxOf(output.widthScale, output.heightScale),
             passes,
             output.widthScale,
             output.heightScale,
+            outputOffsetX,
+            outputOffsetY,
         )
     }
 

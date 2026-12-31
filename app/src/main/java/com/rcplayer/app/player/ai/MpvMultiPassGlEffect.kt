@@ -184,6 +184,7 @@ internal class MpvMultiPassShaderProgram(
                     glUniform1f(location("uStrength"), strengthProvider().coerceIn(0f, 1f))
                     glUniform1f(location("uSplit"), splitProvider().let { if (it.isFinite()) it.coerceIn(0f, 1f) else 0f })
                     glUniform1f(location("uOutputWidth"), output.width.toFloat())
+                    glUniform2f(location("uOutputOffset"), shader.outputOffsetX, shader.outputOffsetY)
                 }
                 GlUtil.checkGlError()
             } finally {
@@ -363,12 +364,14 @@ uniform sampler2D uEnhancedLuma;
 uniform float uStrength;
 uniform float uSplit;
 uniform float uOutputWidth;
+uniform vec2 uOutputOffset;
 void main() {
     vec3 orig = texture(uOrig, vTexCoord).rgb;
     float y = dot(orig, weights);
     float cb = (orig.b - y) / 1.8556;
     float cr = (orig.r - y) / 1.5748;
-    float yHi = texture(uEnhancedLuma, vTexCoord).r;
+    vec2 enhancedCoord = vTexCoord - uOutputOffset / vec2(textureSize(uEnhancedLuma, 0));
+    float yHi = texture(uEnhancedLuma, enhancedCoord).r;
     vec3 rgb = vec3(yHi + 1.5748 * cr, yHi - 0.187324 * cb - 0.468124 * cr, yHi + 1.8556 * cb);
     vec3 result = vTexCoord.x < uSplit ? orig : mix(orig, clamp(rgb, 0.0, 1.0), uStrength);
     if (uSplit > 0.0 && abs(vTexCoord.x - uSplit) <= 1.5 / uOutputWidth) {
@@ -384,9 +387,11 @@ uniform sampler2D uEnhancedMain;
 uniform float uStrength;
 uniform float uSplit;
 uniform float uOutputWidth;
+uniform vec2 uOutputOffset;
 void main() {
     vec3 orig = texture(uOrig, vTexCoord).rgb;
-    vec3 enhanced = texture(uEnhancedMain, vTexCoord).rgb;
+    vec2 enhancedCoord = vTexCoord - uOutputOffset / vec2(textureSize(uEnhancedMain, 0));
+    vec3 enhanced = texture(uEnhancedMain, enhancedCoord).rgb;
     vec3 result = vTexCoord.x < uSplit ? orig : mix(orig, clamp(enhanced, 0.0, 1.0), uStrength);
     if (uSplit > 0.0 && abs(vTexCoord.x - uSplit) <= 1.5 / uOutputWidth) {
         float line = dot(result, weights) > 0.5 ? 0.0 : 1.0;

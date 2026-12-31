@@ -30,7 +30,7 @@ Native Android video player built with **Kotlin**, **Jetpack Compose**, **Androi
 - **Adaptive Screen Ratios & Multi-Form-Factor Support:**
   - 5 player aspect/resize modes (`Fit`, `Fill`, `Zoom`, `21:9`, `Stretch`), display-cutout short-edges fullscreen (`LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES`), portrait & immersive landscape player, and responsive grid/rail/side-by-side layouts tuned for **Galaxy S26 Ultra**, **Nothing Phone (2)**, **Galaxy Z Fold / Flip**, **Xiaomi Pad 7 / Pad 8**, **Redmi Pad**, **Realme Pad**, **Lenovo Tab**, **OnePlus Pad Go**, and **Galaxy Tab**.
 - **Android AI Enhancement:** Download hash-verified models on demand in **Settings → AI Enhancement Models**.
-  - Anime4K and FSRCNNX GLSL shaders use the existing OpenGL ES 3.0 SDR playback path.
+  - Anime4K, FSRCNNX, and FSRCNN-s GLSL shaders use the existing OpenGL ES 3.0 SDR playback path. FSRCNN-s is downloaded as the official 9-pass x2 shader (about 58 KiB); the FSRCNN-HQ 33-pass shader is withheld until mobile playback performance is validated.
   - Real-ESRGAN AnimeVideo-v3 x2 and Real-CUGAN x2 Conservative use genuine NCNN `.param` + `.bin` weights (about **1.19 MiB** and **2.46 MiB**) with the pinned Android Vulkan runtime and CPU fallback.
   - NCNN inference runs asynchronously with one frame in flight. If a result misses the playback cadence, AI pauses and decoded video continues; seek and item changes reset the inference state. It is SDR-only and is not described as real-time. GPU readback can still cause brief stalls.
   - See [the full model compatibility audit](docs/ai-model-compatibility.md) for why ArtCNN, CuNNy, other Real-ESRGAN checkpoint formats, temporal restorers, and interpolation models are not exposed as playable models.

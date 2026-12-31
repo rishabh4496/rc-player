@@ -10,7 +10,7 @@ class CoreContractsSmokeTest {
 
     @Test
     fun aiCatalogHasPinnedVerifiedModelsAndStartsUninstalled() {
-        assertEquals(14, AiModelCatalog.models.size)
+        assertEquals(15, AiModelCatalog.models.size)
         assertTrue(AiModelCatalog.models.all { it.downloadUrl.startsWith("https://") })
         assertTrue(AiModelCatalog.models.all { it.sha256.matches(Regex("[0-9a-f]{64}")) })
         assertTrue(AiModelCatalog.models.all { it.sizeBytes > 0L })
@@ -33,6 +33,16 @@ class CoreContractsSmokeTest {
         // The heavier packs are real 10-25 pass shaders and must remain part of the catalog.
         assertTrue(anime4k.any { it.sizeBytes > 100_000L })
         assertTrue(anime4k.any { it.sizeBytes > 200_000L })
+        val fsrcnnS = AiModelCatalog.models.single { it.id == "fsrcnn_s_x2_fast" }
+        assertEquals("FSRCNN_x2_r2_8-0-2.glsl", fsrcnnS.fileName)
+        assertEquals("GPL-3.0", fsrcnnS.license)
+        assertEquals(58_882L, fsrcnnS.sizeBytes)
+        assertEquals(
+            "bf086c1738d0d1d222bb327c0881383b4e4df5e0e719402152925a9aa3f3d213",
+            fsrcnnS.sha256,
+        )
+        assertEquals(AiHookTarget.LUMA, fsrcnnS.hookTarget)
+        assertEquals(2, fsrcnnS.scaleFactor)
         val ncnn = AiModelCatalog.models.filter { it.runtime == AiModelRuntime.NCNN }.associateBy { it.id }
         val animeVideo = ncnn.getValue("realesr_animevideov3_ncnn_x2")
         assertEquals(listOf("realesr-animevideov3-x2.param", "realesr-animevideov3-x2.bin"), animeVideo.artifacts.map { it.fileName })

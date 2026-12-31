@@ -117,6 +117,41 @@ class MpvShaderParserTest {
         assertEquals(3840 to 1080, MpvShaderParser.computeOutputDimensionsForScales(1920, 1080, 2, 1))
     }
 
+    @Test fun outputPixelOffsetsAccumulateOnlyWhenTheHookedTextureIsReplaced() {
+        val output = MpvShaderParser.parse("""
+            //!HOOK LUMA
+            //!BIND LUMA
+            //!OFFSET -0.5 -0.5
+            //!SAVE LUMA
+            vec4 hook() { return LUMA_tex(LUMA_pos); }
+            //!HOOK LUMA
+            //!BIND LUMA
+            //!WIDTH LUMA.w 2 *
+            //!HEIGHT LUMA.h 2 *
+            //!OFFSET -1.0 -1.0
+            //!SAVE LUMA
+            vec4 hook() { return LUMA_tex(LUMA_pos); }
+        """.trimIndent())
+
+        assertEquals(-1.5f, output.outputOffsetX)
+        assertEquals(-1.5f, output.outputOffsetY)
+
+        val intermediate = MpvShaderParser.parse("""
+            //!HOOK LUMA
+            //!BIND LUMA
+            //!OFFSET -1.0 -1.0
+            //!SAVE FEATURE
+            vec4 hook() { return LUMA_tex(LUMA_pos); }
+            //!HOOK LUMA
+            //!BIND FEATURE
+            //!SAVE LUMA
+            vec4 hook() { return FEATURE_tex(FEATURE_pos); }
+        """.trimIndent())
+
+        assertEquals(0f, intermediate.outputOffsetX)
+        assertEquals(0f, intermediate.outputOffsetY)
+    }
+
     @Test fun rejectsPassPlansWhoseLiveFloatTargetsExceedTheAllocationBudget() {
         val passCount = 25
         val source = buildString {

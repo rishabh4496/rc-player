@@ -1320,7 +1320,7 @@ private fun LivePanel(
                         }
                         if (state.installedAiModels.isEmpty()) {
                             Text(
-                                "No AI models downloaded yet. Install Anime4K / FSRCNNX shaders or the Real-ESRGAN and Real-CUGAN NCNN models in Settings.",
+                                "No AI models downloaded yet. Install Anime4K / FSRCNN shaders or the Real-ESRGAN and Real-CUGAN NCNN models in Settings.",
                                 color = p.textMuted,
                                 fontSize = 12.sp,
                                 modifier = Modifier.padding(vertical = 8.dp),
