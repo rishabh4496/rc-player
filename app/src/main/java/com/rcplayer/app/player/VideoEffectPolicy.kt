@@ -10,9 +10,10 @@ data class VideoEffectPlan(
     val attachEnhance: Boolean = false,
     val upscale: Boolean = false,
     val remaster: Boolean = false,
+    val attachComparison: Boolean = false,
 ) {
     val hasEffects: Boolean
-        get() = aiModelId != null || attachEnhance || remaster
+        get() = aiModelId != null || attachEnhance || remaster || attachComparison
 }
 
 object VideoEffectPolicy {
@@ -25,9 +26,10 @@ object VideoEffectPolicy {
         @Suppress("UNUSED_PARAMETER")
         comparisonDivider: Float,
         hdrRemasterEnabled: Boolean = false,
+        comparisonActive: Boolean = false,
     ): VideoEffectPlan {
         // Real HDR tracks stay untouched; the remaster only ever processes SDR tracks.
-        if (videoFormat != HdrFormat.SDR) return VideoEffectPlan()
+        if (videoFormat != HdrFormat.SDR) return VideoEffectPlan(attachComparison = comparisonActive)
         val remaster = hdrRemasterEnabled
         val attachEnhance = vividEnabled || sharpenEnabled || upscaleEnabled || remaster
         return VideoEffectPlan(
@@ -35,6 +37,7 @@ object VideoEffectPolicy {
             attachEnhance = attachEnhance,
             upscale = attachEnhance && upscaleEnabled,
             remaster = remaster,
+            attachComparison = comparisonActive || aiModelId != null || attachEnhance,
         )
     }
 

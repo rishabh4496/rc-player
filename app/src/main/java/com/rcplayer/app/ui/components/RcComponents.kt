@@ -16,13 +16,20 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -30,15 +37,22 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.History
-import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.outlined.Lan
-import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.StarOutline
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.VideoLibrary
+import androidx.compose.material.icons.rounded.Lan
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -59,14 +73,19 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.rcplayer.app.core.contracts.RcTheme
+import com.rcplayer.app.ui.theme.RcElevation
+import com.rcplayer.app.ui.theme.RcSpacing
+import com.rcplayer.app.ui.theme.tabular
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+
+private val OledChromeSurface = Color(0xFF080A0E)
+private val ChromeHairlineColor = Color.White.copy(alpha = 0.14f)
 
 @Composable
 fun RcTopBar(
@@ -74,27 +93,221 @@ fun RcTopBar(
     modifier: Modifier = Modifier,
     actions: @Composable RowScope.() -> Unit = {},
 ) {
+    RcScreenTopBar(
+        title = title,
+        showBrandLogo = true,
+        modifier = modifier,
+        actions = actions,
+    )
+}
+
+/**
+ * Clean edge-to-edge True-Black OLED Cinema screen header with guaranteed 48.dp touch targets.
+ */
+@Composable
+fun RcScreenTopBar(
+    title: String,
+    subtitle: String? = null,
+    showBrandLogo: Boolean = false,
+    onBack: (() -> Unit)? = null,
+    statusBadge: (@Composable () -> Unit)? = null,
+    modifier: Modifier = Modifier,
+    actions: @Composable RowScope.() -> Unit = {},
+) {
     val p = RcTheme.palette
     Row(
-        modifier.fillMaxWidth().heightIn(min = 56.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp),
+        horizontalArrangement = Arrangement.spacedBy(RcSpacing.xs),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        RcBrandLogo(size = 36.dp)
-        Text(title, Modifier.weight(1f), color = p.textPrimary, style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        actions()
+        if (onBack != null) {
+            RcIconButton(
+                onClick = onBack,
+                contentDescription = "Back",
+                icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                tint = p.textPrimary,
+            )
+        }
+        if (showBrandLogo) {
+            RcBrandLogo(size = 34.dp)
+        }
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = title,
+                color = p.textPrimary,
+                style = if (subtitle.isNullOrBlank()) {
+                    MaterialTheme.typography.headlineSmall
+                } else {
+                    MaterialTheme.typography.titleLarge
+                },
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    color = p.textMuted,
+                    style = MaterialTheme.typography.bodySmall.tabular(),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        if (statusBadge != null) {
+            statusBadge()
+        }
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(RcSpacing.xxs),
+            verticalAlignment = Alignment.CenterVertically,
+            content = actions,
+        )
+    }
+}
+
+/**
+ * Icon button guaranteed to meet the 48.dp minimum accessible touch target.
+ */
+@Composable
+fun RcIconButton(
+    onClick: () -> Unit,
+    contentDescription: String?,
+    icon: ImageVector,
+    tint: Color = RcTheme.palette.textPrimary,
+    containerColor: Color = Color.Transparent,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    iconSize: Dp = 22.dp,
+) {
+    IconButton(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = modifier
+            .minimumInteractiveComponentSize()
+            .size(48.dp)
+            .rcFocusableRing(cornerRadius = 24.dp, addFocusable = false),
+        colors = IconButtonDefaults.iconButtonColors(
+            containerColor = containerColor,
+            contentColor = tint,
+            disabledContainerColor = containerColor.copy(alpha = 0.4f),
+            disabledContentColor = tint.copy(alpha = 0.38f),
+        ),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = if (enabled) tint else tint.copy(alpha = 0.38f),
+            modifier = Modifier.size(iconSize),
+        )
+    }
+}
+
+/**
+ * Sleek OLED pill segmented switcher with subtle elevated active capsule and hairline border.
+ */
+@Composable
+fun RcSegmentedControl(
+    options: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+    equalWidth: Boolean = true,
+) {
+    if (options.isEmpty()) return
+    val p = RcTheme.palette
+    val trackShape = CircleShape
+    Surface(
+        modifier = modifier,
+        shape = trackShape,
+        color = p.card,
+        border = BorderStroke(0.75.dp, p.border.copy(alpha = 0.72f)),
+    ) {
+        Row(
+            modifier = Modifier
+                .selectableGroup()
+                .padding(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            options.forEachIndexed { index, label ->
+                val selected = index == selectedIndex
+                val pillBackground by animateColorAsState(
+                    targetValue = if (selected) p.cardElevated else Color.Transparent,
+                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                    label = "segment bg",
+                )
+                val pillBorder by animateColorAsState(
+                    targetValue = if (selected) Color.White.copy(alpha = 0.16f) else Color.Transparent,
+                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                    label = "segment border",
+                )
+                val textColor by animateColorAsState(
+                    targetValue = if (selected) p.textPrimary else p.textMuted,
+                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                    label = "segment text",
+                )
+                Box(
+                    modifier = (if (equalWidth) Modifier.weight(1f) else Modifier)
+                        .heightIn(min = 38.dp)
+                        .clip(CircleShape)
+                        .background(pillBackground, CircleShape)
+                        .border(0.75.dp, pillBorder, CircleShape)
+                        .rcFocusableRing(cornerRadius = 20.dp, addFocusable = false)
+                        .selectable(
+                            selected = selected,
+                            role = Role.Tab,
+                            onClick = { onSelect(index) },
+                        )
+                        .padding(horizontal = RcSpacing.sm, vertical = RcSpacing.xs),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = label,
+                        color = textColor,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Crisp 11.sp tabular-numeral status pill for codec, HDR, AI, and network state indicators.
+ */
+@Composable
+fun RcStatusPill(
+    text: String,
+    color: Color = RcTheme.palette.accent,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier,
+        shape = CircleShape,
+        color = color.copy(alpha = 0.14f),
+        contentColor = color,
+        border = BorderStroke(0.75.dp, color.copy(alpha = 0.42f)),
+    ) {
+        Text(
+            text = text,
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+            style = MaterialTheme.typography.labelSmall.tabular(),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
 @Composable
 fun RcPillBadge(text: String, modifier: Modifier = Modifier, color: Color = RcTheme.palette.accent) {
-    Surface(modifier, shape = CircleShape, color = color.copy(alpha = .10f),
-        contentColor = color, border = BorderStroke(1.dp, color.copy(alpha = .32f))) {
-        Text(text, Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-            style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace,
-            fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-    }
+    RcStatusPill(text = text, color = color, modifier = modifier)
 }
 
 @Composable
@@ -104,9 +317,15 @@ fun RcSectionHeader(
     action: @Composable RowScope.() -> Unit = {},
 ) {
     Row(modifier.fillMaxWidth().heightIn(min = 40.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(title, Modifier.weight(1f), color = RcTheme.palette.textPrimary,
-            style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold,
-            maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(
+            text = title,
+            modifier = Modifier.weight(1f),
+            color = RcTheme.palette.textPrimary,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
         action()
     }
 }
@@ -164,7 +383,7 @@ fun RcThumbnailFrame(
     val p = RcTheme.palette
     Box(
         modifier.aspectRatio(16f / 9f).clip(RoundedCornerShape(10.dp))
-            .background(Brush.linearGradient(listOf(p.border, p.cardElevated, p.canvasEnd))),
+            .background(Brush.linearGradient(listOf(p.cardElevated, p.card, p.canvasEnd))),
     ) {
         if (bytes != null && bytes.isNotEmpty()) {
             key(bytes) {
@@ -182,12 +401,15 @@ fun RcThumbnailFrame(
     }
 }
 
-enum class RcDestination(val label: String, val icon: ImageVector) {
-    HOME("Home", Icons.Outlined.Home),
-    FAVORITES("Favorites", Icons.Outlined.StarOutline),
-    LIBRARY("Network", Icons.Outlined.Lan),
-    RECENT("Recent", Icons.Outlined.History),
-    SETTINGS("Settings", Icons.Outlined.Settings),
+enum class RcDestination(
+    val label: String,
+    val icon: ImageVector,
+    val selectedIcon: ImageVector,
+) {
+    LIBRARY("Library", Icons.Outlined.VideoLibrary, Icons.Rounded.VideoLibrary),
+    NETWORK("Network", Icons.Outlined.Lan, Icons.Rounded.Lan),
+    FAVORITES("Favorites", Icons.Outlined.StarOutline, Icons.Rounded.Star),
+    LAB("Lab", Icons.Outlined.Tune, Icons.Rounded.Tune),
 }
 
 @Composable
@@ -197,24 +419,41 @@ fun RcBottomNavBar(
     modifier: Modifier = Modifier,
 ) {
     val p = RcTheme.palette
+    val chromeColor = remember(p.canvasEnd, p.card) {
+        if (p.canvasEnd == Color.Black) OledChromeSurface.copy(alpha = 0.94f)
+        else p.card.copy(alpha = 0.94f)
+    }
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(24.dp),
-        color = p.cardElevated.copy(alpha = 0.94f),
+        color = chromeColor,
         contentColor = p.textPrimary,
-        border = BorderStroke(1.dp, p.border.copy(alpha = 0.85f)),
-        shadowElevation = 6.dp,
+        shadowElevation = RcElevation.chrome,
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .selectableGroup()
-                .padding(horizontal = 6.dp, vertical = 5.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            RcDestination.entries.forEach { item ->
-                RcNavItem(item, selected == item, onSelect, Modifier.weight(1f))
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(0.5.dp)
+                    .background(ChromeHairlineColor),
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .heightIn(min = 60.dp)
+                    .selectableGroup()
+                    .padding(horizontal = RcSpacing.xs, vertical = RcSpacing.xxs),
+                horizontalArrangement = Arrangement.spacedBy(RcSpacing.xxs),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RcDestination.entries.forEach { item ->
+                    RcNavItem(
+                        item = item,
+                        selected = selected == item,
+                        onSelect = onSelect,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
             }
         }
     }
@@ -227,26 +466,48 @@ fun RcNavRail(
     modifier: Modifier = Modifier,
 ) {
     val p = RcTheme.palette
+    val chromeColor = remember(p.canvasEnd, p.card) {
+        if (p.canvasEnd == Color.Black) OledChromeSurface.copy(alpha = 0.94f)
+        else p.card.copy(alpha = 0.94f)
+    }
     Surface(
-        modifier = modifier.width(88.dp).fillMaxHeight(),
-        shape = RoundedCornerShape(24.dp),
-        color = p.cardElevated.copy(alpha = 0.94f),
+        modifier = modifier.fillMaxHeight(),
+        color = chromeColor,
         contentColor = p.textPrimary,
-        border = BorderStroke(1.dp, p.border.copy(alpha = 0.85f)),
-        shadowElevation = 6.dp,
+        shadowElevation = RcElevation.chrome,
     ) {
-        Column(
+        Row(
             modifier = Modifier
                 .fillMaxHeight()
-                .selectableGroup()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 6.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
-            horizontalAlignment = Alignment.CenterHorizontally,
+                .windowInsetsPadding(
+                    WindowInsets.safeDrawing.only(WindowInsetsSides.Start + WindowInsetsSides.Vertical),
+                ),
         ) {
-            RcDestination.entries.forEach { item ->
-                RcNavItem(item, selected == item, onSelect, Modifier.fillMaxWidth())
+            Column(
+                modifier = Modifier
+                    .width(72.dp)
+                    .fillMaxHeight()
+                    .selectableGroup()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = RcSpacing.xxs, vertical = RcSpacing.sm),
+                verticalArrangement = Arrangement.spacedBy(RcSpacing.xs, Alignment.CenterVertically),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                RcDestination.entries.forEach { item ->
+                    RcNavItem(
+                        item = item,
+                        selected = selected == item,
+                        onSelect = onSelect,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
             }
+            Box(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .width(0.5.dp)
+                    .background(ChromeHairlineColor),
+            )
         }
     }
 }
@@ -259,16 +520,10 @@ private fun RcNavItem(
     modifier: Modifier,
 ) {
     val p = RcTheme.palette
-    val pillShape = RoundedCornerShape(18.dp)
-    val pillColor by animateColorAsState(
+    val indicatorColor by animateColorAsState(
         targetValue = if (selected) p.accent.copy(alpha = 0.16f) else Color.Transparent,
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-        label = "nav item pill color",
-    )
-    val pillBorderColor by animateColorAsState(
-        targetValue = if (selected) p.accent.copy(alpha = 0.48f) else Color.Transparent,
-        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-        label = "nav item border color",
+        label = "nav indicator color",
     )
     val tint by animateColorAsState(
         targetValue = if (selected) p.accent else p.textMuted,
@@ -276,32 +531,44 @@ private fun RcNavItem(
         label = "nav item tint",
     )
     val scale by animateFloatAsState(
-        targetValue = if (selected) 1.04f else 1f,
+        targetValue = if (selected) 1.03f else 1f,
         animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
         label = "nav item scale",
     )
     Column(
-        modifier
+        modifier = modifier
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
             }
-            .clip(pillShape)
-            .background(pillColor, pillShape)
-            .border(1.dp, pillBorderColor, pillShape)
-            .rcFocusableRing(cornerRadius = 18.dp, addFocusable = false)
-            .selectable(selected, role = Role.Tab, onClick = { onSelect(item) })
-            .heightIn(min = 56.dp)
-            .padding(horizontal = 4.dp, vertical = 6.dp),
+            .clip(RoundedCornerShape(14.dp))
+            .rcFocusableRing(cornerRadius = 14.dp, addFocusable = false)
+            .selectable(selected = selected, role = Role.Tab, onClick = { onSelect(item) })
+            .heightIn(min = 52.dp)
+            .padding(horizontal = 4.dp, vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically),
     ) {
-        Icon(item.icon, contentDescription = null, tint = tint)
+        Box(
+            modifier = Modifier
+                .width(50.dp)
+                .height(28.dp)
+                .clip(CircleShape)
+                .background(indicatorColor, CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = if (selected) item.selectedIcon else item.icon,
+                contentDescription = null,
+                tint = tint,
+                modifier = Modifier.size(21.dp),
+            )
+        }
         Text(
-            item.label,
+            text = item.label,
             color = tint,
             style = MaterialTheme.typography.labelSmall,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )

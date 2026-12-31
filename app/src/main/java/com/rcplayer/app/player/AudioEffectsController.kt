@@ -7,65 +7,91 @@ import android.media.audiofx.LoudnessEnhancer
 import android.os.Build
 import com.rcplayer.app.core.model.EqPreset
 
+data class AudioEffectsStatus(
+    val eqApplied: Boolean,
+    val boostApplied: Boolean,
+)
+
 class AudioEffectsController(private val context: Context) {
     private var sessionId: Int? = null
     private var equalizer: Equalizer? = null
     private var loudnessEnhancer: LoudnessEnhancer? = null
     private var eqBandLevelsMb = EqPreset.FLAT.bandLevelsMb
     private var audioBoostDb = 0
+    private var eqApplied = false
+    private var boostApplied = false
 
-    fun onAudioSessionIdChanged(audioSessionId: Int) {
-        if (audioSessionId == sessionId) return
+    fun onAudioSessionIdChanged(audioSessionId: Int): AudioEffectsStatus {
+        if (audioSessionId == sessionId) return status()
         releaseEffects()
-        if (audioSessionId <= 0 || audioSessionId == AudioManager.AUDIO_SESSION_ID_GENERATE) return
+        if (audioSessionId <= 0 || audioSessionId == AudioManager.AUDIO_SESSION_ID_GENERATE) return status()
         sessionId = audioSessionId
         equalizer = runCatching { Equalizer(0, audioSessionId) }.getOrNull()
         loudnessEnhancer = runCatching { LoudnessEnhancer(audioSessionId) }.getOrNull()
         applyEqualizer()
         applyAudioBoost()
+        return status()
     }
 
-    fun setEqPreset(preset: EqPreset, bandLevelsMb: List<Int> = preset.bandLevelsMb) {
+    fun setEqPreset(preset: EqPreset, bandLevelsMb: List<Int> = preset.bandLevelsMb): AudioEffectsStatus {
         eqBandLevelsMb = bandLevelsMb.take(5).let { it + List(5 - it.size) { 0 } }
         applyEqualizer()
+        return status()
     }
 
-    fun setAudioBoostDb(db: Int) {
+    fun setAudioBoostDb(db: Int): AudioEffectsStatus {
         audioBoostDb = db.coerceIn(0, 15)
         applyAudioBoost()
+        return status()
     }
+
+    fun status() = AudioEffectsStatus(eqApplied, boostApplied)
 
     fun release() {
         releaseEffects()
     }
 
     private fun applyEqualizer() {
-        val effect = equalizer ?: return
+        val effect = equalizer ?: run {
+            eqApplied = false
+            return
+        }
         runCatching {
             val bandRange = effect.bandLevelRange
-            if (bandRange.size < 2) return@runCatching
+            val bandCount = effect.numberOfBands.toInt()
+            if (bandRange.size < 2 || bandCount <= 0) {
+                eqApplied = false
+                return@runCatching
+            }
             val levels = mapFiveBandsToDevice(
                 eqBandLevelsMb,
-                effect.numberOfBands.toInt(),
+                bandCount,
                 bandRange[0].toInt(),
                 bandRange[1].toInt(),
             )
             levels.forEachIndexed { band, level -> effect.setBandLevel(band.toShort(), level) }
             effect.enabled = true
+            eqApplied = true
         }.onFailure {
             runCatching { effect.release() }
             if (equalizer === effect) equalizer = null
+            eqApplied = false
         }
     }
 
     private fun applyAudioBoost() {
-        val effect = loudnessEnhancer ?: return
+        val effect = loudnessEnhancer ?: run {
+            boostApplied = false
+            return
+        }
         runCatching {
             effect.setTargetGain(audioBoostDb * 100)
             effect.enabled = audioBoostDb > 0
+            boostApplied = true
         }.onFailure {
             runCatching { effect.release() }
             if (loudnessEnhancer === effect) loudnessEnhancer = null
+            boostApplied = false
         }
     }
 
@@ -77,6 +103,8 @@ class AudioEffectsController(private val context: Context) {
         equalizer = null
         loudnessEnhancer = null
         sessionId = null
+        eqApplied = false
+        boostApplied = false
     }
 
     companion object {

@@ -1,9 +1,15 @@
+@file:OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+
 package com.rcplayer.app.ui.library
 
 import android.net.Uri
 import com.rcplayer.app.core.contracts.*
 import com.rcplayer.app.core.model.*
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.*
 import org.junit.Test
@@ -79,17 +85,26 @@ class LibraryViewModelTest {
         override fun clear() = Unit
     }
 
+    private fun TestScope.libraryVm() = LibraryViewModel(
+        library, settings, playlist, thumbnails, backgroundScope, StandardTestDispatcher(testScheduler),
+    )
+
     @Test fun refreshSortAndSearchPreserveOriginalOrder() = runTest {
-        val vm = LibraryViewModel(library, settings, playlist, thumbnails, backgroundScope)
+        val vm = libraryVm()
         vm.refresh()
         testScheduler.runCurrent()
         assertEquals(listOf(first, second), vm.uiState.value.localVideos)
         vm.toggleSort()
+        runCurrent()
         assertEquals(listOf(second, first), vm.uiState.value.localVideos)
         vm.onSearchQueryChange("oO")
+        advanceTimeBy(150)
+        runCurrent()
         assertEquals(listOf(first), vm.uiState.value.localVideos)
         vm.onSearchQueryChange("")
+        runCurrent()
         vm.toggleSort()
+        runCurrent()
         assertEquals(listOf(first, second), vm.uiState.value.localVideos)
     }
 
@@ -98,7 +113,7 @@ class LibraryViewModelTest {
             second.copy(lastPlayedEpochMs = 3, lastPositionMs = 10000),
             first.copy(lastPlayedEpochMs = 2, lastPositionMs = 2000),
         )
-        val vm = LibraryViewModel(library, settings, playlist, thumbnails, backgroundScope)
+        val vm = libraryVm()
         testScheduler.runCurrent()
         assertEquals("1", vm.uiState.value.continueWatching?.id)
         settings.saveResumePosition("1", 5000)
@@ -110,7 +125,7 @@ class LibraryViewModelTest {
     }
 
     @Test fun playSelectsByIdAndEnqueueAppends() = runTest {
-        val vm = LibraryViewModel(library, settings, playlist, thumbnails, backgroundScope)
+        val vm = libraryVm()
         vm.playVideo(second.copy(lastPositionMs = 300), listOf(first, second))
         assertEquals(1, playlist.queueFlow.value.currentIndex)
         vm.enqueueVideo(first)
@@ -118,7 +133,7 @@ class LibraryViewModelTest {
     }
 
     @Test fun unreadableThumbnailLeavesFallbackAndOtherVideosAvailable() = runTest {
-        val vm = LibraryViewModel(library, settings, playlist, thumbnails, backgroundScope)
+        val vm = libraryVm()
         vm.requestThumbnail(second)
         vm.requestThumbnail(first)
         testScheduler.runCurrent()
@@ -128,7 +143,7 @@ class LibraryViewModelTest {
     }
 
     @Test fun simultaneousThumbnailRequestsShareWork() = runTest {
-        val vm = LibraryViewModel(library, settings, playlist, thumbnails, backgroundScope)
+        val vm = libraryVm()
         repeat(2) { vm.requestThumbnail(first) }
         testScheduler.runCurrent()
         assertArrayEquals(byteArrayOf(42), vm.uiState.value.thumbnails["1"])
@@ -144,7 +159,7 @@ class LibraryViewModelTest {
         settings.saveResumePosition("a1", 9_000L)
         settings.saveResumePosition("a2", 4_000L)
 
-        val vm = LibraryViewModel(library, settings, playlist, thumbnails, backgroundScope)
+        val vm = libraryVm()
         testScheduler.runCurrent()
 
         val folders = vm.uiState.value.folders
@@ -164,7 +179,7 @@ class LibraryViewModelTest {
         val movie = first.copy(id = "m1", title = "Movie.mkv", folderPath = "/storage/Movies")
         library.localVideosFlow.value = listOf(animeEp1, movie)
 
-        val vm = LibraryViewModel(library, settings, playlist, thumbnails, backgroundScope)
+        val vm = libraryVm()
         testScheduler.runCurrent()
         assertFalse(vm.uiState.value.folderViewEnabled)
 
@@ -174,10 +189,12 @@ class LibraryViewModelTest {
         assertTrue(settings.settingsFlow.value.homeFolderViewEnabled)
 
         vm.openFolder("/storage/Anime")
+        testScheduler.runCurrent()
         assertEquals("/storage/Anime", vm.uiState.value.selectedFolder)
         assertEquals(listOf("a1"), vm.uiState.value.localVideos.map { it.id })
 
         vm.closeFolder()
+        testScheduler.runCurrent()
         assertNull(vm.uiState.value.selectedFolder)
         assertEquals(listOf("a1", "m1"), vm.uiState.value.localVideos.map { it.id })
 
@@ -193,7 +210,7 @@ class LibraryViewModelTest {
         val ep10 = first.copy(id = "10", title = "Show.S01E10.mkv")
         val ep2 = first.copy(id = "2", title = "Show.S01E02.mkv")
         val ep1 = first.copy(id = "1", title = "Show.S01E01.mkv")
-        val vm = LibraryViewModel(library, settings, playlist, thumbnails, backgroundScope)
+        val vm = libraryVm()
 
         vm.playVideo(ep1, listOf(ep10, ep2, ep1))
 

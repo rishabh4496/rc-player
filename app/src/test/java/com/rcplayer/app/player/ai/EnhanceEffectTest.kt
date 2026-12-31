@@ -73,6 +73,14 @@ class EnhanceEffectTest {
         assertTrue(FINISH_FRAGMENT.contains("float local = baseY - neighbourhood;"))
     }
 
+    @Test fun finishShaderUsesAdaptiveFiveTapCasAndExternalSplitCanBeDisabled() {
+        assertTrue(FINISH_FRAGMENT.contains("vec3 north = texture(uInput"))
+        assertTrue(FINISH_FRAGMENT.contains("vec3 west = texture(uInput"))
+        assertTrue(FINISH_FRAGMENT.contains("sqrt(clamp(min(mn"))
+        assertTrue(FINISH_FRAGMENT.contains("float localDetail = clamp(centerLuma - neighbourLuma"))
+        assertTrue(FINISH_FRAGMENT.contains("if (uSplit > 0.0"))
+    }
+
     @androidx.annotation.OptIn(UnstableApi::class)
     @Test fun failedConfigureReportsRuntimeErrorAndNeverSignalsFirstFrame() {
         var runtimeError: String? = null

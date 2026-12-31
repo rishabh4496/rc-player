@@ -15,6 +15,8 @@ import com.rcplayer.app.core.model.RcThemeId
 import com.rcplayer.app.core.model.RcUiStyle
 import com.rcplayer.app.core.model.SubtitleSizePreset
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -54,6 +56,7 @@ class PictureLabViewModel(
 ) {
     private val downloadsStartedHere = mutableSetOf<String>()
     private val activeAiModelMutation = Mutex()
+    private var sharpnessPersistJob: Job? = null
     private val device = hdrCapabilityChecker.inspectDeviceCapabilities()
     private val modes = listOf(HdrModePreference.AUTO, HdrModePreference.HDR_REMASTER)
     private val summary = if (device.supportsAnyHdr) {
@@ -168,6 +171,16 @@ class PictureLabViewModel(
     }
 
     fun setSharpnessPercent(percent: Int) {
+        val bounded = percent.coerceIn(0, 100)
+        sharpnessPersistJob?.cancel()
+        sharpnessPersistJob = scope.launch {
+            delay(250)
+            settingsStore.setSharpnessPercent(bounded)
+        }
+    }
+
+    fun commitSharpnessPercent(percent: Int) {
+        sharpnessPersistJob?.cancel()
         scope.launch { settingsStore.setSharpnessPercent(percent.coerceIn(0, 100)) }
     }
 
@@ -201,6 +214,50 @@ class PictureLabViewModel(
 
     fun setBackgroundAudioEnabled(enabled: Boolean) {
         scope.launch { settingsStore.setBackgroundAudioEnabled(enabled) }
+    }
+
+    fun setGesturesEnabled(enabled: Boolean) {
+        scope.launch { settingsStore.setGesturesEnabled(enabled) }
+    }
+
+    fun setBrightnessGestureEnabled(enabled: Boolean) {
+        scope.launch { settingsStore.setBrightnessGestureEnabled(enabled) }
+    }
+
+    fun setVolumeGestureEnabled(enabled: Boolean) {
+        scope.launch { settingsStore.setVolumeGestureEnabled(enabled) }
+    }
+
+    fun setVolumeBoostGestureEnabled(enabled: Boolean) {
+        scope.launch { settingsStore.setVolumeBoostGestureEnabled(enabled) }
+    }
+
+    fun setSeekGestureEnabled(enabled: Boolean) {
+        scope.launch { settingsStore.setSeekGestureEnabled(enabled) }
+    }
+
+    fun setDoubleTapSeekEnabled(enabled: Boolean) {
+        scope.launch { settingsStore.setDoubleTapSeekEnabled(enabled) }
+    }
+
+    fun setPinchZoomEnabled(enabled: Boolean) {
+        scope.launch { settingsStore.setPinchZoomEnabled(enabled) }
+    }
+
+    fun setLongPressSpeedEnabled(enabled: Boolean) {
+        scope.launch { settingsStore.setLongPressSpeedEnabled(enabled) }
+    }
+
+    fun setDoubleTapSeekSeconds(seconds: Int) {
+        scope.launch { settingsStore.setDoubleTapSeekSeconds(seconds.coerceIn(1, 120)) }
+    }
+
+    fun setLongPressSpeed(speed: Float) {
+        scope.launch { settingsStore.setLongPressSpeed(speed.coerceIn(1f, 4f)) }
+    }
+
+    fun setSeekSensitivity(sensitivity: com.rcplayer.app.core.model.GestureSensitivity) {
+        scope.launch { settingsStore.setSeekSensitivity(sensitivity) }
     }
 
     fun selectAiModel(modelId: String?) {

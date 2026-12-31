@@ -13,6 +13,8 @@ import com.rcplayer.app.core.model.AiHookTarget
 import com.rcplayer.app.core.model.AiModelSpec
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import kotlin.math.min
+import kotlin.math.roundToInt
 
 @UnstableApi
 class MpvMultiPassGlEffect(
@@ -22,6 +24,7 @@ class MpvMultiPassGlEffect(
     private val onRuntimeError: (String) -> Unit = {},
     private val splitProvider: () -> Float = { 0f },
     internal val onFirstFrameDrawn: (() -> Unit)? = null,
+    private val externalComparisonManaged: Boolean = false,
 ) : GlEffect {
     override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram =
         MpvMultiPassShaderProgram(
@@ -31,6 +34,7 @@ class MpvMultiPassGlEffect(
             splitProvider = splitProvider,
             onRuntimeError = onRuntimeError,
             onFirstFrameDrawn = onFirstFrameDrawn,
+            externalComparisonManaged = externalComparisonManaged,
         )
 }
 
@@ -52,6 +56,21 @@ internal fun ParsedMpvShader.targetSlots(): List<Int> {
 }
 
 private data class GlTexture(val id: Int, val width: Int, val height: Int, val fbo: Int = 0)
+
+internal fun computeCappedMpvDimensions(
+    inputWidth: Int,
+    inputHeight: Int,
+    widthScale: Int,
+    heightScale: Int,
+): Pair<Int, Int> {
+    require(inputWidth > 0 && inputHeight > 0) { "Input dimensions must be positive" }
+    require(widthScale in 1..2 && heightScale in 1..2) { "Only exact 1x or 2x neural scaling is supported" }
+    val scaledWidth = inputWidth.toDouble() * widthScale
+    val scaledHeight = inputHeight.toDouble() * heightScale
+    val capScale = min(1.0, min(3840.0 / maxOf(scaledWidth, scaledHeight), 2160.0 / min(scaledWidth, scaledHeight)))
+    return (scaledWidth * capScale).roundToInt().coerceAtLeast(1) to
+        (scaledHeight * capScale).roundToInt().coerceAtLeast(1)
+}
 
 private class GlProgramHandle(val id: Int) {
     private val uniforms = mutableMapOf<String, Int>()
@@ -76,6 +95,7 @@ internal class MpvMultiPassShaderProgram(
     private val splitProvider: () -> Float,
     private val onRuntimeError: (String) -> Unit,
     private val onFirstFrameDrawn: (() -> Unit)? = null,
+    private val externalComparisonManaged: Boolean = false,
 ) : BaseGlShaderProgram(useHdr, 1) {
     private val luma = shader.hookTarget == AiHookTarget.LUMA
     private val programs = mutableListOf<GlProgramHandle>()
@@ -94,6 +114,7 @@ internal class MpvMultiPassShaderProgram(
     private var neural = emptyList<GlProgramHandle>()
     private var destinations = emptyList<GlTexture>()
     private var firstFrameNotified = false
+    private var useHalfFloatTargets = false
 
     private inline fun <T> checked(block: () -> T): T = try {
         block()
@@ -111,23 +132,37 @@ internal class MpvMultiPassShaderProgram(
         try {
             clearTargets()
             input = Size(inputWidth, inputHeight)
-            MpvShaderParser.estimateIntermediateAllocationBytes(inputWidth, inputHeight, shader)
-            val (width, height) = MpvShaderParser.computeOutputDimensionsForScales(
+            val (width, height) = computeCappedMpvDimensions(
                 inputWidth, inputHeight, shader.outputWidthScale, shader.outputHeightScale,
             )
             output = Size(width, height)
+            val extensions = glGetString(GL_EXTENSIONS).orEmpty()
+            useHalfFloatTargets = "GL_EXT_color_buffer_float" in extensions ||
+                "GL_EXT_color_buffer_half_float" in extensions
             if (programs.isEmpty()) {
                 createQuad()
                 if (luma) prePass = link(LUMA_PRE)
                 neural = shader.passes.map { link(it.glEs300FragmentSource) }
                 blend = link(if (luma) LUMA_BLEND else MAIN_BLEND)
             }
+            val targetSlots = shader.targetSlots()
+            val uniqueTargets = targetSlots.distinct().sumOf { slot ->
+                val pass = shader.passes[targetSlots.indexOf(slot)]
+                val dimensions = computeCappedMpvDimensions(
+                    inputWidth, inputHeight, pass.widthScale, pass.heightScale,
+                )
+                dimensions.first.toLong() * dimensions.second * 8L
+            }
+            val lumaBytes = if (luma) inputWidth.toLong() * inputHeight * 8L else 0L
+            require(uniqueTargets + lumaBytes <= MpvShaderParser.MAX_INTERMEDIATE_TARGET_BYTES) {
+                "GPU shader intermediates exceed the ${MpvShaderParser.MAX_INTERMEDIATE_TARGET_BYTES / (1024 * 1024)} MiB allocation limit"
+            }
             if (luma) lumaTarget = allocate(inputWidth, inputHeight)
             val pool = mutableMapOf<Int, GlTexture>()
-            destinations = shader.targetSlots().mapIndexed { index, slot ->
+            destinations = targetSlots.mapIndexed { index, slot ->
                 val pass = shader.passes[index]
                 pool.getOrPut(slot) {
-                    val dimensions = MpvShaderParser.computeOutputDimensionsForScales(
+                    val dimensions = computeCappedMpvDimensions(
                         inputWidth, inputHeight, pass.widthScale, pass.heightScale,
                     )
                     allocate(dimensions.first, dimensions.second)
@@ -181,8 +216,13 @@ internal class MpvMultiPassShaderProgram(
                 draw(blend, destination) {
                     bind("uOrig", 0, original)
                     bind(if (luma) "uEnhancedLuma" else "uEnhancedMain", 1, textures.getValue(shader.hookTarget.name))
-                    glUniform1f(location("uStrength"), strengthProvider().coerceIn(0f, 1f))
-                    glUniform1f(location("uSplit"), splitProvider().let { if (it.isFinite()) it.coerceIn(0f, 1f) else 0f })
+                    val strength = strengthProvider().let { if (it.isFinite()) it.coerceIn(0f, 1f) else 0f }
+                    glUniform1f(location("uStrength"), strength)
+                    glUniform1f(location("uPostSharp"), if (output.width > input.width || output.height > input.height) strength else 0f)
+                    val split = if (externalComparisonManaged) 0f else splitProvider().let {
+                        if (it.isFinite()) it.coerceIn(0f, 1f) else 0f
+                    }
+                    glUniform1f(location("uSplit"), split)
                     glUniform1f(location("uOutputWidth"), output.width.toFloat())
                     glUniform2f(location("uOutputOffset"), shader.outputOffsetX, shader.outputOffsetY)
                 }
@@ -245,9 +285,12 @@ internal class MpvMultiPassShaderProgram(
             }
             return ok && glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE
         }
-        check(tryAttach(GL_RGBA16F, GL_HALF_FLOAT)) {
-            "RGBA16F color-renderable targets are unavailable for ${width}x$height; " +
-                "neural shader processing requires float intermediates to preserve signed values"
+        if (useHalfFloatTargets && tryAttach(GL_RGBA16F, GL_HALF_FLOAT)) {
+            GlUtil.checkGlError()
+            return target
+        }
+        check(tryAttach(GL_RGBA8, GL_UNSIGNED_BYTE)) {
+            "Could not allocate an RGBA8 neural shader target for ${width}x$height"
         }
         GlUtil.checkGlError()
         return target
@@ -362,16 +405,30 @@ void main() {
 private const val LUMA_BLEND = HEADER + """
 uniform sampler2D uEnhancedLuma;
 uniform float uStrength;
+uniform float uPostSharp;
 uniform float uSplit;
 uniform float uOutputWidth;
 uniform vec2 uOutputOffset;
+float casLuma(vec2 uv, vec2 texel) {
+    float c = texture(uEnhancedLuma, uv).r;
+    float n = texture(uEnhancedLuma, uv + vec2(0.0, texel.y)).r;
+    float s = texture(uEnhancedLuma, uv - vec2(0.0, texel.y)).r;
+    float e = texture(uEnhancedLuma, uv + vec2(texel.x, 0.0)).r;
+    float w = texture(uEnhancedLuma, uv - vec2(texel.x, 0.0)).r;
+    float lo = min(c, min(min(n, s), min(e, w)));
+    float hi = max(c, max(max(n, s), max(e, w)));
+    float amp = sqrt(clamp(min(lo, 1.0 - hi) / max(hi, 0.0001), 0.0, 1.0));
+    float weight = amp * (-uPostSharp / mix(8.0, 5.0, uPostSharp));
+    return clamp((c + weight * (n + s + e + w)) / max(0.0001, 1.0 + 4.0 * weight), 0.0, 1.0);
+}
 void main() {
     vec3 orig = texture(uOrig, vTexCoord).rgb;
     float y = dot(orig, weights);
     float cb = (orig.b - y) / 1.8556;
     float cr = (orig.r - y) / 1.5748;
     vec2 enhancedCoord = vTexCoord - uOutputOffset / vec2(textureSize(uEnhancedLuma, 0));
-    float yHi = texture(uEnhancedLuma, enhancedCoord).r;
+    vec2 enhancedTexel = 1.0 / vec2(textureSize(uEnhancedLuma, 0));
+    float yHi = uPostSharp > 0.0 ? casLuma(enhancedCoord, enhancedTexel) : texture(uEnhancedLuma, enhancedCoord).r;
     vec3 rgb = vec3(yHi + 1.5748 * cr, yHi - 0.187324 * cb - 0.468124 * cr, yHi + 1.8556 * cb);
     vec3 result = vTexCoord.x < uSplit ? orig : mix(orig, clamp(rgb, 0.0, 1.0), uStrength);
     if (uSplit > 0.0 && abs(vTexCoord.x - uSplit) <= 1.5 / uOutputWidth) {
@@ -385,13 +442,27 @@ void main() {
 private const val MAIN_BLEND = HEADER + """
 uniform sampler2D uEnhancedMain;
 uniform float uStrength;
+uniform float uPostSharp;
 uniform float uSplit;
 uniform float uOutputWidth;
 uniform vec2 uOutputOffset;
+vec3 casMain(vec2 uv, vec2 texel) {
+    vec3 c = texture(uEnhancedMain, uv).rgb;
+    vec3 n = texture(uEnhancedMain, uv + vec2(0.0, texel.y)).rgb;
+    vec3 s = texture(uEnhancedMain, uv - vec2(0.0, texel.y)).rgb;
+    vec3 e = texture(uEnhancedMain, uv + vec2(texel.x, 0.0)).rgb;
+    vec3 w = texture(uEnhancedMain, uv - vec2(texel.x, 0.0)).rgb;
+    vec3 lo = min(c, min(min(n, s), min(e, w)));
+    vec3 hi = max(c, max(max(n, s), max(e, w)));
+    vec3 amp = sqrt(clamp(min(lo, vec3(1.0) - hi) / max(hi, vec3(0.0001)), 0.0, 1.0));
+    vec3 weight = amp * (-uPostSharp / mix(8.0, 5.0, uPostSharp));
+    return clamp((c + weight * (n + s + e + w)) / max(vec3(0.0001), vec3(1.0) + 4.0 * weight), 0.0, 1.0);
+}
 void main() {
     vec3 orig = texture(uOrig, vTexCoord).rgb;
     vec2 enhancedCoord = vTexCoord - uOutputOffset / vec2(textureSize(uEnhancedMain, 0));
-    vec3 enhanced = texture(uEnhancedMain, enhancedCoord).rgb;
+    vec2 enhancedTexel = 1.0 / vec2(textureSize(uEnhancedMain, 0));
+    vec3 enhanced = uPostSharp > 0.0 ? casMain(enhancedCoord, enhancedTexel) : texture(uEnhancedMain, enhancedCoord).rgb;
     vec3 result = vTexCoord.x < uSplit ? orig : mix(orig, clamp(enhanced, 0.0, 1.0), uStrength);
     if (uSplit > 0.0 && abs(vTexCoord.x - uSplit) <= 1.5 / uOutputWidth) {
         float line = dot(result, weights) > 0.5 ? 0.0 : 1.0;

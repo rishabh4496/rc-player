@@ -5,20 +5,23 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.exoplayer.ExoPlayer
 import com.rcplayer.app.core.contracts.RcTheme
@@ -32,7 +35,6 @@ import com.rcplayer.app.ui.lab.PictureLabViewModel
 import com.rcplayer.app.ui.lab.SettingsPictureLabScreen
 import com.rcplayer.app.ui.library.HomeLibraryScreen
 import com.rcplayer.app.ui.library.LibraryViewModel
-import com.rcplayer.app.ui.library.RecentScreen
 import com.rcplayer.app.ui.network.FavoritesScreen
 import com.rcplayer.app.ui.network.NetworkHubScreen
 import com.rcplayer.app.ui.network.NetworkHubViewModel
@@ -66,10 +68,11 @@ fun RcNavHost(
     onPickExternalSubtitle: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
-    var selectedTab by rememberSaveable { mutableStateOf(RcDestination.HOME) }
+    var selectedTab by rememberSaveable { mutableStateOf(RcDestination.LIBRARY) }
     var showPlayer by rememberSaveable { mutableStateOf(false) }
     var returnToPlayerFromSettings by rememberSaveable { mutableStateOf(false) }
     var openDiscoverySheet by rememberSaveable { mutableStateOf(false) }
+    val saveableStateHolder = rememberSaveableStateHolder()
     val networkState by networkHubViewModel.uiState.collectAsStateWithLifecycle()
 
     LaunchedEffect(showPlayer) {
@@ -87,7 +90,7 @@ fun RcNavHost(
                 }
                 if (targetHost != null) {
                     networkHubViewModel.selectProfile(targetHost)
-                    selectedTab = RcDestination.LIBRARY
+                    selectedTab = RcDestination.NETWORK
                 } else {
                     selectedTab = RcDestination.FAVORITES
                 }
@@ -98,14 +101,15 @@ fun RcNavHost(
                 showPlayer = false
                 onPlayerVisibilityChanged(false)
                 openDiscoverySheet = true
-                selectedTab = RcDestination.LIBRARY
+                selectedTab = RcDestination.NETWORK
                 onShortcutConsumed()
             }
 
             RcShortcutsManager.TARGET_RECENT -> {
                 showPlayer = false
                 onPlayerVisibilityChanged(false)
-                selectedTab = RcDestination.RECENT
+                selectedTab = RcDestination.LIBRARY
+                libraryViewModel.refresh()
                 onShortcutConsumed()
             }
         }
@@ -132,7 +136,7 @@ fun RcNavHost(
                 returnToPlayerFromSettings = true
                 showPlayer = false
                 onPlayerVisibilityChanged(false)
-                selectedTab = RcDestination.SETTINGS
+                selectedTab = RcDestination.LAB
             },
             onRequestToggleOrientation = onRequestToggleOrientation,
             onEnterPip = onEnterPip,
@@ -145,100 +149,112 @@ fun RcNavHost(
     val p = RcTheme.palette
     val layout = rememberDeviceLayoutProfile()
 
-    val content: @Composable (Modifier) -> Unit = { contentModifier ->
-        when (selectedTab) {
-            RcDestination.HOME -> HomeLibraryScreen(
-                viewModel = libraryViewModel,
-                onPickLocalFiles = onPickLocalFiles,
-                onOpenSmbBrowser = { share ->
-                    if (share != null) {
-                        if (networkHubViewModel.uiState.value.activeProfile?.id != share.id) {
-                            networkHubViewModel.selectProfile(NetworkHostProfile.fromSmbShareConfig(share))
+    val tabContent: @Composable (Modifier) -> Unit = { contentModifier ->
+        saveableStateHolder.SaveableStateProvider(key = selectedTab.name) {
+            when (selectedTab) {
+                RcDestination.LIBRARY -> HomeLibraryScreen(
+                    viewModel = libraryViewModel,
+                    onPickLocalFiles = onPickLocalFiles,
+                    onOpenSmbBrowser = { share ->
+                        if (share != null) {
+                            if (networkHubViewModel.uiState.value.activeProfile?.id != share.id) {
+                                networkHubViewModel.selectProfile(NetworkHostProfile.fromSmbShareConfig(share))
+                            }
+                            selectedTab = RcDestination.NETWORK
+                        } else {
+                            openDiscoverySheet = true
+                            selectedTab = RcDestination.NETWORK
                         }
-                        selectedTab = RcDestination.LIBRARY
-                    } else {
+                    },
+                    onOpenPlayer = openPlayer,
+                    modifier = contentModifier,
+                )
+
+                RcDestination.NETWORK -> NetworkHubScreen(
+                    viewModel = networkHubViewModel,
+                    onOpenPlayer = openPlayer,
+                    onBack = null,
+                    onOpenFavorites = { selectedTab = RcDestination.FAVORITES },
+                    onToggleFavoriteHost = networkHubViewModel::toggleFavoriteHost,
+                    onTogglePinFolder = networkHubViewModel::pinCurrentFolderAsFavorite,
+                    isCurrentFolderPinned = networkState.isActiveFolderFavorited,
+                    openDiscoverySheetInitially = openDiscoverySheet,
+                    onDiscoverySheetConsumed = { openDiscoverySheet = false },
+                    modifier = contentModifier,
+                )
+
+                RcDestination.FAVORITES -> FavoritesScreen(
+                    viewModel = networkHubViewModel,
+                    onOpenHostInNetwork = {
+                        selectedTab = RcDestination.NETWORK
+                    },
+                    onOpenScanNetwork = {
                         openDiscoverySheet = true
-                        selectedTab = RcDestination.LIBRARY
-                    }
-                },
-                onOpenPlayer = openPlayer,
-                modifier = contentModifier,
-            )
+                        selectedTab = RcDestination.NETWORK
+                    },
+                    modifier = contentModifier,
+                )
 
-            RcDestination.FAVORITES -> FavoritesScreen(
-                viewModel = networkHubViewModel,
-                onOpenHostInNetwork = {
-                    selectedTab = RcDestination.LIBRARY
-                },
-                onOpenScanNetwork = {
-                    openDiscoverySheet = true
-                    selectedTab = RcDestination.LIBRARY
-                },
-                modifier = contentModifier,
-            )
-
-            RcDestination.LIBRARY -> NetworkHubScreen(
-                viewModel = networkHubViewModel,
-                onOpenPlayer = openPlayer,
-                onBack = null,
-                onOpenFavorites = { selectedTab = RcDestination.FAVORITES },
-                onToggleFavoriteHost = networkHubViewModel::toggleFavoriteHost,
-                onTogglePinFolder = networkHubViewModel::pinCurrentFolderAsFavorite,
-                isCurrentFolderPinned = networkState.isActiveFolderFavorited,
-                openDiscoverySheetInitially = openDiscoverySheet,
-                onDiscoverySheetConsumed = { openDiscoverySheet = false },
-                modifier = contentModifier,
-            )
-
-            RcDestination.RECENT -> RecentScreen(
-                viewModel = libraryViewModel,
-                onOpenPlayer = openPlayer,
-                modifier = contentModifier,
-            )
-
-            RcDestination.SETTINGS -> SettingsPictureLabScreen(
-                viewModel = pictureLabViewModel,
-                onManageSmbShares = {
-                    returnToPlayerFromSettings = false
-                    selectedTab = RcDestination.FAVORITES
-                },
-                onBack = if (returnToPlayerFromSettings) {
-                    {
+                RcDestination.LAB -> SettingsPictureLabScreen(
+                    viewModel = pictureLabViewModel,
+                    onManageSmbShares = {
                         returnToPlayerFromSettings = false
-                        showPlayer = true
-                        onPlayerVisibilityChanged(true)
-                    }
-                } else {
-                    null
-                },
-                modifier = contentModifier,
-            )
+                        selectedTab = RcDestination.FAVORITES
+                    },
+                    onBack = if (returnToPlayerFromSettings) {
+                        {
+                            returnToPlayerFromSettings = false
+                            showPlayer = true
+                            onPlayerVisibilityChanged(true)
+                        }
+                    } else {
+                        null
+                    },
+                    modifier = contentModifier,
+                )
+            }
         }
     }
 
-    val rootModifier = modifier
+    val canvasModifier = modifier
         .fillMaxSize()
         .background(Brush.verticalGradient(listOf(p.canvasStart, p.canvasEnd)))
-        .safeDrawingPadding()
 
     if (layout.useNavigationRail) {
-        Row(rootModifier) {
+        Row(canvasModifier) {
             RcNavRail(
                 selected = selectedTab,
                 onSelect = {
                     returnToPlayerFromSettings = false
                     selectedTab = it
                 },
-                modifier = Modifier.padding(start = 10.dp, top = 10.dp, bottom = 10.dp),
             )
-            Box(Modifier.weight(1f).fillMaxHeight()) {
-                content(Modifier.fillMaxSize())
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .windowInsetsPadding(
+                        WindowInsets.safeDrawing.only(
+                            WindowInsetsSides.Top + WindowInsetsSides.End + WindowInsetsSides.Bottom,
+                        ),
+                    ),
+            ) {
+                tabContent(Modifier.fillMaxSize())
             }
         }
     } else {
-        Column(rootModifier) {
-            Box(Modifier.weight(1f).fillMaxWidth()) {
-                content(Modifier.fillMaxSize())
+        Column(canvasModifier) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .windowInsetsPadding(
+                        WindowInsets.safeDrawing.only(
+                            WindowInsetsSides.Top + WindowInsetsSides.Horizontal,
+                        ),
+                    ),
+            ) {
+                tabContent(Modifier.fillMaxSize())
             }
             RcBottomNavBar(
                 selected = selectedTab,
@@ -246,7 +262,6 @@ fun RcNavHost(
                     returnToPlayerFromSettings = false
                     selectedTab = it
                 },
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
             )
         }
     }

@@ -4,6 +4,9 @@ import com.rcplayer.app.core.contracts.*
 import com.rcplayer.app.core.model.*
 import com.rcplayer.app.ui.lab.MemorySettings
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.*
@@ -77,6 +80,7 @@ class PlayerViewModelTest {
     }
     private val engine = object : PlaybackEngine {
         override val stateFlow = MutableStateFlow(PlaybackState(videos.first(), durationMs = 10000))
+        override val positionMsFlow = MutableStateFlow(0L)
         var appliedRepeatMode: RepeatMode? = null
         var audioBoostDb: Int? = null
         var abLoop: Pair<Long?, Long?>? = null
@@ -88,6 +92,7 @@ class PlayerViewModelTest {
         var appliedHdrPreference: HdrModePreference? = null
         private fun update(change: PlaybackState.() -> PlaybackState) {
             stateFlow.value = stateFlow.value.change()
+            positionMsFlow.value = stateFlow.value.positionMs
         }
         override fun next() { playlist.next()?.let { stateFlow.value = PlaybackState(it) } }
         override fun previous() { playlist.previous()?.let { stateFlow.value = PlaybackState(it) } }
@@ -160,6 +165,22 @@ class PlayerViewModelTest {
     private fun TestScope.player() = PlayerViewModel(engine, playlist, frames, store, backgroundScope)
         .also { runCurrent() }
 
+    @Test fun positionTicksDoNotEmitPlayerUiState() = runTest {
+        val vm = player()
+        var uiEmissions = 0
+        val collector = backgroundScope.launch { vm.uiState.drop(1).collect { uiEmissions++ } }
+        runCurrent()
+
+        engine.stateFlow.value = engine.stateFlow.value.copy(positionMs = 5_000L)
+        engine.positionMsFlow.value = 5_000L
+        runCurrent()
+
+        assertEquals(5_000L, vm.positionMs.value)
+        assertEquals(0L, vm.uiState.value.playback.positionMs)
+        assertEquals(0, uiEmissions)
+        collector.cancel()
+    }
+
     @Test fun navigationRefreshesUpNextAndClosesDrawerOnSelection() = runTest {
         val vm = player()
         assertArrayEquals("2".toByteArray(), vm.uiState.value.upNextThumbnail)
@@ -185,6 +206,7 @@ class PlayerViewModelTest {
         vm.setSharpenEnabled(true)
         vm.setSharpnessPercent(72)
         vm.setUpscaleEnabled(true)
+        advanceTimeBy(250)
         runCurrent()
         assertTrue(store.settingsFlow.first().vividEnabled)
         assertTrue(store.settingsFlow.first().sharpenEnabled)
@@ -281,7 +303,7 @@ class PlayerViewModelTest {
         assertArrayEquals(byteArrayOf(30), vm.uiState.value.scrubPreviewBytes)
         vm.onScrubFinished(30)
         runCurrent()
-        assertEquals(30L, vm.uiState.value.playback.positionMs)
+        assertEquals(30L, vm.positionMs.value)
         assertNull(vm.uiState.value.scrubPositionMs)
         store.setScrubPreviewEnabled(false)
         runCurrent()

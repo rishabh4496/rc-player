@@ -5,9 +5,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
+internal data class SmbPrefetchSnapshot(val bytes: ByteArray, val length: Long)
+
 class SmbPrefetchCache(
-    private val maxBytesPerEntry: Int = 4 * 1024 * 1024,
-    private val maxTotalBytes: Int = 8 * 1024 * 1024,
+    private val maxBytesPerEntry: Int = 16 * 1024 * 1024,
+    private val maxTotalBytes: Int = 32 * 1024 * 1024,
 ) {
     private data class Prefix(val bytes: ByteArray, val length: Long)
 
@@ -52,6 +54,12 @@ class SmbPrefetchCache(
     fun hasCachedPrefix(uri: String): Boolean = synchronized(entries) { entries.containsKey(uri) }
 
     fun cachedLength(uri: String): Long? = synchronized(entries) { entries[uri]?.length }
+
+    fun cachedPrefixBytes(uri: String): Int = synchronized(entries) { entries[uri]?.bytes?.size ?: 0 }
+
+    internal fun snapshot(uri: String): SmbPrefetchSnapshot? = synchronized(entries) {
+        entries[uri]?.let { SmbPrefetchSnapshot(it.bytes, it.length) }
+    }
 
     fun readCached(uri: String, offset: Long, target: ByteArray, destOffset: Int, length: Int): Int {
         val bytes = synchronized(entries) { entries[uri]?.bytes } ?: return 0

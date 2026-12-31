@@ -1,12 +1,18 @@
 package com.rcplayer.app.ui.network
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -27,24 +33,24 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.MergeType
-import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.NetworkCheck
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Refresh
@@ -52,12 +58,17 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarOutline
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.Tab
 import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.WifiFind
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -65,6 +76,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -90,10 +102,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -106,16 +116,19 @@ import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.rcplayer.app.core.contracts.RcTheme
 import com.rcplayer.app.core.model.DiscoveredHost
+import com.rcplayer.app.core.model.NetworkEntry
 import com.rcplayer.app.core.model.NetworkHostProfile
 import com.rcplayer.app.core.model.NetworkProtocol
 import com.rcplayer.app.core.model.NetworkTabState
 import com.rcplayer.app.ui.adaptive.rememberDeviceLayoutProfile
 import com.rcplayer.app.ui.library.MediaCard
-import com.rcplayer.app.ui.library.PlaybackActions
+import com.rcplayer.app.ui.library.MediaFilter
 import com.rcplayer.app.ui.library.VideoTitle
 import com.rcplayer.app.ui.library.fullRow
 import java.util.UUID
 import kotlinx.coroutines.delay
+
+private val NetOledSurface = Color(0xFF0D0F14)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -133,6 +146,7 @@ fun NetworkHubScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val p = RcTheme.palette
+    val s = RcTheme.style
     val layout = rememberDeviceLayoutProfile()
     val active = state.activeProfile
     val activeTab = remember(state.tabs, state.activeTabId) {
@@ -151,7 +165,7 @@ fun NetworkHubScreen(
     var showNewTabPicker by rememberSaveable { mutableStateOf(false) }
     var showDiscoverySheet by rememberSaveable { mutableStateOf(false) }
     var isPullRefreshing by remember { mutableStateOf(false) }
-
+    var searching by rememberSaveable { mutableStateOf(state.searchQuery.isNotEmpty()) }
     var loginOnly by rememberSaveable { mutableStateOf(false) }
 
     fun showEditor(profile: NetworkHostProfile?, edit: Boolean = false, login: Boolean = false) {
@@ -195,24 +209,25 @@ fun NetworkHubScreen(
             .fillMaxSize()
             .background(Brush.verticalGradient(listOf(p.canvasStart, p.canvasEnd))),
     ) {
-        // 1. Sleek Top Bar (single compact row)
+        // ROW 1: Unified Top Bar (Back/Host switcher pill + Active Host title + 48dp Scan Wi-Fi + 48dp Add Host)
         NetworkTopBar(
+            activeProfile = active,
+            queueCount = state.queueCount,
             showBack = nested || onBack != null,
             isScanning = state.isScanning,
-            queueCount = state.queueCount,
             onBack = { if (nested) viewModel.navigateUp() else onBack?.invoke() },
+            onSwitchHostClick = { showNewTabPicker = true },
             onScanClick = ::openDiscoverySheet,
             onAddHostClick = { showEditor(null) },
             modifier = Modifier.padding(
                 start = if (nested || onBack != null) 4.dp else horizontalPad,
-                end = horizontalPad,
-                top = 8.dp,
-                bottom = 4.dp,
+                end = (horizontalPad - 4.dp).coerceAtLeast(4.dp),
+                top = 6.dp,
             ),
         )
 
-        // 2. Browser-Style Multi-Tab Strip
-        if (state.tabs.isNotEmpty()) {
+        // Show slim multi-tab strip ONLY when tabs.size > 1
+        if (state.tabs.size > 1) {
             BrowserTabStrip(
                 tabs = state.tabs,
                 activeTabId = state.activeTabId,
@@ -231,7 +246,6 @@ fun NetworkHubScreen(
         }
 
         if (active == null) {
-            // 3. Clean Empty State when no tab is open
             EmptyNetworkState(
                 savedProfiles = state.savedProfiles,
                 onScanWifi = ::openDiscoverySheet,
@@ -244,19 +258,41 @@ fun NetworkHubScreen(
                     .padding(horizontal = horizontalPad),
             )
         } else {
-            // 4. Ultra-Compact Single-Line Active Host Header
-            ActiveHostHeader(
+            // ROW 2: Unified Utility Bar (connection status dot + scrollable Breadcrumbs + 48dp Search + 48dp MoreVert overflow)
+            UtilityBreadcrumbBar(
                 profile = active,
                 activeTab = activeTab,
                 state = state,
+                searching = searching,
                 isCurrentFolderPinned = isCurrentFolderPinned,
+                onNavigateBreadcrumb = viewModel::navigateToBreadcrumb,
+                onToggleSearch = {
+                    searching = !searching
+                    if (!searching) viewModel.updateSearchQuery("")
+                },
                 onToggleFavoriteHost = onToggleFavoriteHost,
                 onTogglePinFolder = onTogglePinFolder,
                 onCheckIp = { viewModel.probeAndSwitchActiveIp(active.id) },
-                onEdit = { showEditor(active, true) },
+                onEditHost = { showEditor(active, edit = true) },
                 onRefresh = viewModel::refreshCurrentDirectory,
-                modifier = Modifier.padding(horizontal = horizontalPad, vertical = 3.dp),
+                onNewTab = { showNewTabPicker = true },
+                modifier = Modifier.padding(start = horizontalPad, end = (horizontalPad - 4.dp).coerceAtLeast(4.dp)),
             )
+
+            // Expandable Search bar
+            AnimatedVisibility(
+                visible = searching || state.searchQuery.isNotEmpty(),
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically(),
+            ) {
+                Box(Modifier.padding(horizontal = horizontalPad, vertical = 4.dp)) {
+                    MediaFilter(
+                        value = state.searchQuery,
+                        hint = "Filter folders & videos",
+                        change = viewModel::updateSearchQuery,
+                    )
+                }
+            }
 
             // Optional per-tab status notice
             activeTab?.statusNotice?.let { notice ->
@@ -267,22 +303,6 @@ fun NetworkHubScreen(
                 )
             }
 
-            // Slim Breadcrumbs
-            BreadcrumbBar(
-                breadcrumbs = state.breadcrumbs,
-                onNavigate = viewModel::navigateToBreadcrumb,
-                horizontalPadding = horizontalPad,
-            )
-
-            // Slim Search Filter
-            CompactSearchBar(
-                value = state.searchQuery,
-                placeholder = "Filter folders & videos",
-                onValueChange = viewModel::updateSearchQuery,
-                modifier = Modifier.padding(horizontal = horizontalPad, vertical = 4.dp),
-            )
-
-            // Thin linear progress bar when loading (not overlapping pull spinner)
             if (state.isLoading && !isPullRefreshing) {
                 LinearProgressIndicator(
                     modifier = Modifier
@@ -290,13 +310,12 @@ fun NetworkHubScreen(
                         .height(2.dp)
                         .padding(horizontal = horizontalPad),
                     color = p.accent,
-                    trackColor = p.border.copy(alpha = 0.5f),
+                    trackColor = p.border.copy(alpha = 0.4f),
                 )
             }
 
-            // 5. Material 3 PullToRefreshBox wrapping the full-height folder & video grid
+            // Spacious single-column list on phones (< 600dp), multi-column grid on tablets
             val pullState = rememberPullToRefreshState()
-            val spacing = if (RcTheme.style.compactDensity) 7.dp else layout.cardSpacing
             PullToRefreshBox(
                 isRefreshing = isPullRefreshing,
                 onRefresh = {
@@ -317,99 +336,86 @@ fun NetworkHubScreen(
                     .weight(1f)
                     .fillMaxWidth(),
             ) {
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(layout.gridColumns),
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(
-                        start = horizontalPad,
-                        end = horizontalPad,
-                        top = 6.dp,
-                        bottom = 16.dp,
-                    ),
-                    verticalArrangement = Arrangement.spacedBy(spacing),
-                    horizontalArrangement = Arrangement.spacedBy(spacing),
-                ) {
-                    state.errorMessage?.let { message ->
-                        fullRow {
-                            MediaCard {
-                                Text(message, color = p.error, fontSize = 13.sp)
-                                TextButton(
-                                    onClick = viewModel::refreshCurrentDirectory,
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                                ) {
-                                    Text("Retry", color = p.accent, fontWeight = FontWeight.Bold)
-                                }
-                                if (active.protocol.supportsCredentials) {
-                                    TextButton(onClick = { showEditor(active, edit = true, login = true) }) {
-                                        Text("Edit login", color = p.accent)
-                                    }
-                                }
-                            }
-                        }
-                    }
+                BoxWithConstraints(Modifier.fillMaxSize()) {
+                    val useGrid = maxWidth >= 600.dp
+                    val errorMessage = state.errorMessage
 
-                    if (sortedVisible.isEmpty() && !state.isLoading && state.errorMessage == null) {
-                        fullRow {
-                            Box(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 36.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    if (state.searchQuery.isBlank()) "Empty folder" else "No matches",
-                                    color = p.textMuted,
-                                    fontSize = 13.sp,
-                                )
-                            }
-                        }
-                    }
-
-                    itemsIndexed(sortedVisible, key = { index, entry -> "${index}_${entry.id}" }) { _, entry ->
-                        val action = if (entry.isDirectory) {
-                            Modifier.clickable { viewModel.openFolder(entry) }
-                        } else {
-                            Modifier
-                        }
-                        val compactGrid = layout.gridColumns >= 2
-                        MediaCard(action) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    imageVector = if (entry.isDirectory) Icons.Default.Folder else Icons.Default.Videocam,
-                                    contentDescription = null,
-                                    tint = if (entry.isDirectory) p.accent else p.textMuted,
-                                    modifier = Modifier.size(20.dp),
-                                )
-                                Column(
-                                    Modifier
-                                        .weight(1f)
-                                        .padding(horizontal = 8.dp),
-                                ) {
-                                    VideoTitle(entry.name)
-                                    entry.itemCountHint?.let {
-                                        Text("$it items", color = p.textMuted, fontSize = 11.sp)
-                                    }
-                                }
-                                if (!entry.isDirectory && !compactGrid) {
-                                    PlaybackActions(
-                                        play = {
-                                            viewModel.playEntry(entry)
-                                            onOpenPlayer()
-                                        },
-                                        enqueue = { viewModel.enqueueEntry(entry) },
+                    if (useGrid) {
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(layout.gridColumns.coerceAtLeast(2)),
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(
+                                start = horizontalPad,
+                                end = horizontalPad,
+                                top = 6.dp,
+                                bottom = 20.dp,
+                            ),
+                            verticalArrangement = Arrangement.spacedBy(if (s.compactDensity) 8.dp else 10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(if (s.compactDensity) 8.dp else 10.dp),
+                        ) {
+                            if (errorMessage != null) {
+                                fullRow {
+                                    NetworkErrorCard(
+                                        message = errorMessage,
+                                        supportsCredentials = active.protocol.supportsCredentials,
+                                        onRetry = viewModel::refreshCurrentDirectory,
+                                        onEditLogin = { showEditor(active, edit = true, login = true) },
                                     )
                                 }
                             }
-                            if (!entry.isDirectory && compactGrid) {
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                                    PlaybackActions(
-                                        play = {
-                                            viewModel.playEntry(entry)
-                                            onOpenPlayer()
-                                        },
-                                        enqueue = { viewModel.enqueueEntry(entry) },
+                            if (sortedVisible.isEmpty() && !state.isLoading && errorMessage == null) {
+                                fullRow {
+                                    EmptyFolderMessage(isSearching = state.searchQuery.isNotBlank())
+                                }
+                            }
+                            items(sortedVisible, key = { entry -> entry.fullPath }) { entry ->
+                                NetworkEntryRow(
+                                    entry = entry,
+                                    onOpenFolder = { viewModel.openFolder(entry) },
+                                    onPlay = {
+                                        viewModel.playEntry(entry)
+                                        onOpenPlayer()
+                                    },
+                                    onEnqueue = { viewModel.enqueueEntry(entry) },
+                                )
+                            }
+                        }
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(
+                                start = horizontalPad,
+                                end = horizontalPad,
+                                top = 6.dp,
+                                bottom = 20.dp,
+                            ),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (errorMessage != null) {
+                                item(key = "network_error_banner") {
+                                    NetworkErrorCard(
+                                        message = errorMessage,
+                                        supportsCredentials = active.protocol.supportsCredentials,
+                                        onRetry = viewModel::refreshCurrentDirectory,
+                                        onEditLogin = { showEditor(active, edit = true, login = true) },
                                     )
                                 }
+                            }
+                            if (sortedVisible.isEmpty() && !state.isLoading && errorMessage == null) {
+                                item(key = "network_empty_folder") {
+                                    EmptyFolderMessage(isSearching = state.searchQuery.isNotBlank())
+                                }
+                            }
+                            items(sortedVisible, key = { entry -> entry.fullPath }) { entry ->
+                                NetworkEntryRow(
+                                    entry = entry,
+                                    onOpenFolder = { viewModel.openFolder(entry) },
+                                    onPlay = {
+                                        viewModel.playEntry(entry)
+                                        onOpenPlayer()
+                                    },
+                                    onEnqueue = { viewModel.enqueueEntry(entry) },
+                                )
                             }
                         }
                     }
@@ -418,15 +424,14 @@ fun NetworkHubScreen(
         }
     }
 
-    // 6. Material 3 ModalBottomSheet for Wi-Fi LAN Discovery
     if (showDiscoverySheet) {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
             onDismissRequest = { showDiscoverySheet = false },
             sheetState = sheetState,
-            containerColor = p.card,
+            containerColor = if (s.forceTrueBlackCanvas) NetOledSurface else p.card,
             contentColor = p.textPrimary,
-            shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+            shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp),
         ) {
             DiscoverySheetContent(
                 discoveredHosts = state.discoveredHosts,
@@ -504,24 +509,28 @@ fun NetworkHubScreen(
 
 @Composable
 private fun NetworkTopBar(
+    activeProfile: NetworkHostProfile?,
+    queueCount: Int,
     showBack: Boolean,
     isScanning: Boolean,
-    queueCount: Int,
     onBack: () -> Unit,
+    onSwitchHostClick: () -> Unit,
     onScanClick: () -> Unit,
     onAddHostClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val p = RcTheme.palette
     Row(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 52.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         if (showBack) {
             IconButton(
                 onClick = onBack,
-                modifier = Modifier.size(36.dp),
+                modifier = Modifier.size(48.dp),
             ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.ArrowBack,
@@ -530,284 +539,405 @@ private fun NetworkTopBar(
                 )
             }
         }
-        Text(
-            text = "Network",
-            modifier = Modifier.weight(1f),
-            color = p.textPrimary,
-            fontWeight = FontWeight.Bold,
-            fontSize = 20.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        if (queueCount > 0) {
-            BadgeText("Q · $queueCount")
-        }
-        Row(
-            modifier = Modifier
-                .clip(CircleShape)
-                .background(if (isScanning) p.accent.copy(alpha = 0.2f) else p.cardElevated)
-                .border(
-                    width = 1.dp,
-                    color = if (isScanning) p.accent.copy(alpha = 0.6f) else p.border,
-                    shape = CircleShape,
+        if (activeProfile != null) {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onSwitchHostClick)
+                    .padding(horizontal = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = activeProfile.displayName,
+                    modifier = Modifier.weight(1f, fill = false),
+                    color = p.textPrimary,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 19.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
-                .clickable(onClick = onScanClick)
-                .padding(horizontal = 10.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-        ) {
-            Icon(
-                imageVector = Icons.Default.WifiFind,
-                contentDescription = "Scan Wi-Fi",
-                tint = p.accent,
-                modifier = Modifier.size(16.dp),
-            )
+                Icon(
+                    imageVector = Icons.Default.ExpandMore,
+                    contentDescription = "Switch host",
+                    tint = p.textMuted,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        } else {
             Text(
-                text = if (isScanning) "Scanning" else "Scan Wi-Fi",
+                text = "Network",
+                modifier = Modifier.weight(1f),
+                color = p.textPrimary,
+                fontWeight = FontWeight.Bold,
+                fontSize = 21.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (queueCount > 0) {
+            Text(
+                text = "Q·$queueCount",
+                modifier = Modifier
+                    .padding(end = 2.dp)
+                    .clip(CircleShape)
+                    .background(p.accent.copy(alpha = 0.14f))
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
                 color = p.accent,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
+                style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
                 maxLines = 1,
             )
         }
-        Box(
-            modifier = Modifier
-                .size(32.dp)
-                .clip(CircleShape)
-                .background(p.cardElevated)
-                .border(1.dp, p.border, CircleShape)
-                .clickable(onClick = onAddHostClick),
-            contentAlignment = Alignment.Center,
+        IconButton(
+            onClick = onScanClick,
+            modifier = Modifier.size(48.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Default.WifiFind,
+                    contentDescription = "Scan Wi-Fi",
+                    tint = if (isScanning) p.accent else p.textPrimary,
+                )
+                if (isScanning) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .size(7.dp)
+                            .background(p.accent, CircleShape),
+                    )
+                }
+            }
+        }
+        IconButton(
+            onClick = onAddHostClick,
+            modifier = Modifier.size(48.dp),
         ) {
             Icon(
                 imageVector = Icons.Default.Add,
-                contentDescription = "Add Host",
-                tint = p.textPrimary,
-                modifier = Modifier.size(18.dp),
+                contentDescription = "Add host",
+                tint = p.accent,
             )
         }
     }
 }
 
 @Composable
-private fun ActiveHostHeader(
+private fun UtilityBreadcrumbBar(
     profile: NetworkHostProfile,
     activeTab: NetworkTabState?,
     state: NetworkHubUiState,
+    searching: Boolean,
     isCurrentFolderPinned: Boolean,
+    onNavigateBreadcrumb: (Int) -> Unit,
+    onToggleSearch: () -> Unit,
     onToggleFavoriteHost: ((String) -> Unit)?,
     onTogglePinFolder: (() -> Unit)?,
     onCheckIp: () -> Unit,
-    onEdit: () -> Unit,
+    onEditHost: () -> Unit,
     onRefresh: () -> Unit,
+    onNewTab: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val p = RcTheme.palette
     val s = RcTheme.style
-    val shape = RoundedCornerShape(s.buttonCornerRadius)
-    val activeIp = activeTab?.activeEndpointHost?.takeIf { it.isNotBlank() } ?: profile.host
-    val candidateCount = profile.allCandidateHosts().size
-    val statusLabel = when {
-        state.errorMessage != null -> "Error"
-        state.isLoading -> "Loading"
-        state.isFromCache -> "Cached"
-        state.isConnected -> "Connected"
-        else -> "Ready"
-    }
+    val scroll = rememberScrollState()
+    LaunchedEffect(state.breadcrumbs, scroll.maxValue) { scroll.scrollTo(scroll.maxValue) }
+
     val statusColor = when {
         state.errorMessage != null -> p.error
+        state.isLoading -> p.accent
         state.isConnected -> p.success
         state.isFromCache -> p.warning
-        else -> p.accent
+        else -> p.textMuted
     }
+    val activeIp = activeTab?.activeEndpointHost?.takeIf { it.isNotBlank() } ?: profile.host
+    val candidateCount = profile.allCandidateHosts().size
+    var menuExpanded by remember { mutableStateOf(false) }
 
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clip(shape)
-            .background(p.card.copy(alpha = s.cardAlpha))
-            .border(s.cardBorderWidth, p.border, shape)
-            .padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+            .heightIn(min = 48.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         Box(
-            Modifier
-                .size(7.dp)
+            modifier = Modifier
+                .padding(end = 8.dp)
+                .size(8.dp)
                 .background(statusColor, CircleShape),
         )
-        Text(
-            text = activeIp,
-            modifier = Modifier.weight(1f, fill = true),
-            color = p.textPrimary,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        StatusBadge(statusLabel, statusColor)
-        if (candidateCount > 1) {
-            StatusBadge("$candidateCount IPs", p.secondaryAccent)
-        }
-        if (onToggleFavoriteHost != null) {
-            CompactHeaderIcon(
-                icon = if (profile.isFavorite) Icons.Default.Star else Icons.Default.StarOutline,
-                contentDescription = if (profile.isFavorite) "Unstar host" else "Star host",
-                tint = if (profile.isFavorite) p.warning else p.textMuted,
-                onClick = { onToggleFavoriteHost(profile.id) },
-            )
-        }
-        if (onTogglePinFolder != null) {
-            CompactHeaderIcon(
-                icon = if (isCurrentFolderPinned) Icons.Default.PushPin else Icons.Outlined.PushPin,
-                contentDescription = if (isCurrentFolderPinned) "Unpin folder" else "Pin folder",
-                tint = if (isCurrentFolderPinned) p.accent else p.textMuted,
-                onClick = onTogglePinFolder,
-            )
-        }
-        if (candidateCount > 1) {
-            CompactHeaderIcon(
-                icon = Icons.Default.NetworkCheck,
-                contentDescription = "Check IP",
-                tint = p.secondaryAccent,
-                onClick = onCheckIp,
-            )
-        }
-        CompactHeaderIcon(
-            icon = Icons.Default.Edit,
-            contentDescription = "Edit host",
-            tint = p.textMuted,
-            onClick = onEdit,
-        )
-        CompactHeaderIcon(
-            icon = Icons.Default.Refresh,
-            contentDescription = "Refresh directory",
-            tint = if (state.isLoading) p.textMuted.copy(alpha = 0.4f) else p.accent,
-            enabled = !state.isLoading,
-            onClick = onRefresh,
-        )
-    }
-}
-
-@Composable
-private fun CompactHeaderIcon(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    contentDescription: String,
-    tint: Color,
-    enabled: Boolean = true,
-    onClick: () -> Unit,
-) {
-    Box(
-        modifier = Modifier
-            .size(30.dp)
-            .clip(CircleShape)
-            .clickable(enabled = enabled, onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = contentDescription,
-            tint = tint,
-            modifier = Modifier.size(16.dp),
-        )
-    }
-}
-
-@Composable
-private fun BreadcrumbBar(
-    breadcrumbs: List<String>,
-    onNavigate: (Int) -> Unit,
-    horizontalPadding: androidx.compose.ui.unit.Dp,
-) {
-    val p = RcTheme.palette
-    val scroll = rememberScrollState()
-    LaunchedEffect(breadcrumbs, scroll.maxValue) { scroll.scrollTo(scroll.maxValue) }
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(scroll)
-            .padding(horizontal = horizontalPadding, vertical = 2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-    ) {
-        breadcrumbs.forEachIndexed { index, name ->
-            val isLast = index == breadcrumbs.lastIndex
-            if (index > 0) {
-                Text("›", color = p.textMuted, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 2.dp))
-            }
-            Text(
-                text = name,
-                color = if (isLast) p.textPrimary else p.accent,
-                fontSize = 12.sp,
-                fontWeight = if (isLast) FontWeight.SemiBold else FontWeight.Medium,
-                maxLines = 1,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
-                    .clickable(enabled = !isLast) { onNavigate(index) }
-                    .padding(horizontal = 6.dp, vertical = 3.dp),
-            )
-        }
-    }
-}
-
-@Composable
-private fun CompactSearchBar(
-    value: String,
-    placeholder: String,
-    onValueChange: (String) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val p = RcTheme.palette
-    val shape = RoundedCornerShape(RcTheme.style.buttonCornerRadius)
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(36.dp)
-            .clip(shape)
-            .background(p.card.copy(alpha = RcTheme.style.cardAlpha))
-            .border(1.dp, p.border, shape)
-            .padding(horizontal = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Icon(
-            imageVector = Icons.Default.Search,
-            contentDescription = null,
-            tint = p.textMuted,
-            modifier = Modifier.size(16.dp),
-        )
-        Box(
-            modifier = Modifier.weight(1f),
-            contentAlignment = Alignment.CenterStart,
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .horizontalScroll(scroll),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (value.isEmpty()) {
-                Text(placeholder, color = p.textMuted, fontSize = 12.sp, maxLines = 1)
+            if (state.breadcrumbs.size <= 1) {
+                Text(
+                    text = activeIp,
+                    color = p.textMuted,
+                    fontSize = 12.sp,
+                    style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
+                    maxLines = 1,
+                )
+            } else {
+                state.breadcrumbs.forEachIndexed { index, name ->
+                    val isLast = index == state.breadcrumbs.lastIndex
+                    if (index > 0) {
+                        Text("›", color = p.textMuted, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 3.dp))
+                    }
+                    Box(
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(enabled = !isLast) { onNavigateBreadcrumb(index) }
+                            .padding(horizontal = 6.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = name,
+                            color = if (isLast) p.textPrimary else p.accent,
+                            fontSize = 12.sp,
+                            fontWeight = if (isLast) FontWeight.Bold else FontWeight.Medium,
+                            maxLines = 1,
+                        )
+                    }
+                }
             }
-            BasicTextField(
-                value = value,
-                onValueChange = onValueChange,
-                singleLine = true,
-                textStyle = TextStyle(color = p.textPrimary, fontSize = 12.sp),
-                cursorBrush = SolidColor(p.accent),
-                modifier = Modifier.fillMaxWidth(),
+        }
+        IconButton(
+            onClick = onToggleSearch,
+            modifier = Modifier.size(48.dp),
+        ) {
+            Icon(
+                imageVector = if (searching) Icons.Default.Close else Icons.Default.Search,
+                contentDescription = if (searching) "Close search" else "Search folder",
+                tint = if (searching) p.accent else p.textPrimary,
             )
         }
-        if (value.isNotEmpty()) {
-            Box(
-                modifier = Modifier
-                    .size(22.dp)
-                    .clip(CircleShape)
-                    .clickable { onValueChange("") },
-                contentAlignment = Alignment.Center,
+        Box {
+            IconButton(
+                onClick = { menuExpanded = true },
+                modifier = Modifier.size(48.dp),
             ) {
                 Icon(
-                    imageVector = Icons.Default.Close,
-                    contentDescription = "Clear filter",
-                    tint = p.textMuted,
-                    modifier = Modifier.size(14.dp),
+                    imageVector = Icons.Default.MoreVert,
+                    contentDescription = "Host options",
+                    tint = p.textPrimary,
+                )
+            }
+            DropdownMenu(
+                expanded = menuExpanded,
+                onDismissRequest = { menuExpanded = false },
+                containerColor = if (s.forceTrueBlackCanvas) Color(0xFF141820) else p.cardElevated,
+            ) {
+                if (onTogglePinFolder != null) {
+                    DropdownMenuItem(
+                        text = { Text(if (isCurrentFolderPinned) "Unpin Folder" else "Pin Folder", color = p.textPrimary) },
+                        leadingIcon = {
+                            Icon(
+                                if (isCurrentFolderPinned) Icons.Default.PushPin else Icons.Outlined.PushPin,
+                                null,
+                                tint = p.accent,
+                            )
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onTogglePinFolder()
+                        },
+                    )
+                }
+                if (onToggleFavoriteHost != null) {
+                    DropdownMenuItem(
+                        text = { Text(if (profile.isFavorite) "Unstar Host" else "Star Host", color = p.textPrimary) },
+                        leadingIcon = {
+                            Icon(
+                                if (profile.isFavorite) Icons.Default.Star else Icons.Default.StarOutline,
+                                null,
+                                tint = p.warning,
+                            )
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onToggleFavoriteHost(profile.id)
+                        },
+                    )
+                }
+                if (candidateCount > 1) {
+                    DropdownMenuItem(
+                        text = { Text("Check IP ($candidateCount IPs)", color = p.textPrimary) },
+                        leadingIcon = { Icon(Icons.Default.NetworkCheck, null, tint = p.secondaryAccent) },
+                        onClick = {
+                            menuExpanded = false
+                            onCheckIp()
+                        },
+                    )
+                }
+                DropdownMenuItem(
+                    text = { Text("Edit Login / Host", color = p.textPrimary) },
+                    leadingIcon = { Icon(Icons.Default.Edit, null, tint = p.textPrimary) },
+                    onClick = {
+                        menuExpanded = false
+                        onEditHost()
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text("Refresh", color = p.textPrimary) },
+                    leadingIcon = { Icon(Icons.Default.Refresh, null, tint = p.accent) },
+                    onClick = {
+                        menuExpanded = false
+                        onRefresh()
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text("Open in New Tab", color = p.textPrimary) },
+                    leadingIcon = { Icon(Icons.Default.Tab, null, tint = p.secondaryAccent) },
+                    onClick = {
+                        menuExpanded = false
+                        onNewTab()
+                    },
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun NetworkEntryRow(
+    entry: NetworkEntry,
+    onOpenFolder: () -> Unit,
+    onPlay: () -> Unit,
+    onEnqueue: () -> Unit,
+) {
+    val p = RcTheme.palette
+    val s = RcTheme.style
+    val shape = RoundedCornerShape(s.cardCornerRadius)
+    val fill = if (s.forceTrueBlackCanvas) NetOledSurface else p.card
+    val detail = remember(entry.isDirectory, entry.itemCountHint, entry.sizeBytes) {
+        when {
+            entry.isDirectory -> entry.itemCountHint?.let { if (it == 1) "1 item" else "$it items" }
+            entry.sizeBytes > 0L -> formatBytes(entry.sizeBytes)
+            else -> null
+        }
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 58.dp)
+            .clip(shape)
+            .background(fill.copy(alpha = s.cardAlpha))
+            .border(0.75.dp, p.border.copy(alpha = 0.65f), shape)
+            .clickable(onClick = if (entry.isDirectory) onOpenFolder else onPlay)
+            .padding(start = 12.dp, end = if (entry.isDirectory) 12.dp else 4.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(38.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background((if (entry.isDirectory) p.accent else p.secondaryAccent).copy(alpha = 0.14f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = if (entry.isDirectory) Icons.Default.Folder else Icons.Default.Videocam,
+                contentDescription = null,
+                tint = if (entry.isDirectory) p.accent else p.secondaryAccent,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            VideoTitle(entry.name)
+            if (detail != null) {
+                Text(
+                    text = detail,
+                    color = p.textMuted,
+                    fontSize = 12.sp,
+                    style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
+                    maxLines = 1,
+                )
+            }
+        }
+        if (entry.isDirectory) {
+            Icon(Icons.Default.ChevronRight, contentDescription = null, tint = p.textMuted, modifier = Modifier.size(20.dp))
+        } else {
+            IconButton(
+                onClick = onEnqueue,
+                modifier = Modifier.size(48.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.PlaylistAdd,
+                    contentDescription = "Add ${entry.name} to queue",
+                    tint = p.accent,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun NetworkErrorCard(
+    message: String,
+    supportsCredentials: Boolean,
+    onRetry: () -> Unit,
+    onEditLogin: () -> Unit,
+) {
+    val p = RcTheme.palette
+    MediaCard {
+        Text(message, color = p.error, fontSize = 13.sp)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextButton(
+                onClick = onRetry,
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) {
+                Text("Retry", color = p.accent, fontWeight = FontWeight.Bold)
+            }
+            if (supportsCredentials) {
+                TextButton(
+                    onClick = onEditLogin,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text("Edit login", color = p.accent, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EmptyFolderMessage(isSearching: Boolean) {
+    val p = RcTheme.palette
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 44.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = if (isSearching) "No matching items" else "Empty folder",
+            color = p.textMuted,
+            fontSize = 13.sp,
+        )
+    }
+}
+
+private fun formatBytes(bytes: Long): String {
+    val kb = 1024.0
+    val mb = kb * 1024.0
+    val gb = mb * 1024.0
+    return when {
+        bytes >= gb -> String.format(java.util.Locale.ROOT, "%.1f GB", bytes / gb)
+        bytes >= mb -> String.format(java.util.Locale.ROOT, "%.0f MB", bytes / mb)
+        bytes >= kb -> String.format(java.util.Locale.ROOT, "%.0f KB", bytes / kb)
+        else -> "$bytes B"
     }
 }
 
@@ -841,7 +971,7 @@ private fun EmptyNetworkState(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(50.dp)
+                        .size(52.dp)
                         .clip(CircleShape)
                         .background(p.accent.copy(alpha = 0.14f)),
                     contentAlignment = Alignment.Center,
@@ -857,7 +987,7 @@ private fun EmptyNetworkState(
                     text = "No open network tab",
                     color = p.textPrimary,
                     fontWeight = FontWeight.Bold,
-                    fontSize = 17.sp,
+                    fontSize = 18.sp,
                 )
                 Text(
                     text = "SMB · DLNA · WebDAV · FTP · SFTP · RC Share",
@@ -872,56 +1002,57 @@ private fun EmptyNetworkState(
                 ) {
                     Button(
                         onClick = onScanWifi,
+                        modifier = Modifier.heightIn(min = 48.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = p.accent,
                             contentColor = p.onAccent,
                         ),
-                        shape = RoundedCornerShape(RcTheme.style.buttonCornerRadius),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                        shape = CircleShape,
                     ) {
-                        Icon(Icons.Default.WifiFind, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Default.WifiFind, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("Scan Wi-Fi", fontWeight = FontWeight.Bold, fontSize = 13.sp)
                     }
                     OutlinedButton(
                         onClick = onOpenFavorites,
-                        shape = RoundedCornerShape(RcTheme.style.buttonCornerRadius),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                        modifier = Modifier.heightIn(min = 48.dp),
+                        shape = CircleShape,
                     ) {
-                        Text("Open Favorites", color = p.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                        Text("Favorites", color = p.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                     }
                 }
 
                 TextButton(
                     onClick = onAddHost,
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                    modifier = Modifier.heightIn(min = 48.dp),
                 ) {
-                    Icon(Icons.Default.Add, contentDescription = null, tint = p.accent, modifier = Modifier.size(15.dp))
+                    Icon(Icons.Default.Add, contentDescription = null, tint = p.accent, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(4.dp))
                     Text("Add Host", color = p.accent, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                 }
 
                 if (savedProfiles.isNotEmpty()) {
-                    HorizontalDivider(color = p.border.copy(alpha = 0.7f), modifier = Modifier.padding(top = 4.dp))
+                    HorizontalDivider(color = p.border.copy(alpha = 0.6f), modifier = Modifier.padding(top = 4.dp))
                     Text(
-                        text = "Quick open",
+                        text = "Quick Open",
                         color = p.textMuted,
-                        fontSize = 11.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                     )
                     FlowRow(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         savedProfiles.take(4).forEach { profile ->
                             Row(
                                 modifier = Modifier
+                                    .heightIn(min = 48.dp)
                                     .clip(CircleShape)
                                     .background(p.cardElevated)
-                                    .border(1.dp, p.border, CircleShape)
+                                    .border(0.75.dp, p.border.copy(alpha = 0.7f), CircleShape)
                                     .clickable { onOpenProfile(profile) }
-                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                    .padding(horizontal = 14.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
@@ -936,7 +1067,7 @@ private fun EmptyNetworkState(
                                 Text(
                                     text = profile.protocol.badge,
                                     color = p.accent,
-                                    fontSize = 10.sp,
+                                    fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
                                 )
                             }
@@ -982,23 +1113,26 @@ private fun DiscoverySheetContent(
             )
             OutlinedButton(
                 onClick = onToggleScan,
-                shape = RoundedCornerShape(RcTheme.style.buttonCornerRadius),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                modifier = Modifier.heightIn(min = 48.dp),
+                shape = CircleShape,
             ) {
                 Text(
                     text = if (isScanning) "Stop" else "Scan",
                     color = if (isScanning) p.error else p.accent,
                     fontWeight = FontWeight.Bold,
-                    fontSize = 12.sp,
+                    fontSize = 13.sp,
                 )
             }
         }
 
         if (isScanning) {
             LinearProgressIndicator(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(2.dp)
+                    .clip(CircleShape),
                 color = p.accent,
-                trackColor = p.border,
+                trackColor = p.border.copy(alpha = 0.5f),
             )
         }
 
@@ -1014,7 +1148,7 @@ private fun DiscoverySheetContent(
                     imageVector = Icons.Default.WifiFind,
                     contentDescription = null,
                     tint = p.textMuted,
-                    modifier = Modifier.size(30.dp),
+                    modifier = Modifier.size(32.dp),
                 )
                 Text(
                     text = if (isScanning) {
@@ -1026,7 +1160,10 @@ private fun DiscoverySheetContent(
                     fontSize = 13.sp,
                     textAlign = TextAlign.Center,
                 )
-                TextButton(onClick = onAddManual) {
+                TextButton(
+                    onClick = onAddManual,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
                     Text("+ Add Host Manually", color = p.accent, fontWeight = FontWeight.Bold)
                 }
             }
@@ -1060,26 +1197,28 @@ private val NetworkProtocol.badge get() = if (this == NetworkProtocol.DLNA) "DLN
 private fun BadgeText(text: String) {
     val p = RcTheme.palette
     Text(
-        text,
-        Modifier
-            .background(p.accent.copy(alpha = .12f), CircleShape)
+        text = text,
+        modifier = Modifier
+            .background(p.accent.copy(alpha = 0.14f), CircleShape)
             .padding(horizontal = 9.dp, vertical = 4.dp),
         color = p.accent,
         fontSize = 11.sp,
         fontWeight = FontWeight.Bold,
+        style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
     )
 }
 
 @Composable
 private fun StatusBadge(text: String, tint: Color) {
     Text(
-        text,
-        Modifier
-            .background(tint.copy(alpha = .14f), CircleShape)
-            .padding(horizontal = 7.dp, vertical = 2.dp),
+        text = text,
+        modifier = Modifier
+            .background(tint.copy(alpha = 0.14f), CircleShape)
+            .padding(horizontal = 8.dp, vertical = 3.dp),
         color = tint,
-        fontSize = 10.sp,
+        fontSize = 11.sp,
         fontWeight = FontWeight.Bold,
+        style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
         maxLines = 1,
     )
 }
@@ -1092,30 +1231,24 @@ private fun TabNoticeBanner(
 ) {
     val p = RcTheme.palette
     Row(
-        modifier
+        modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
-            .background(p.accent.copy(alpha = 0.1f))
-            .padding(start = 8.dp, end = 2.dp, top = 3.dp, bottom = 3.dp),
+            .clip(RoundedCornerShape(10.dp))
+            .background(p.accent.copy(alpha = 0.10f))
+            .padding(start = 12.dp, end = 2.dp, top = 2.dp, bottom = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Text(
-            notice,
-            Modifier.weight(1f),
+            text = notice,
+            modifier = Modifier.weight(1f),
             color = p.accent,
-            fontSize = 11.sp,
+            fontSize = 12.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        Box(
-            Modifier
-                .size(20.dp)
-                .clip(CircleShape)
-                .clickable(onClick = onDismiss),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(Icons.Default.Close, contentDescription = "Dismiss", tint = p.textMuted, modifier = Modifier.size(12.dp))
+        IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
+            Icon(Icons.Default.Close, contentDescription = "Dismiss", tint = p.textMuted, modifier = Modifier.size(16.dp))
         }
     }
 }
@@ -1126,26 +1259,26 @@ private fun AutoMergeBanner(notice: String, onDismiss: () -> Unit) {
     val s = RcTheme.style
     val shape = RoundedCornerShape(s.buttonCornerRadius)
     Row(
-        Modifier
+        modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(p.accent.copy(alpha = 0.14f))
-            .border(s.cardBorderWidth, p.accent.copy(alpha = s.borderHighlightAlpha), shape)
-            .padding(start = 10.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
+            .background(p.accent.copy(alpha = 0.12f))
+            .border(0.75.dp, p.accent.copy(alpha = 0.36f), shape)
+            .padding(start = 12.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Icon(Icons.Default.Sync, contentDescription = null, tint = p.accent, modifier = Modifier.size(15.dp))
+        Icon(Icons.Default.Sync, contentDescription = null, tint = p.accent, modifier = Modifier.size(16.dp))
         Text(
-            notice,
-            Modifier.weight(1f),
+            text = notice,
+            modifier = Modifier.weight(1f),
             color = p.textPrimary,
-            fontSize = 11.sp,
+            fontSize = 12.sp,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
-        IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
-            Icon(Icons.Default.Close, contentDescription = "Dismiss", tint = p.textMuted, modifier = Modifier.size(15.dp))
+        IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
+            Icon(Icons.Default.Close, contentDescription = "Dismiss", tint = p.textMuted, modifier = Modifier.size(18.dp))
         }
     }
 }
@@ -1170,21 +1303,28 @@ private fun DiscoveredHostCard(
             (mergeNotice != null && mergeNotice.contains(matched.displayName) && mergeNotice.contains(host.host))
         )
     MediaCard(highlighted = matched != null) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Icon(
                 imageVector = Icons.Default.Computer,
                 contentDescription = null,
                 tint = if (matched != null) p.success else p.accent,
-                modifier = Modifier.size(20.dp),
+                modifier = Modifier.size(22.dp),
             )
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 VideoTitle(host.displayName.ifBlank { host.hostname ?: host.host })
-                Text(subtitle, color = p.textMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    text = subtitle,
+                    color = p.textMuted,
+                    fontSize = 12.sp,
+                    style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
             BadgeText(host.protocol.badge)
         }
         Row(
-            Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
@@ -1195,22 +1335,22 @@ private fun DiscoveredHostCard(
                 )
                 TextButton(
                     onClick = onOpenMatched,
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                    modifier = Modifier.heightIn(min = 48.dp),
                 ) {
                     Text(
-                        text = if (ipUpdated) "IP Updated · Open" else "Linked · Open",
+                        text = if (ipUpdated) "Open Updated" else "Open",
                         color = p.accent,
                         fontWeight = FontWeight.Bold,
-                        fontSize = 12.sp,
+                        fontSize = 13.sp,
                     )
                 }
             } else {
                 Spacer(Modifier.width(1.dp))
                 TextButton(
                     onClick = onSave,
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                    modifier = Modifier.heightIn(min = 48.dp),
                 ) {
-                    Text("Connect", color = p.accent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    Text("Connect", color = p.accent, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                 }
             }
         }
@@ -1229,10 +1369,10 @@ private fun BrowserTabStrip(
     val p = RcTheme.palette
     val s = RcTheme.style
     val haptic = LocalHapticFeedback.current
-    val chipShape = RoundedCornerShape(s.buttonCornerRadius)
+    val chipShape = CircleShape
     LazyRow(
         contentPadding = contentPadding,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         items(tabs, key = { it.tabId }) { tab ->
@@ -1248,14 +1388,17 @@ private fun BrowserTabStrip(
                 tab.isConnected -> p.success
                 else -> p.secondaryAccent
             }
+            val fill = if (selected) p.cardElevated
+            else if (s.forceTrueBlackCanvas) NetOledSurface else p.card
             Row(
-                Modifier
+                modifier = Modifier
                     .widthIn(max = 220.dp)
+                    .heightIn(min = 48.dp)
                     .clip(chipShape)
-                    .background((if (selected) p.cardElevated else p.card).copy(alpha = s.cardAlpha))
+                    .background(fill.copy(alpha = s.cardAlpha))
                     .border(
-                        width = if (selected) 1.25.dp else s.cardBorderWidth,
-                        color = if (selected) p.accent else p.border,
+                        width = if (selected) 1.dp else 0.75.dp,
+                        color = if (selected) p.accent else p.border.copy(alpha = 0.7f),
                         shape = chipShape,
                     )
                     .clickable {
@@ -1264,53 +1407,47 @@ private fun BrowserTabStrip(
                             onSelectTab(tab.tabId)
                         }
                     }
-                    .padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                    .padding(start = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Box(
-                    Modifier
+                    modifier = Modifier
                         .size(7.dp)
                         .background(dotColor, CircleShape),
                 )
                 Text(
-                    label,
-                    Modifier.weight(1f, fill = false),
+                    text = label,
+                    modifier = Modifier.weight(1f, fill = false),
                     color = if (selected) p.textPrimary else p.textMuted,
                     fontSize = 12.sp,
                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Box(
-                    Modifier
-                        .size(22.dp)
-                        .clip(CircleShape)
-                        .clickable { onCloseTab(tab.tabId) },
-                    contentAlignment = Alignment.Center,
+                IconButton(
+                    onClick = { onCloseTab(tab.tabId) },
+                    modifier = Modifier.size(48.dp),
                 ) {
                     Icon(
-                        Icons.Default.Close,
+                        imageVector = Icons.Default.Close,
                         contentDescription = "Close tab",
                         tint = p.textMuted,
-                        modifier = Modifier.size(13.dp),
+                        modifier = Modifier.size(16.dp),
                     )
                 }
             }
         }
         item(key = "new-tab-button") {
-            Row(
-                Modifier
-                    .clip(chipShape)
+            IconButton(
+                onClick = onNewTab,
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
                     .background(p.accent.copy(alpha = 0.12f))
-                    .border(s.cardBorderWidth, p.accent.copy(alpha = s.borderHighlightAlpha), chipShape)
-                    .clickable(onClick = onNewTab)
-                    .padding(horizontal = 10.dp, vertical = 7.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    .border(0.75.dp, p.accent.copy(alpha = 0.4f), CircleShape),
             ) {
-                Icon(Icons.Default.Add, contentDescription = "New tab", tint = p.accent, modifier = Modifier.size(14.dp))
-                Text("Tab", color = p.accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Icon(Icons.Default.Add, contentDescription = "New tab", tint = p.accent, modifier = Modifier.size(20.dp))
             }
         }
     }
@@ -1326,20 +1463,21 @@ private fun NewTabPickerDialog(
     val p = RcTheme.palette
     Dialog(onDismissRequest = onDismiss) {
         MediaCard(Modifier.fillMaxWidth()) {
-            Text("Open in New Tab", color = p.textPrimary, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+            Text("Switch or Open Host", color = p.textPrimary, fontWeight = FontWeight.Bold, fontSize = 18.sp)
             if (savedProfiles.isEmpty()) {
                 Text("No saved hosts yet", color = p.textMuted, fontSize = 13.sp)
             } else {
                 Column(
-                    Modifier
+                    modifier = Modifier
                         .heightIn(max = 320.dp)
                         .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     savedProfiles.forEach { profile ->
                         Row(
-                            Modifier
+                            modifier = Modifier
                                 .fillMaxWidth()
+                                .heightIn(min = 52.dp)
                                 .clip(RoundedCornerShape(RcTheme.style.buttonCornerRadius))
                                 .background(p.cardElevated)
                                 .clickable { onOpenInNewTab(profile) }
@@ -1351,9 +1489,10 @@ private fun NewTabPickerDialog(
                                 VideoTitle(profile.displayName)
                                 val count = profile.allCandidateHosts().size
                                 Text(
-                                    if (count > 1) "${profile.host} · $count IPs" else profile.host,
+                                    text = if (count > 1) "${profile.host} · $count IPs" else profile.host,
                                     color = p.textMuted,
-                                    fontSize = 11.sp,
+                                    fontSize = 12.sp,
+                                    style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
                                 )
                             }
                             BadgeText(profile.protocol.badge)
@@ -1362,8 +1501,14 @@ private fun NewTabPickerDialog(
                 }
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                TextButton(onClick = onAddNewHost) { Text("+ Add Host", color = p.accent) }
-                TextButton(onClick = onDismiss) { Text("Close", color = p.textMuted) }
+                TextButton(
+                    onClick = onAddNewHost,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) { Text("+ Add Host", color = p.accent, fontWeight = FontWeight.Bold) }
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) { Text("Close", color = p.textMuted) }
             }
         }
     }
@@ -1420,7 +1565,6 @@ internal fun HostEditor(
     var newAltIp by rememberSaveable { mutableStateOf("") }
     var showMergeList by rememberSaveable { mutableStateOf(false) }
     var confirmDelete by rememberSaveable { mutableStateOf(false) }
-    // A device picked from the scan, or "Edit login", only needs a username and password.
     var advanced by rememberSaveable { mutableStateOf(!loginOnly && (editing || initial == null)) }
 
     val mergeCandidates = remember(savedProfiles, id, protocol, editing) {
@@ -1433,7 +1577,11 @@ internal fun HostEditor(
     val valid = host.isNotBlank() && (port.toIntOrNull() ?: 0) in 1..65535
 
     Dialog(onDismissRequest = dismiss) {
-        MediaCard(Modifier.fillMaxWidth().imePadding().background(p.card, RoundedCornerShape(RcTheme.style.cardCornerRadius))) {
+        MediaCard(
+            Modifier
+                .fillMaxWidth()
+                .imePadding(),
+        ) {
             Text(
                 when {
                     !advanced -> "Sign in to ${initial?.displayName.orEmpty()}"
@@ -1445,14 +1593,14 @@ internal fun HostEditor(
                 fontSize = 19.sp,
             )
             Column(
-                Modifier
+                modifier = Modifier
                     .weight(1f, fill = false)
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (advanced) {
                     Row(
-                        Modifier.horizontalScroll(rememberScrollState()),
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         NetworkProtocol.entries.forEach { option ->
@@ -1479,7 +1627,10 @@ internal fun HostEditor(
                     if (smb) HostField("Share (optional, blank lists all)", share) { share = it }
                     if (credentials && !smb) HostField("Base Path", path) { path = it }
                     if (protocol == NetworkProtocol.DLNA) HostField("Control URL", control, KeyboardType.Uri) { control = it }
-                    if (web) Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (web) Row(
+                        modifier = Modifier.heightIn(min = 48.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         Text("HTTPS", Modifier.weight(1f), color = p.textPrimary)
                         HubSwitch(https) { https = it }
                     }
@@ -1490,12 +1641,20 @@ internal fun HostEditor(
                     if (smb && advanced) HostField("Domain (optional)", domain) { domain = it }
                 }
                 if (!advanced) {
-                    Text(initial?.host.orEmpty() + " · leave both blank for guest access", color = p.textMuted, fontSize = 12.sp)
-                    TextButton(onClick = { advanced = true }, contentPadding = PaddingValues(0.dp)) {
+                    Text(
+                        text = initial?.host.orEmpty() + " · leave both blank for guest access",
+                        color = p.textMuted,
+                        fontSize = 12.sp,
+                        style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
+                    )
+                    TextButton(
+                        onClick = { advanced = true },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
                         Text("Advanced options", color = p.accent, fontSize = 12.sp)
                     }
                 } else {
-                    HorizontalDivider(color = p.border, modifier = Modifier.padding(vertical = 4.dp))
+                    HorizontalDivider(color = p.border.copy(alpha = 0.6f), modifier = Modifier.padding(vertical = 4.dp))
                     Text(
                         "Alternate IPs (Dynamic IP / Multi-NIC)",
                         color = p.textPrimary,
@@ -1509,20 +1668,22 @@ internal fun HostEditor(
                                 val isActive = ip.equals(host.trim(), ignoreCase = true) ||
                                     (host.isBlank() && ip.equals(initial?.lastActiveHost, ignoreCase = true))
                                 Row(
-                                    Modifier
+                                    modifier = Modifier
                                         .fillMaxWidth()
-                                        .clip(RoundedCornerShape(8.dp))
+                                        .heightIn(min = 48.dp)
+                                        .clip(RoundedCornerShape(10.dp))
                                         .background(if (isActive) p.accent.copy(alpha = 0.12f) else p.cardElevated)
-                                        .padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                        .padding(start = 12.dp, end = 4.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     Box(Modifier.size(7.dp).background(if (isActive) p.success else p.textMuted, CircleShape))
                                     Text(
-                                        ip,
-                                        Modifier.weight(1f),
+                                        text = ip,
+                                        modifier = Modifier.weight(1f),
                                         color = if (isActive) p.textPrimary else p.textMuted,
                                         fontSize = 12.sp,
+                                        style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
@@ -1532,13 +1693,13 @@ internal fun HostEditor(
                                     if (displayIps.size > 1 && !isActive) {
                                         IconButton(
                                             onClick = { knownIps = ArrayList(knownIps.filterNot { it.equals(ip, ignoreCase = true) }) },
-                                            modifier = Modifier.size(26.dp),
+                                            modifier = Modifier.size(48.dp),
                                         ) {
                                             Icon(
                                                 Icons.Default.Close,
                                                 contentDescription = "Remove IP",
                                                 tint = p.textMuted,
-                                                modifier = Modifier.size(14.dp),
+                                                modifier = Modifier.size(16.dp),
                                             )
                                         }
                                     }
@@ -1547,7 +1708,7 @@ internal fun HostEditor(
                         }
                     }
                     Row(
-                        Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
@@ -1556,6 +1717,7 @@ internal fun HostEditor(
                         }
                         TextButton(
                             enabled = newAltIp.isNotBlank(),
+                            modifier = Modifier.heightIn(min = 48.dp),
                             onClick = {
                                 val clean = newAltIp.trim()
                                 if (clean.isNotEmpty() && knownIps.none { it.equals(clean, ignoreCase = true) }) {
@@ -1567,16 +1729,16 @@ internal fun HostEditor(
                     }
 
                     if (mergeCandidates.isNotEmpty()) {
-                        HorizontalDivider(color = p.border, modifier = Modifier.padding(vertical = 4.dp))
+                        HorizontalDivider(color = p.border.copy(alpha = 0.6f), modifier = Modifier.padding(vertical = 4.dp))
                         TextButton(
                             onClick = { showMergeList = !showMergeList },
-                            contentPadding = PaddingValues(0.dp),
+                            modifier = Modifier.heightIn(min = 48.dp),
                         ) {
                             Icon(
                                 Icons.AutoMirrored.Filled.MergeType,
                                 contentDescription = null,
                                 tint = p.secondaryAccent,
-                                modifier = Modifier.size(16.dp),
+                                modifier = Modifier.size(18.dp),
                             )
                             Spacer(Modifier.width(6.dp))
                             Text(
@@ -1587,21 +1749,27 @@ internal fun HostEditor(
                             )
                         }
                         if (showMergeList) {
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 mergeCandidates.forEach { other ->
                                     Row(
-                                        Modifier
+                                        modifier = Modifier
                                             .fillMaxWidth()
-                                            .clip(RoundedCornerShape(8.dp))
+                                            .heightIn(min = 48.dp)
+                                            .clip(RoundedCornerShape(10.dp))
                                             .background(p.cardElevated)
                                             .clickable { onMergeWith(other.id) }
-                                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                                            .padding(horizontal = 12.dp, vertical = 8.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                     ) {
                                         Column(Modifier.weight(1f)) {
                                             Text(other.displayName, color = p.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                                            Text(other.host, color = p.textMuted, fontSize = 11.sp)
+                                            Text(
+                                                text = other.host,
+                                                color = p.textMuted,
+                                                fontSize = 11.sp,
+                                                style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
+                                            )
                                         }
                                         Text("Merge", color = p.accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                     }
@@ -1612,21 +1780,28 @@ internal fun HostEditor(
                 }
             }
             Row(
-                Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 if (onDelete != null) {
-                    TextButton(onClick = { confirmDelete = true }) {
+                    TextButton(
+                        onClick = { confirmDelete = true },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
                         Text("Delete", color = p.error)
                     }
                 } else {
                     Spacer(Modifier.width(1.dp))
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                    TextButton(onClick = dismiss) { Text("Cancel", color = p.textMuted) }
+                    TextButton(
+                        onClick = dismiss,
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) { Text("Cancel", color = p.textMuted) }
                     TextButton(
                         enabled = valid,
+                        modifier = Modifier.heightIn(min = 48.dp),
                         onClick = {
                             val primaryHost = host.trim()
                             val mergedKnown = (listOf(primaryHost) + knownIps + listOfNotNull(newAltIp.trim().takeIf { it.isNotEmpty() }))
@@ -1656,7 +1831,7 @@ internal fun HostEditor(
                                 ),
                             )
                         },
-                    ) { Text("Connect", color = if (valid) p.accent else p.textMuted) }
+                    ) { Text("Connect", color = if (valid) p.accent else p.textMuted, fontWeight = FontWeight.Bold) }
                 }
             }
         }
@@ -1665,15 +1840,21 @@ internal fun HostEditor(
     if (confirmDelete && onDelete != null) {
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
-            containerColor = p.card,
+            containerColor = if (RcTheme.style.forceTrueBlackCanvas) NetOledSurface else p.card,
             title = { Text("Delete ${initial?.displayName ?: host}?", color = p.textPrimary) },
             confirmButton = {
-                TextButton(onClick = { confirmDelete = false; onDelete() }) {
-                    Text("Delete", color = p.error)
+                TextButton(
+                    modifier = Modifier.heightIn(min = 48.dp),
+                    onClick = { confirmDelete = false; onDelete() },
+                ) {
+                    Text("Delete", color = p.error, fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { confirmDelete = false }) {
+                TextButton(
+                    modifier = Modifier.heightIn(min = 48.dp),
+                    onClick = { confirmDelete = false },
+                ) {
                     Text("Cancel", color = p.accent)
                 }
             },
@@ -1687,16 +1868,17 @@ private fun HostField(label: String, value: String, type: KeyboardType = Keyboar
     val secret = type == KeyboardType.Password
     var reveal by remember { mutableStateOf(false) }
     OutlinedTextField(
-        value,
-        change,
-        Modifier.fillMaxWidth(),
+        value = value,
+        onValueChange = change,
+        modifier = Modifier.fillMaxWidth(),
         label = { Text(label) },
         singleLine = true,
         keyboardOptions = KeyboardOptions(keyboardType = type),
         visualTransformation = if (secret && !reveal) PasswordVisualTransformation() else VisualTransformation.None,
+        shape = RoundedCornerShape(12.dp),
         trailingIcon = if (!secret) null else {
             {
-                IconButton(onClick = { reveal = !reveal }) {
+                IconButton(onClick = { reveal = !reveal }, modifier = Modifier.size(48.dp)) {
                     Icon(
                         if (reveal) Icons.Default.VisibilityOff else Icons.Default.Visibility,
                         contentDescription = if (reveal) "Hide password" else "Show password",
@@ -1712,7 +1894,7 @@ private fun HostField(label: String, value: String, type: KeyboardType = Keyboar
             unfocusedLabelColor = p.textMuted,
             cursorColor = p.accent,
             focusedBorderColor = p.accent,
-            unfocusedBorderColor = p.border,
+            unfocusedBorderColor = p.border.copy(alpha = 0.7f),
         ),
     )
 }

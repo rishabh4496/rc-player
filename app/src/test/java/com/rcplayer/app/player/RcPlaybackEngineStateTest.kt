@@ -2,12 +2,17 @@ package com.rcplayer.app.player
 
 import android.content.ContextWrapper
 import androidx.media3.common.Format
+import androidx.media3.common.Metadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.Player
 import androidx.media3.common.VideoFrameProcessingException
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DecoderCounters
 import androidx.media3.effect.BaseGlShaderProgram
+import androidx.media3.extractor.metadata.id3.ChapterFrame
+import androidx.media3.extractor.metadata.id3.Id3Frame
+import androidx.media3.extractor.metadata.id3.TextInformationFrame
 import com.rcplayer.app.core.model.AiModelCatalog
 import com.rcplayer.app.core.model.AiModelRuntime
 import com.rcplayer.app.core.model.DecoderMode
@@ -30,7 +35,43 @@ import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+@androidx.annotation.OptIn(UnstableApi::class)
 class RcPlaybackEngineStateTest {
+    @Test fun playbackSpeedCanBeReappliedAfterQueueRetryRestartAndTransition() {
+        val requested = clampPlaybackSpeed(3.25f)
+        val applied = mutableListOf<Float>()
+        repeat(4) { reapplyPlaybackSpeed(requested) { applied += it } }
+        assertEquals(listOf(3.25f, 3.25f, 3.25f, 3.25f), applied)
+        assertEquals(0.25f, clampPlaybackSpeed(0f), 0f)
+        assertEquals(4f, clampPlaybackSpeed(8f), 0f)
+    }
+
+    @Test fun chapterMetadataIsSortedAndCarriesId3ChapterTitles() {
+        val ending = ChapterFrame("chapter-2", 120_000, 240_000, -1, -1, emptyArray<Id3Frame>())
+        val opening = ChapterFrame(
+            "chapter-1",
+            0,
+            120_000,
+            -1,
+            -1,
+            arrayOf<Id3Frame>(TextInformationFrame("TIT2", null, "Opening")),
+        )
+        val chapters = chapterMarkersFromMetadata(Metadata(ending, opening))
+        assertEquals(listOf(0L, 120_000L), chapters.map { it.startMs })
+        assertEquals("Opening", chapters.first().title)
+        assertEquals("chapter-2", chapters.last().title)
+    }
+
+    @Test fun statsHelpersCopyDecoderCountersAndConvertBandwidthToKbps() {
+        val counters = DecoderCounters().apply {
+            droppedBufferCount = 7
+            renderedOutputBufferCount = 143
+        }
+        assertEquals(7L to 143L, decoderFrameCounts(counters))
+        assertEquals(12_345, bandwidthEstimateKbps(12_345_000L))
+        assertEquals(0, bandwidthEstimateKbps(-1L))
+    }
+
     @Test fun changingStrengthDoesNotHidePausedNcnnInferenceWarning() {
         val model = AiModelCatalog.models.first { it.runtime == AiModelRuntime.NCNN }
         val files = listOf("model.param", "model.bin")

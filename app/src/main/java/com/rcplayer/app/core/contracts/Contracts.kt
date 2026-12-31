@@ -3,9 +3,11 @@ package com.rcplayer.app.core.contracts
 import android.net.Uri
 import com.rcplayer.app.core.model.AiModelSpec
 import com.rcplayer.app.core.model.AiModelStatus
+import com.rcplayer.app.core.model.ComparisonMode
 import com.rcplayer.app.core.model.DecoderMode
 import com.rcplayer.app.core.model.DeviceHdrCapabilities
 import com.rcplayer.app.core.model.EqPreset
+import com.rcplayer.app.core.model.GestureSensitivity
 import com.rcplayer.app.core.model.HdrModePreference
 import com.rcplayer.app.core.model.OnlineSubtitleCandidate
 import com.rcplayer.app.core.model.OrientationPreference
@@ -62,6 +64,18 @@ interface SettingsStore {
         verticalOffsetFraction: Float,
     ) {}
     suspend fun setHomeFolderViewEnabled(enabled: Boolean) {}
+    suspend fun setAudioBoostDb(db: Int) {}
+    suspend fun setGesturesEnabled(enabled: Boolean) {}
+    suspend fun setBrightnessGestureEnabled(enabled: Boolean) {}
+    suspend fun setVolumeGestureEnabled(enabled: Boolean) {}
+    suspend fun setVolumeBoostGestureEnabled(enabled: Boolean) {}
+    suspend fun setSeekGestureEnabled(enabled: Boolean) {}
+    suspend fun setDoubleTapSeekEnabled(enabled: Boolean) {}
+    suspend fun setPinchZoomEnabled(enabled: Boolean) {}
+    suspend fun setLongPressSpeedEnabled(enabled: Boolean) {}
+    suspend fun setDoubleTapSeekSeconds(seconds: Int) {}
+    suspend fun setLongPressSpeed(speed: Float) {}
+    suspend fun setSeekSensitivity(sensitivity: GestureSensitivity) {}
     suspend fun saveSmbShare(config: SmbShareConfig)
     suspend fun deleteSmbShare(shareId: String)
     suspend fun saveResumePosition(videoId: String, positionMs: Long)
@@ -96,11 +110,17 @@ interface HdrCapabilityChecker {
 
 interface PlaybackEngine {
     val stateFlow: StateFlow<PlaybackState>
+    val positionMsFlow: StateFlow<Long>
+        get() = kotlinx.coroutines.flow.MutableStateFlow(stateFlow.value.positionMs)
 
     fun loadQueue(items: List<VideoItem>, startIndex: Int, startPositionMs: Long = 0L)
     fun playPause()
     fun seekTo(positionMs: Long)
     fun seekBy(deltaMs: Long)
+    fun beginScrub() {}
+    fun updateScrub(positionMs: Long) { seekTo(positionMs) }
+    fun endScrub(positionMs: Long) { seekTo(positionMs) }
+    fun cancelScrub() {}
     fun next()
     fun previous()
     fun selectQueueIndex(index: Int)
@@ -116,6 +136,9 @@ interface PlaybackEngine {
     }
     fun setVideoEnhancements(vividEnabled: Boolean, sharpenEnabled: Boolean, sharpnessPercent: Int, upscaleEnabled: Boolean) {}
     fun setComparisonDivider(position: Float) {}
+    fun setComparisonMode(mode: ComparisonMode) {}
+    fun setComparisonDividerY(position: Float) {}
+    fun setComparisonScrollVertical(vertical: Boolean) {}
     fun setRepeatMode(mode: RepeatMode) {}
     fun setAudioBoostDb(db: Int) {}
     fun setAbLoop(startMs: Long?, endMs: Long?) {}

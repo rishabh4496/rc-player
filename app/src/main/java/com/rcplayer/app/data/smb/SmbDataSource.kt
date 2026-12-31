@@ -13,6 +13,7 @@ import com.rcplayer.app.core.model.SmbOperationException
 import com.rcplayer.app.core.model.SmbShareConfig
 import java.io.Closeable
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicBoolean
 
 @UnstableApi
 class SmbDataSourceFactory(
@@ -62,46 +63,224 @@ internal class SmbStream(
     private val shareResolver: (String) -> SmbShareConfig?,
     private val adapter: SmbClientAdapter,
     private val cache: SmbPrefetchCache?,
+    private val ringBufferCapacity: Int = DEFAULT_RING_BUFFER_BYTES,
+    private val readChunkBytes: Int = DEFAULT_READ_CHUNK_BYTES,
 ) : Closeable {
-    private var handle: SmbFileHandle? = null
-    private var opener: (() -> SmbFileHandle)? = null
-    private var uri = ""
-    private var position = 0L
-    private var remaining = 0L
+    private class Generation(
+        val uri: String,
+        val startPosition: Long,
+        val remainingAtStart: Long,
+        val producerPosition: Long,
+        val producerRemainingAtStart: Long,
+        val prefetchedBytes: ByteArray,
+        val handle: SmbFileHandle?,
+        val openHandle: () -> SmbFileHandle,
+        val capacity: Int,
+        val chunkBytes: Int,
+    ) {
+        val lock = Object()
+        val ring = ByteArray(capacity)
+        val cancelled = AtomicBoolean(false)
+        var readPosition = startPosition
+        var remaining = remainingAtStart
+        var producerOffset = producerPosition
+        var producerRemaining = producerRemainingAtStart
+        var head = 0
+        var buffered = 0
+        var eof = false
+        var failure: IOException? = null
+        var currentHandle: SmbFileHandle? = handle
+        var producerStarted = false
+        var producerThread: Thread? = null
 
-    private fun file() = handle ?: checkNotNull(opener).invoke().also { handle = it }
+        fun cancel() {
+            if (!cancelled.compareAndSet(false, true)) return
+            val handleToClose = synchronized(lock) {
+                lock.notifyAll()
+                currentHandle.also { currentHandle = null }
+            }
+            producerThread?.interrupt()
+            // File.close can itself wait on SMB I/O, so do it off the seek/close caller.
+            handleToClose?.let { handle ->
+                Thread({ runCatching { handle.close() } }, "rc-smb-close").apply {
+                    isDaemon = true
+                    start()
+                }
+            }
+        }
+
+        fun startProducer() = synchronized(lock) {
+            if (producerStarted || cancelled.get()) return@synchronized
+            producerStarted = true
+            Thread({ produce() }, "rc-smb-prefetch").apply {
+                isDaemon = true
+                producerThread = this
+                start()
+            }
+        }
+
+        private fun produce() {
+            if (producerRemaining == 0L) {
+                synchronized(lock) {
+                    eof = true
+                    lock.notifyAll()
+                }
+                return
+            }
+            var file = currentHandle
+            try {
+                if (file == null && !cancelled.get()) {
+                    val opened = openHandle()
+                    file = opened
+                    synchronized(lock) {
+                        if (cancelled.get()) {
+                            runCatching { opened.close() }
+                            return
+                        }
+                        currentHandle = opened
+                    }
+                }
+                val activeFile = file ?: return
+                val scratch = ByteArray(chunkBytes)
+                while (!cancelled.get()) {
+                    val request = synchronized(lock) {
+                        while (!cancelled.get() && buffered == capacity) lock.wait()
+                        if (cancelled.get()) return
+                        minOf(chunkBytes.toLong(), (capacity - buffered).toLong(), producerRemaining).toInt()
+                    }
+                    val count = activeFile.readAt(producerOffset, scratch, 0, request)
+                    if (cancelled.get()) return
+                    if (count <= 0) {
+                        synchronized(lock) {
+                            eof = true
+                            lock.notifyAll()
+                        }
+                        return
+                    }
+                    synchronized(lock) {
+                        if (cancelled.get()) return
+                        val tail = (head + buffered) % capacity
+                        val first = minOf(count, capacity - tail)
+                        scratch.copyInto(ring, tail, 0, first)
+                        if (first < count) scratch.copyInto(ring, 0, first, count)
+                        buffered += count
+                        producerOffset += count
+                        producerRemaining -= count
+                        lock.notifyAll()
+                        if (producerRemaining == 0L) eof = true
+                    }
+                    if (producerRemaining == 0L) return
+                }
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+            } catch (e: Exception) {
+                if (!cancelled.get()) synchronized(lock) {
+                    failure = if (e is IOException) e else IOException("SMB read failed", e)
+                    lock.notifyAll()
+                }
+            }
+        }
+
+        fun read(target: ByteArray, destOffset: Int, requested: Int): Int = synchronized(lock) {
+            if (requested == 0) return@synchronized 0
+            if (remaining == 0L) return@synchronized C.RESULT_END_OF_INPUT
+            val wanted = minOf(remaining, requested.toLong()).toInt()
+            while (!cancelled.get() && buffered == 0 && failure == null && !eof) lock.wait()
+            if (cancelled.get()) throw IOException("SMB stream was closed")
+            if (buffered == 0) {
+                failure?.let { throw it }
+                if (eof) {
+                    remaining = 0L
+                    return@synchronized C.RESULT_END_OF_INPUT
+                }
+            }
+            val count = minOf(wanted, buffered)
+            val first = minOf(count, capacity - head)
+            ring.copyInto(target, destOffset, head, head + first)
+            if (first < count) ring.copyInto(target, destOffset + first, 0, count - first)
+            head = (head + count) % capacity
+            buffered -= count
+            readPosition += count
+            remaining -= count
+            lock.notifyAll()
+            count
+        }
+
+        fun readPrefetched(offset: Long, target: ByteArray, destOffset: Int, requested: Int): Int {
+            if (offset < 0L || offset >= prefetchedBytes.size) return 0
+            val start = offset.toInt()
+            val count = minOf(requested, prefetchedBytes.size - start)
+            prefetchedBytes.copyInto(target, destOffset, start, start + count)
+            return count
+        }
+    }
+
+    @Volatile
+    private var active: Generation? = null
+
+    init {
+        require(ringBufferCapacity > 0)
+        require(readChunkBytes > 0)
+    }
 
     fun open(uri: String, position: Long, length: Long): Long = withCleanup {
         close()
         val (id, path) = SmbRepositoryImpl.parseSmbUri(uri) ?: throw IOException("Invalid SMB URI")
         val config = shareResolver(id) ?: throw SmbOperationException(SmbError.ShareNotFound)
-        opener = { adapter.openFile(config, path) }
-        this.uri = uri
-        this.position = position
-        val size = cache?.cachedLength(uri) ?: file().length
-        if (position < 0 || position > size) throw DataSourceException(PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE)
-        remaining = size - position
-        // Media3 expects the requested length for bounded opens, even across EOF.
-        if (length == C.LENGTH_UNSET.toLong()) remaining else length.also {
-            remaining = minOf(remaining, length)
+        val opener = { adapter.openFile(config, path) }
+        var openedHandle: SmbFileHandle? = null
+        try {
+            val cached = cache?.snapshot(uri)
+            val size = cached?.length ?: opener().also { openedHandle = it }.length
+            if (position < 0 || position > size) {
+                throw DataSourceException(PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE)
+            }
+            val remaining = size - position
+            // Media3 expects the requested length for bounded opens, even across EOF.
+            val reportedLength = if (length == C.LENGTH_UNSET.toLong()) remaining else length.coerceAtLeast(0L)
+            val readableLength = if (length == C.LENGTH_UNSET.toLong()) remaining else minOf(remaining, length.coerceAtLeast(0L))
+            val prefetchedBytes = cached?.bytes ?: ByteArray(0)
+            val prefetchedLength = prefetchedBytes.size.toLong()
+            val producerPosition = maxOf(position, prefetchedLength)
+            val producerRemaining = (readableLength - (producerPosition - position).coerceAtLeast(0L)).coerceAtLeast(0L)
+            val generation = Generation(
+                uri = uri,
+                startPosition = position,
+                remainingAtStart = readableLength,
+                producerPosition = producerPosition,
+                producerRemainingAtStart = producerRemaining,
+                prefetchedBytes = prefetchedBytes,
+                handle = openedHandle,
+                openHandle = opener,
+                capacity = ringBufferCapacity,
+                chunkBytes = readChunkBytes,
+            )
+            openedHandle = null
+            active = generation
+            generation.startProducer()
+            reportedLength
+        } catch (e: Exception) {
+            runCatching { openedHandle?.close() }
+            throw e
         }
     }
 
     fun read(buffer: ByteArray, offset: Int, length: Int): Int {
         if (length == 0) return 0
-        if (remaining == 0L) return C.RESULT_END_OF_INPUT
-        return withCleanup {
-            val requested = minOf(remaining, length.toLong()).toInt()
-            val cached = cache?.readCached(uri, position, buffer, offset, requested) ?: 0
-            val count = if (cached > 0) cached else file().readAt(position, buffer, offset, requested)
-            if (count <= 0) {
-                remaining = 0
-                C.RESULT_END_OF_INPUT
-            } else {
-                position += count
-                remaining -= count
-                count
+        val generation = active ?: throw IOException("SMB stream is not open")
+        return withGenerationCleanup(generation) {
+            if (generation.cancelled.get()) throw IOException("SMB stream was closed")
+            val (cachePosition, remaining) = synchronized(generation.lock) {
+                generation.readPosition to generation.remaining
             }
+            if (remaining == 0L) return@withGenerationCleanup C.RESULT_END_OF_INPUT
+            val requested = minOf(remaining, length.toLong()).toInt()
+            val cached = generation.readPrefetched(cachePosition, buffer, offset, requested)
+            if (cached > 0) synchronized(generation.lock) {
+                generation.readPosition += cached
+                generation.remaining -= cached
+            }
+            if (cached > 0) cached else generation.read(buffer, offset, length)
         }
     }
 
@@ -113,11 +292,23 @@ internal class SmbStream(
         throw IOException(e.message, e)
     }
 
+    private inline fun <T> withGenerationCleanup(generation: Generation, block: () -> T): T = try {
+        block()
+    } catch (e: Exception) {
+        if (active === generation) active = null
+        generation.cancel()
+        if (e is IOException) throw e
+        throw IOException(e.message, e)
+    }
+
     override fun close() {
-        val previous = handle
-        handle = null
-        opener = null
-        remaining = 0
-        runCatching { previous?.close() }
+        val previous = active
+        active = null
+        previous?.cancel()
+    }
+
+    private companion object {
+        const val DEFAULT_RING_BUFFER_BYTES = 8 * 1024 * 1024
+        const val DEFAULT_READ_CHUNK_BYTES = 512 * 1024
     }
 }

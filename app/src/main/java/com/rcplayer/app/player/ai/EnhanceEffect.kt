@@ -104,6 +104,8 @@ class EnhanceEffect(
     private val gsrSharpness: () -> Float = { DEFAULT_GSR_SHARPNESS },
     private val onRuntimeError: (String) -> Unit = {},
     internal val onFirstFrameDrawn: (() -> Unit)? = null,
+    private val casBoostProvider: () -> Float = { 0f },
+    private val externalComparisonManaged: Boolean = false,
 ) : GlEffect {
     override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram =
         EnhanceShaderProgram(
@@ -114,6 +116,8 @@ class EnhanceEffect(
             vividProvider = vivid,
             splitProvider = split,
             remasterProvider = remaster,
+            casBoostProvider = casBoostProvider,
+            externalComparisonManaged = externalComparisonManaged,
             onRuntimeError = onRuntimeError,
             onFirstFrameDrawn = onFirstFrameDrawn,
         )
@@ -157,6 +161,8 @@ private class EnhanceShaderProgram(
     private val vividProvider: () -> Float,
     private val splitProvider: () -> Float,
     private val remasterProvider: () -> Float,
+    private val casBoostProvider: () -> Float,
+    private val externalComparisonManaged: Boolean,
     private val onRuntimeError: (String) -> Unit = {},
     private val onFirstFrameDrawn: (() -> Unit)? = null,
 ) : BaseGlShaderProgram(useHdr, 1) {
@@ -224,7 +230,8 @@ private class EnhanceShaderProgram(
                 gsrBaseSharpness = gsrSharpnessProvider(),
             )
             val vivid = vividProvider().finiteUnit()
-            val split = splitProvider().finiteUnit()
+            val split = if (externalComparisonManaged) 0f else splitProvider().finiteUnit()
+            val casBoost = if (useHdr) 0f else casBoostProvider().finiteUnit() * (if (upscale) 0.35f else 1f)
             val remaster = remasterProvider().finiteUnit()
 
             glBindVertexArray(vao[0])
@@ -252,7 +259,7 @@ private class EnhanceShaderProgram(
                     bind("uInput", 0, source)
                     bind("uOriginal", 1, original)
                     glUniform2f(location("uTexelSize"), 1f / source.width, 1f / source.height)
-                    glUniform1f(location("uSharpness"), passSharpness.casSharpness)
+                    glUniform1f(location("uSharpness"), maxOf(passSharpness.casSharpness, casBoost))
                     glUniform1f(location("uVivid"), if (useHdr) 0f else vivid)
                     glUniform1f(location("uRemaster"), if (useHdr) 0f else remaster)
                     glUniform1f(location("uSplit"), split)
@@ -543,6 +550,10 @@ void main() {
         vec3 east = texture(uInput, vTexCoord + vec2(uTexelSize.x, 0.0)).rgb;
         vec3 west = texture(uInput, vTexCoord - vec2(uTexelSize.x, 0.0)).rgb;
         color = casChannel(north, south, east, west, color);
+        float centerLuma = dot(baseColor, LumaWeights);
+        float neighbourLuma = dot(north + south + east + west, LumaWeights) * 0.25;
+        float localDetail = clamp(centerLuma - neighbourLuma, -0.12, 0.12);
+        color = clamp(color + vec3(localDetail * 0.12 * uSharpness), 0.0, 1.0);
     }
     if (uVivid > 0.0) {
         float luma = dot(color, LumaWeights);

@@ -27,6 +27,7 @@ data class PlayerUiState(
     val onlineSubtitles: List<OnlineSubtitleCandidate> = emptyList(),
     val isSearchingSubtitles: Boolean = false,
     val subtitleSearchError: String? = null,
+    val gesturesEnabled: Boolean = true,
 )
 
 class PlayerViewModel(
@@ -44,8 +45,18 @@ class PlayerViewModel(
 
     private val state = MutableStateFlow(PlayerUiState(playbackEngine.stateFlow.value, playlistController.queueFlow.value))
     val uiState = state.asStateFlow()
+    val positionMs: StateFlow<Long> = playbackEngine.positionMsFlow
+    private val sessionBrightnessState = MutableStateFlow<Float?>(null)
+    val sessionBrightness: StateFlow<Float?> = sessionBrightnessState.asStateFlow()
+    private val zoomScaleState = MutableStateFlow(1f)
+    val zoomScale: StateFlow<Float> = zoomScaleState.asStateFlow()
+    private val panOffsetState = MutableStateFlow(0f to 0f)
+    val panOffset: StateFlow<Pair<Float, Float>> = panOffsetState.asStateFlow()
     private var sleepTimerJob: Job? = null
     private var preBoostSpeed = playbackEngine.stateFlow.value.speed
+    private var sharpnessPersistJob: Job? = null
+    private var aiStrengthPersistJob: Job? = null
+    private var comparisonScrollVertical = false
 
     init {
         scope.launch {
@@ -75,15 +86,17 @@ class PlayerViewModel(
                     sleepTimerJob?.cancel()
                 }
                 state.update {
-                    if (playback.currentItem?.id != it.playback.currentItem?.id) {
+                    val itemChanged = playback.currentItem?.id != it.playback.currentItem?.id
+                    val playbackForUi = if (itemChanged) playback else playback.copy(positionMs = it.playback.positionMs)
+                    if (itemChanged) {
                         it.copy(
-                            playback = playback,
+                            playback = playbackForUi,
                             scrubPositionMs = null,
                             scrubPreviewBytes = null,
                             sleepTimerEndOfVideo = if (shouldFinishEndOfVideoTimer) false else it.sleepTimerEndOfVideo,
                         )
                     } else it.copy(
-                        playback = playback,
+                        playback = playbackForUi,
                         sleepTimerEndOfVideo = if (shouldFinishEndOfVideoTimer) false else it.sleepTimerEndOfVideo,
                     )
                 }
@@ -118,6 +131,7 @@ class PlayerViewModel(
                             edgeOutline = settings.subtitleEdgeOutline,
                             bottomPaddingFraction = settings.subtitleVerticalOffsetFraction,
                         ),
+                        gesturesEnabled = settings.gesturesEnabled,
                     )
                 }
             }
@@ -164,17 +178,44 @@ class PlayerViewModel(
     fun seekBy(deltaMs: Long) = playbackEngine.seekBy(deltaMs)
 
     fun onScrubPreview(positionMs: Long) {
-        state.update { it.copy(scrubPositionMs = positionMs) }
+        updateScrub(positionMs)
     }
 
-    internal fun cancelScrub() {
+    fun beginScrub() {
+        playbackEngine.beginScrub()
+        state.update { it.copy(scrubPositionMs = it.playback.positionMs, scrubPreviewBytes = null) }
+    }
+
+    fun updateScrub(positionMs: Long) {
+        playbackEngine.updateScrub(positionMs)
+        state.update { it.copy(scrubPositionMs = positionMs.coerceAtLeast(0L)) }
+    }
+
+    fun cancelScrub() {
+        playbackEngine.cancelScrub()
         state.update { it.copy(scrubPositionMs = null, scrubPreviewBytes = null) }
     }
 
     fun onScrubFinished(positionMs: Long) {
-        cancelScrub()
-        seekTo(positionMs)
+        finishScrub(positionMs)
     }
+
+    fun finishScrub(positionMs: Long) {
+        playbackEngine.endScrub(positionMs)
+        state.update { it.copy(scrubPositionMs = null, scrubPreviewBytes = null) }
+    }
+
+    fun setSessionBrightness(value: Float?) {
+        sessionBrightnessState.value = value?.coerceIn(0.01f, 1f)
+    }
+
+    fun setZoomPan(scale: Float, panX: Float, panY: Float) {
+        val boundedScale = scale.coerceIn(1f, 4f)
+        zoomScaleState.value = boundedScale
+        panOffsetState.value = if (boundedScale == 1f) Pair(0f, 0f) else Pair(panX, panY)
+    }
+
+    fun resetZoomPan() = setZoomPan(1f, 0f, 0f)
 
     fun playNext() = playbackEngine.next()
     fun playPrevious() = playbackEngine.previous()
@@ -231,9 +272,9 @@ class PlayerViewModel(
         }
     }
 
-    fun startSpeedBoost() {
+    fun startSpeedBoost(speed: Float = 2.0f) {
         if (!state.value.isSpeedBoosted) preBoostSpeed = playbackEngine.stateFlow.value.speed
-        playbackEngine.setSpeed(2.0f)
+        playbackEngine.setSpeed(speed.coerceIn(1f, 4f))
         state.update { it.copy(isSpeedBoosted = true) }
     }
 
@@ -251,7 +292,13 @@ class PlayerViewModel(
 
     fun setRepeatMode(mode: RepeatMode) = playbackEngine.setRepeatMode(mode)
 
-    fun setAudioBoostDb(db: Int) = playbackEngine.setAudioBoostDb(db.coerceIn(0, 15))
+    fun setAudioBoostDb(db: Int) {
+        val bounded = db.coerceIn(0, 15)
+        playbackEngine.setAudioBoostDb(bounded)
+        scope.launch { settingsStore.setAudioBoostDb(bounded) }
+    }
+
+    fun setComparisonMode(mode: ComparisonMode) = playbackEngine.setComparisonMode(mode)
 
     fun setAbLoopStart() = playbackEngine.setAbLoop(playbackEngine.stateFlow.value.positionMs, null)
 
@@ -387,7 +434,9 @@ class PlayerViewModel(
         scope.launch { settingsStore.setDefaultHdrPreference(pref) }
     }
     fun setHdrRemasterStrength(percent: Int) {
-        scope.launch { settingsStore.setHdrRemasterStrengthPercent(percent.coerceIn(0, 100)) }
+        val bounded = percent.coerceIn(0, 100)
+        playbackEngine.setHdrRemasterStrength(bounded)
+        scope.launch { settingsStore.setHdrRemasterStrengthPercent(bounded) }
     }
     fun selectAiModel(modelId: String?) {
         if (modelId == null) {
@@ -402,8 +451,15 @@ class PlayerViewModel(
         }
     }
     fun setAiStrength(percent: Int) {
-        scope.launch { settingsStore.setAiStrengthPercent(percent.coerceIn(0, 100)) }
+        val bounded = percent.coerceIn(0, 100)
+        aiStrengthPersistJob?.cancel()
+        aiStrengthPersistJob = scope.launch {
+            delay(250)
+            settingsStore.setAiStrengthPercent(bounded)
+        }
     }
+
+    fun setAiStrengthPercent(percent: Int) = setAiStrength(percent)
     fun setVividEnabled(enabled: Boolean) {
         scope.launch { settingsStore.setVividEnabled(enabled) }
     }
@@ -411,12 +467,40 @@ class PlayerViewModel(
         scope.launch { settingsStore.setSharpenEnabled(enabled) }
     }
     fun setSharpnessPercent(percent: Int) {
-        scope.launch { settingsStore.setSharpnessPercent(percent.coerceIn(0, 100)) }
+        val bounded = percent.coerceIn(0, 100)
+        val playback = playbackEngine.stateFlow.value
+        playbackEngine.setVideoEnhancements(
+            playback.vividEnabled,
+            playback.sharpenEnabled,
+            bounded,
+            playback.upscaleEnabled,
+        )
+        sharpnessPersistJob?.cancel()
+        sharpnessPersistJob = scope.launch {
+            delay(250)
+            settingsStore.setSharpnessPercent(bounded)
+        }
+    }
+
+    fun commitSharpnessPercent(percent: Int = playbackEngine.stateFlow.value.sharpnessPercent) {
+        sharpnessPersistJob?.cancel()
+        val bounded = percent.coerceIn(0, 100)
+        scope.launch { settingsStore.setSharpnessPercent(bounded) }
     }
     fun setUpscaleEnabled(enabled: Boolean) {
         scope.launch { settingsStore.setUpscaleEnabled(enabled) }
     }
     fun setComparisonDivider(position: Float) = playbackEngine.setComparisonDivider(position.coerceIn(0f, 1f))
+    fun setComparisonDividerY(position: Float) = playbackEngine.setComparisonDividerY(position.coerceIn(0f, 1f))
+    fun toggleComparisonScrollAxis() {
+        comparisonScrollVertical = !comparisonScrollVertical
+        playbackEngine.setComparisonScrollVertical(comparisonScrollVertical)
+    }
+    fun toggleGesturesEnabled() {
+        val enabled = !state.value.gesturesEnabled
+        state.update { it.copy(gesturesEnabled = enabled) }
+        scope.launch { settingsStore.setGesturesEnabled(enabled) }
+    }
     fun retryPlayback() = playbackEngine.retryCurrent()
 
     fun toggleControlsLock() {

@@ -31,9 +31,15 @@ enum class AlwaysMode(val label: String) {
     ALWAYS_OFF("Always Off"),
 }
 
+enum class GestureSensitivity(val label: String, val sweepDurationMs: Long) {
+    LOW("Fine (45s)", 45_000L),
+    NORMAL("Balanced (90s)", 90_000L),
+    HIGH("Fast (180s)", 180_000L),
+}
+
 data class PlayerSettings(
-    val themeId: RcThemeId = RcThemeId.PULSE,
-    val uiStyle: RcUiStyle = RcUiStyle.GLASSMORPHISM,
+    val themeId: RcThemeId = RcThemeId.OLED_BLACK,
+    val uiStyle: RcUiStyle = RcUiStyle.CINEMA_THEATER,
     val orientationPreference: OrientationPreference = OrientationPreference.AUTO,
     val defaultHdrPreference: HdrModePreference = HdrModePreference.AUTO,
     val hdrRemasterStrengthPercent: Int = 75,
@@ -52,6 +58,7 @@ data class PlayerSettings(
     val decoderMode: DecoderMode = DecoderMode.AUTO,
     val eqPreset: EqPreset = EqPreset.FLAT,
     val eqBandLevelsMb: List<Int> = EqPreset.FLAT.bandLevelsMb,
+    val audioBoostDb: Int = 0,
     val audioDelayMs: Int = 0,
     val subtitleDelayMs: Int = 0,
     val subtitleTextColorArgb: Long = 0xFFFFFFFFL,
@@ -59,4 +66,15 @@ data class PlayerSettings(
     val subtitleEdgeOutline: Boolean = true,
     val subtitleVerticalOffsetFraction: Float = 0.08f,
     val homeFolderViewEnabled: Boolean = false,
+    val gesturesEnabled: Boolean = true,
+    val brightnessGestureEnabled: Boolean = true,
+    val volumeGestureEnabled: Boolean = true,
+    val volumeBoostGestureEnabled: Boolean = true,
+    val seekGestureEnabled: Boolean = true,
+    val doubleTapSeekEnabled: Boolean = true,
+    val pinchZoomEnabled: Boolean = true,
+    val longPressSpeedEnabled: Boolean = true,
+    val doubleTapSeekSeconds: Int = 10,
+    val longPressSpeed: Float = 2.0f,
+    val seekSensitivity: GestureSensitivity = GestureSensitivity.NORMAL,
 )

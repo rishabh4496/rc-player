@@ -118,7 +118,8 @@ class CoreContractsSmokeTest {
     @Test
     fun defaultPlayerSettingsMatchApprovedDefaults() {
         val settings = PlayerSettings()
-        assertEquals(RcThemeId.PULSE, settings.themeId)
+        assertEquals(RcThemeId.OLED_BLACK, settings.themeId)
+        assertEquals(RcUiStyle.CINEMA_THEATER, settings.uiStyle)
         assertEquals(OrientationPreference.AUTO, settings.orientationPreference)
         assertEquals(HdrModePreference.AUTO, settings.defaultHdrPreference)
         assertTrue(settings.smbPrefetchEnabled)

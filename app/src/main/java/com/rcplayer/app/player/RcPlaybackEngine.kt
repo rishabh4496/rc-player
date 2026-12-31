@@ -10,6 +10,7 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
+import androidx.media3.common.Metadata
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackException.*
@@ -24,6 +25,7 @@ import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.TransferListener
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.DecoderCounters
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter
 import androidx.media3.exoplayer.mediacodec.MediaCodecInfo
@@ -31,6 +33,12 @@ import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.extractor.metadata.Chapter as Media3Chapter
+import androidx.media3.extractor.metadata.id3.ChapterFrame
+import androidx.media3.extractor.metadata.id3.TextInformationFrame
+import com.rcplayer.app.core.model.ChapterMarker
+import com.rcplayer.app.core.model.ComparisonMode
+import com.rcplayer.app.core.model.ComparisonRenderState
 import com.rcplayer.app.core.contracts.HdrCapabilityChecker
 import com.rcplayer.app.core.contracts.PlaybackEngine
 import com.rcplayer.app.core.model.AiModelSpec
@@ -48,9 +56,12 @@ import com.rcplayer.app.core.model.SmbOperationException
 import com.rcplayer.app.core.model.TrackOption
 import com.rcplayer.app.core.model.VideoItem
 import com.rcplayer.app.player.ai.EnhanceEffect
+import com.rcplayer.app.player.ai.ComparisonGlEffect
 import com.rcplayer.app.player.ai.MpvMultiPassGlEffect
 import com.rcplayer.app.player.ai.MpvShaderParser
 import com.rcplayer.app.player.ai.NcnnSuperResolutionGlEffect
+import com.rcplayer.app.player.ai.RawFrameCaptureGlEffect
+import com.rcplayer.app.player.ai.SharedRawFrameHolder
 import com.rcplayer.app.player.ai.ParsedMpvShader
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -171,6 +182,48 @@ fun repeatModeToPlayerMode(mode: RepeatMode): Int = when (mode) {
     RepeatMode.ONE -> Player.REPEAT_MODE_ONE
     RepeatMode.ALL -> Player.REPEAT_MODE_ALL
 }
+
+internal fun clampPlaybackSpeed(speed: Float): Float =
+    if (speed.isFinite()) speed.coerceIn(0.25f, 4.0f) else 1.0f
+
+internal fun reapplyPlaybackSpeed(requestedSpeed: Float, apply: (Float) -> Unit) {
+    apply(clampPlaybackSpeed(requestedSpeed))
+}
+
+@androidx.annotation.OptIn(UnstableApi::class)
+internal fun chapterMarkersFromMetadata(metadata: Metadata): List<ChapterMarker> =
+    (0 until metadata.length())
+        .mapNotNull { metadata[it] as? Media3Chapter }
+        .mapNotNull { chapter ->
+            val start = chapter.startTimeMs
+            if (start < 0L) return@mapNotNull null
+            val title = chapter.title?.value?.takeIf { it.isNotBlank() }
+                ?: (chapter as? ChapterFrame)?.let { frame ->
+                    (0 until frame.subFrameCount)
+                        .mapNotNull { frame.getSubFrame(it) as? TextInformationFrame }
+                        .firstOrNull { it.id == "TIT2" }
+                        ?.value
+                        ?.takeIf { it.isNotBlank() }
+                }
+                ?: (chapter as? ChapterFrame)?.chapterId?.takeIf { it.isNotBlank() }
+                ?: "Chapter"
+            ChapterMarker(
+                title = title,
+                startMs = start,
+                endMs = chapter.endTimeMs.takeIf { it > start } ?: 0L,
+            )
+        }
+        .distinctBy { it.startMs }
+        .sortedBy { it.startMs }
+
+@androidx.annotation.OptIn(UnstableApi::class)
+internal fun decoderFrameCounts(counters: DecoderCounters): Pair<Long, Long> {
+    counters.ensureUpdated()
+    return counters.droppedBufferCount.toLong() to counters.renderedOutputBufferCount.toLong()
+}
+
+internal fun bandwidthEstimateKbps(bitrateEstimate: Long): Int =
+    (bitrateEstimate.coerceAtLeast(0L) / 1_000L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
 
 internal class VideoEffectGenerationState {
     var currentGeneration: Long = 0L
@@ -335,6 +388,10 @@ internal fun buildVideoEffectChain(
     onFinalEffectFirstFrameDrawn: () -> Unit,
     nativeModelFiles: List<String> = emptyList(),
     onAiInferenceTooSlow: () -> Unit = {},
+    comparisonHolder: SharedRawFrameHolder? = null,
+    comparisonStateProvider: () -> ComparisonRenderState = { ComparisonRenderState() },
+    casSharpnessProvider: () -> Float = { 0.45f },
+    onShaderPassMs: ((Float) -> Unit)? = null,
 ): List<androidx.media3.common.Effect> {
     val activeAiModel = aiModel?.takeIf { model ->
         plan.aiModelId != null && when (model.runtime) {
@@ -348,6 +405,7 @@ internal fun buildVideoEffectChain(
     val ncnnAiIsAttached = attachAi && activeAiModel?.runtime == AiModelRuntime.NCNN
 
     return buildList {
+        comparisonHolder?.let { add(RawFrameCaptureGlEffect(it)) }
         if (attachAi) {
             val model = checkNotNull(activeAiModel)
             if (model.runtime == AiModelRuntime.NCNN) {
@@ -360,6 +418,7 @@ internal fun buildVideoEffectChain(
                         splitProvider = splitProvider,
                         onRuntimeError = onAiRuntimeError,
                         onInferenceTooSlow = onAiInferenceTooSlow,
+                        externalComparisonManaged = comparisonHolder != null,
                         // NCNN is asynchronous. The downstream EnhanceEffect can draw immediately
                         // before NCNN has produced a fresh frame, so only NCNN can confirm AI active.
                         onFirstFrameDrawn = onFinalEffectFirstFrameDrawn,
@@ -373,6 +432,7 @@ internal fun buildVideoEffectChain(
                         strengthProvider = aiStrengthProvider,
                         onRuntimeError = onAiRuntimeError,
                         splitProvider = splitProvider,
+                        externalComparisonManaged = comparisonHolder != null,
                         onFirstFrameDrawn = if (aiIsFinalEffect) onFinalEffectFirstFrameDrawn else null,
                     ),
                 )
@@ -388,6 +448,17 @@ internal fun buildVideoEffectChain(
                     remaster = { if (plan.remaster) remasterProvider() else 0f },
                     onRuntimeError = onEnhanceRuntimeError,
                     onFirstFrameDrawn = if (ncnnAiIsAttached) null else onFinalEffectFirstFrameDrawn,
+                    externalComparisonManaged = comparisonHolder != null,
+                ),
+            )
+        }
+        comparisonHolder?.let { holder ->
+            add(
+                ComparisonGlEffect(
+                    holder = holder,
+                    stateProvider = comparisonStateProvider,
+                    casSharpnessProvider = casSharpnessProvider,
+                    onShaderPassMs = onShaderPassMs,
                 ),
             )
         }
@@ -415,6 +486,8 @@ class RcPlaybackEngine(
     private var parsedAiShader: ParsedMpvShader? = null
     private var requestedNativeModelFiles: List<String> = emptyList()
     private var aiErrorMessage: String? = null
+    private var requestedSpeed: Float = 1.0f
+    private var videoEffectsPipelineInitialized = false
     private val appContext = context.applicationContext
     private val audioEffects = AudioEffectsController(appContext)
     private val audioDelayMs = AtomicInteger(0)
@@ -427,11 +500,23 @@ class RcPlaybackEngine(
     private val vividAmount = AtomicReference(0f)
     private val sharpnessAmount = AtomicReference(0f)
     private val comparisonDivider = AtomicReference(0f)
+    private val comparisonRenderState = AtomicReference(ComparisonRenderState())
+    private val rawFrameHolder = SharedRawFrameHolder()
+    private val shaderPassMs = AtomicReference<Float?>(null)
+    private val chaptersByStartMs = linkedMapOf<Long, ChapterMarker>()
+    private var outputWidth = 0
+    private var outputHeight = 0
+    private var droppedVideoFrames = 0L
+    private var renderedVideoFrames = 0L
+    private var networkBandwidthKbps = 0
+    private var lastStatsRefreshMs = 0L
     private var vividEnabled = false
     private var sharpenEnabled = false
     private var sharpnessPercent = 70
     private var upscaleEnabled = false
     private val effectState = VideoEffectGenerationState()
+    private val _positionMsFlow = MutableStateFlow(0L)
+    override val positionMsFlow = _positionMsFlow.asStateFlow()
     private val state = MutableStateFlow(
         PlaybackState(
             hdrUiState = resolver.resolve(device, videoFormat, preference, Build.VERSION.SDK_INT),
@@ -498,11 +583,27 @@ class RcPlaybackEngine(
             ).setSubtitleParserFactory(DelayAwareSubtitleParserFactory(subtitleDelayMs::get)),
         )
         .setLoadControl(
-            DefaultLoadControl.Builder().setBufferDurationsMs(15_000, 45_000, 1_000, 2_000).build(),
+            DefaultLoadControl.Builder()
+                .setBufferDurationsMs(30_000, 60_000, 1_500, 3_500)
+                .setTargetBufferBytes(64 * 1024 * 1024)
+                .setPrioritizeTimeOverSizeThresholds(true)
+                .setBackBuffer(15_000, false)
+                .build(),
         )
         .build()
 
     private val handler = Handler(exoPlayer.applicationLooper)
+    private var scrubbing = false
+    private var scrubOriginMs = 0L
+    private var pendingScrubPositionMs = 0L
+    private var lastScrubSeekMs = 0L
+    private val scrubSeek = Runnable {
+        if (scrubbing) {
+            seekToPlayerPosition(pendingScrubPositionMs)
+            lastScrubSeekMs = android.os.SystemClock.elapsedRealtime()
+        }
+    }
+
     private fun runOnPlayerThread(block: () -> Unit) {
         if (released) return
         if (Looper.myLooper() == exoPlayer.applicationLooper) {
@@ -516,41 +617,67 @@ class RcPlaybackEngine(
         override fun run() {
             updateProgress()
             if (exoPlayer.isPlaying || exoPlayer.playbackState == Player.STATE_BUFFERING) {
-                handler.postDelayed(this, 500)
+                handler.postDelayed(this, POSITION_REFRESH_INTERVAL_MS)
             }
         }
     }
 
     init {
         updateSpatialAudio()
-        audioEffects.onAudioSessionIdChanged(exoPlayer.audioSessionId)
+        updateAudioEffectsState(audioEffects.onAudioSessionIdChanged(exoPlayer.audioSessionId))
         exoPlayer.addListener(object : Player.Listener {
             override fun onEvents(player: Player, events: Player.Events) {
-                handler.removeCallbacks(progress)
-                progress.run()
+                if (events.contains(Player.EVENT_TIMELINE_CHANGED) ||
+                    events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION) ||
+                    events.contains(Player.EVENT_TRACKS_CHANGED) ||
+                    events.contains(Player.EVENT_PLAYBACK_STATE_CHANGED) ||
+                    events.contains(Player.EVENT_PLAY_WHEN_READY_CHANGED) ||
+                    events.contains(Player.EVENT_IS_PLAYING_CHANGED) ||
+                    events.contains(Player.EVENT_PLAYBACK_SUPPRESSION_REASON_CHANGED) ||
+                    events.contains(Player.EVENT_PLAYER_ERROR) ||
+                    events.contains(Player.EVENT_POSITION_DISCONTINUITY) ||
+                    events.contains(Player.EVENT_PLAYBACK_PARAMETERS_CHANGED) ||
+                    events.contains(Player.EVENT_VIDEO_SIZE_CHANGED) ||
+                    events.contains(Player.EVENT_IS_LOADING_CHANGED)
+                ) {
+                    syncState()
+                }
+                publishPosition()
+                scheduleProgress()
             }
 
             override fun onTracksChanged(tracks: Tracks) {
                 updateTracks(tracks)
+                replaceChaptersFromTracks(tracks)
                 updateMediaStats()
                 updateSpatialAudio()
                 updateVideoEffects()
             }
 
             override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
+                outputWidth = videoSize.width.coerceAtLeast(0)
+                outputHeight = videoSize.height.coerceAtLeast(0)
                 updateMediaStats(videoSize.width, videoSize.height)
             }
 
             override fun onAudioSessionIdChanged(audioSessionId: Int) {
-                audioEffects.onAudioSessionIdChanged(audioSessionId)
+                updateAudioEffectsState(audioEffects.onAudioSessionIdChanged(audioSessionId))
             }
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-                state.update { it.copy(abLoopStartMs = null, abLoopEndMs = null) }
+                if (scrubbing) finishScrubbing()
+                chaptersByStartMs.clear()
+                state.update { it.copy(abLoopStartMs = null, abLoopEndMs = null, chapters = emptyList()) }
+                reapplyRequestedSpeed()
+                publishPosition()
                 if (aiErrorMessage?.contains("slower than playback") == true) {
                     aiErrorMessage = null
                     updateVideoEffects(forceRecover = true)
                 }
+            }
+
+            override fun onMetadata(metadata: Metadata) {
+                mergeChapters(metadata)
             }
 
             override fun onPlayerError(error: PlaybackException) {
@@ -562,6 +689,7 @@ class RcPlaybackEngine(
                 state.update {
                     it.copy(errorMessage = formatPlaybackError(error.errorCode, error.cause?.message, error))
                 }
+                syncState()
             }
         })
         exoPlayer.addAnalyticsListener(object : AnalyticsListener {
@@ -582,7 +710,28 @@ class RcPlaybackEngine(
             ) {
                 state.update { it.copy(activeDecoderLabel = decoderLabel(decoderName)) }
             }
+
+            override fun onVideoEnabled(eventTime: AnalyticsListener.EventTime, counters: DecoderCounters) {
+                runOnPlayerThread { updateVideoDecoderCounters(counters) }
+            }
+
+            override fun onVideoDisabled(eventTime: AnalyticsListener.EventTime, counters: DecoderCounters) {
+                runOnPlayerThread { updateVideoDecoderCounters(counters) }
+            }
+
+            override fun onBandwidthEstimate(
+                eventTime: AnalyticsListener.EventTime,
+                totalLoadTimeMs: Int,
+                totalBytesLoaded: Long,
+                bitrateEstimate: Long,
+            ) {
+                runOnPlayerThread {
+                    networkBandwidthKbps = bandwidthEstimateKbps(bitrateEstimate)
+                    updateMediaStats()
+                }
+            }
         })
+        syncState()
     }
 
     private fun updateSpatialAudio() {
@@ -590,15 +739,41 @@ class RcPlaybackEngine(
         state.update { it.copy(spatialAudioSupported = supported, spatialAudioActive = active) }
     }
 
+    private fun updateAudioEffectsState(status: AudioEffectsStatus) {
+        state.update {
+            it.copy(
+                audioEffectsSupported = status.eqApplied || status.boostApplied,
+                audioBoostApplied = status.boostApplied,
+            )
+        }
+    }
+
+    private fun scheduleProgress() {
+        handler.removeCallbacks(progress)
+        if (exoPlayer.isPlaying || exoPlayer.playbackState == Player.STATE_BUFFERING) {
+            handler.postDelayed(progress, POSITION_REFRESH_INTERVAL_MS)
+        }
+    }
+
+    private fun publishPosition(positionMs: Long = exoPlayer.currentPosition.coerceAtLeast(0L)) {
+        _positionMsFlow.value = positionMs.coerceAtLeast(0L)
+    }
+
+    private fun reapplyRequestedSpeed() {
+        reapplyPlaybackSpeed(requestedSpeed, exoPlayer::setPlaybackSpeed)
+    }
+
     private fun syncState() {
         val index = exoPlayer.currentMediaItemIndex
         val next = queue.getOrNull(index + 1)
+        val position = exoPlayer.currentPosition.coerceAtLeast(0L)
+        _positionMsFlow.value = position
         state.update {
             it.copy(
                 currentItem = queue.getOrNull(index),
                 isPlaying = exoPlayer.isPlaying,
                 isBuffering = exoPlayer.playbackState == Player.STATE_BUFFERING,
-                positionMs = exoPlayer.currentPosition.coerceAtLeast(0),
+                positionMs = position,
                 durationMs = exoPlayer.duration.coerceAtLeast(0),
                 speed = exoPlayer.playbackParameters.speed,
                 isNextPrefetched = next != null && isNextPrefetchedProvider(next.uri),
@@ -607,12 +782,54 @@ class RcPlaybackEngine(
     }
 
     private fun updateProgress() {
-        computeAbLoopSeekTarget(
-            exoPlayer.currentPosition.coerceAtLeast(0),
+        val position = exoPlayer.currentPosition.coerceAtLeast(0L)
+        publishPosition(position)
+        val loopTarget = computeAbLoopSeekTarget(
+            position,
             state.value.abLoopStartMs,
             state.value.abLoopEndMs,
-        )?.let(exoPlayer::seekTo)
-        syncState()
+        )
+        if (loopTarget != null) {
+            exoPlayer.seekTo(loopTarget)
+            syncState()
+        }
+
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - lastStatsRefreshMs >= STATS_REFRESH_INTERVAL_MS) {
+            lastStatsRefreshMs = now
+            updateMediaStats()
+            if (state.value.abLoopStartMs != null || state.value.abLoopEndMs != null) syncState()
+        }
+    }
+
+    private fun updateVideoDecoderCounters(counters: DecoderCounters) {
+        val (dropped, rendered) = decoderFrameCounts(counters)
+        droppedVideoFrames = dropped
+        renderedVideoFrames = rendered
+        updateMediaStats()
+    }
+
+    private fun mergeChapters(metadata: Metadata) {
+        val markers = chapterMarkersFromMetadata(metadata)
+        if (markers.isEmpty()) return
+        markers.forEach { chaptersByStartMs[it.startMs] = it }
+        publishChapters()
+    }
+
+    private fun replaceChaptersFromTracks(tracks: Tracks) {
+        val discovered = tracks.groups.flatMap { group ->
+            (0 until group.length).flatMap { index ->
+                group.getTrackFormat(index).metadata?.let(::chapterMarkersFromMetadata).orEmpty()
+            }
+        }
+        if (discovered.isEmpty()) return
+        chaptersByStartMs.clear()
+        discovered.forEach { chaptersByStartMs[it.startMs] = it }
+        publishChapters()
+    }
+
+    private fun publishChapters() {
+        state.update { it.copy(chapters = chaptersByStartMs.values.sortedBy { chapter -> chapter.startMs }) }
     }
 
     private fun updateMediaStats(videoWidth: Int? = null, videoHeight: Int? = null) {
@@ -627,6 +844,12 @@ class RcPlaybackEngine(
             audioCodec = audio?.codecLabel(),
             audioChannels = audio?.channelCount?.takeIf { it > 0 } ?: 0,
             audioSampleRateHz = audio?.sampleRate?.takeIf { it > 0 } ?: 0,
+            outputWidth = outputWidth.takeIf { it > 0 } ?: (videoWidth ?: 0).coerceAtLeast(0),
+            outputHeight = outputHeight.takeIf { it > 0 } ?: (videoHeight ?: 0).coerceAtLeast(0),
+            droppedFrames = droppedVideoFrames,
+            renderedFrames = renderedVideoFrames,
+            networkBandwidthKbps = networkBandwidthKbps,
+            shaderPassMs = shaderPassMs.get(),
             colorSpace = video?.let { format ->
                 when (decodedHdrOutput.get() ?: format.hdrFormat().takeIf { it == HdrFormat.SDR }) {
                     HdrFormat.SDR -> "SDR"
@@ -638,7 +861,7 @@ class RcPlaybackEngine(
                 }
             },
         )
-        state.update { it.copy(mediaStats = stats) }
+        state.update { if (it.mediaStats == stats) it else it.copy(mediaStats = stats) }
     }
 
     private fun Format.codecLabel(): String? = codecs?.takeIf { it.isNotBlank() }
@@ -717,6 +940,7 @@ class RcPlaybackEngine(
     }
 
     override fun loadQueue(items: List<VideoItem>, startIndex: Int, startPositionMs: Long) = runOnPlayerThread {
+        if (scrubbing) finishScrubbing()
         queue = items.toList()
         activeVideoTrack = null
         decodedHdrOutput.set(null)
@@ -730,11 +954,16 @@ class RcPlaybackEngine(
             }
             exoPlayer.stop()
             exoPlayer.clearMediaItems()
+            chaptersByStartMs.clear()
+            publishChapters()
             syncState()
             return@runOnPlayerThread
         }
         val mediaItems = queue.map { MediaItem.Builder().setMediaId(it.id).setUri(it.uri).build() }
         exoPlayer.setMediaItems(mediaItems, startIndex.coerceIn(queue.indices), startPositionMs.coerceAtLeast(0))
+        updateVideoEffects()
+        reapplyRequestedSpeed()
+        publishPosition(startPositionMs)
         exoPlayer.prepare()
         exoPlayer.play()
         syncState()
@@ -750,11 +979,72 @@ class RcPlaybackEngine(
     }
 
     override fun seekTo(positionMs: Long) = runOnPlayerThread {
-        val duration = exoPlayer.duration.takeIf { it != C.TIME_UNSET } ?: Long.MAX_VALUE
-        exoPlayer.seekTo(positionMs.coerceIn(0, duration))
+        seekToPlayerPosition(positionMs)
+        publishPosition(positionMs)
+        syncState()
     }
 
     override fun seekBy(deltaMs: Long) = runOnPlayerThread { seekTo(exoPlayer.currentPosition + deltaMs) }
+
+    override fun beginScrub() = runOnPlayerThread {
+        handler.removeCallbacks(scrubSeek)
+        scrubOriginMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+        pendingScrubPositionMs = scrubOriginMs
+        lastScrubSeekMs = android.os.SystemClock.elapsedRealtime()
+        scrubbing = true
+        exoPlayer.setScrubbingModeEnabled(true)
+        state.update { it.copy(isScrubbing = true) }
+        publishPosition(scrubOriginMs)
+    }
+
+    override fun updateScrub(positionMs: Long) = runOnPlayerThread {
+        if (!scrubbing) beginScrub()
+        pendingScrubPositionMs = clampPosition(positionMs)
+        publishPosition(pendingScrubPositionMs)
+        val elapsed = android.os.SystemClock.elapsedRealtime() - lastScrubSeekMs
+        if (elapsed >= SCRUB_SEEK_INTERVAL_MS) {
+            handler.removeCallbacks(scrubSeek)
+            scrubSeek.run()
+        } else {
+            handler.removeCallbacks(scrubSeek)
+            handler.postDelayed(scrubSeek, SCRUB_SEEK_INTERVAL_MS - elapsed)
+        }
+    }
+
+    override fun endScrub(positionMs: Long) = runOnPlayerThread {
+        if (!scrubbing) {
+            seekTo(positionMs)
+            return@runOnPlayerThread
+        }
+        handler.removeCallbacks(scrubSeek)
+        pendingScrubPositionMs = clampPosition(positionMs)
+        seekToPlayerPosition(pendingScrubPositionMs)
+        finishScrubbing()
+        syncState()
+    }
+
+    override fun cancelScrub() = runOnPlayerThread {
+        if (!scrubbing) return@runOnPlayerThread
+        handler.removeCallbacks(scrubSeek)
+        seekToPlayerPosition(scrubOriginMs)
+        finishScrubbing()
+        syncState()
+    }
+
+    private fun clampPosition(positionMs: Long): Long {
+        val duration = exoPlayer.duration.takeIf { it != C.TIME_UNSET && it >= 0L } ?: Long.MAX_VALUE
+        return positionMs.coerceIn(0L, duration)
+    }
+
+    private fun seekToPlayerPosition(positionMs: Long) = exoPlayer.seekTo(clampPosition(positionMs))
+
+    private fun finishScrubbing() {
+        scrubbing = false
+        exoPlayer.setScrubbingModeEnabled(false)
+        state.update { it.copy(isScrubbing = false) }
+        publishPosition()
+    }
+
     override fun next() = runOnPlayerThread { selectQueueIndex(exoPlayer.currentMediaItemIndex + 1) }
     override fun previous() = runOnPlayerThread { selectQueueIndex(exoPlayer.currentMediaItemIndex - 1) }
 
@@ -763,6 +1053,8 @@ class RcPlaybackEngine(
         lastErrorWasVideoEffect = false
         state.update { it.copy(errorMessage = null) }
         exoPlayer.seekToDefaultPosition(index)
+        publishPosition()
+        reapplyRequestedSpeed()
         if (exoPlayer.playbackState == Player.STATE_IDLE) exoPlayer.prepare()
         exoPlayer.play()
     }
@@ -773,11 +1065,16 @@ class RcPlaybackEngine(
         effectState.clearFailedPlan()
         state.update { it.copy(errorMessage = null) }
         updateVideoEffects()
+        reapplyRequestedSpeed()
         exoPlayer.prepare()
         exoPlayer.play()
     }
 
-    override fun setSpeed(speed: Float) = runOnPlayerThread { exoPlayer.setPlaybackSpeed(speed) }
+    override fun setSpeed(speed: Float) = runOnPlayerThread {
+        requestedSpeed = clampPlaybackSpeed(speed)
+        reapplyRequestedSpeed()
+        state.update { it.copy(speed = requestedSpeed) }
+    }
 
     override fun setRepeatMode(mode: RepeatMode) = runOnPlayerThread {
         exoPlayer.repeatMode = repeatModeToPlayerMode(mode)
@@ -787,7 +1084,7 @@ class RcPlaybackEngine(
     override fun setAudioBoostDb(db: Int) = runOnPlayerThread {
         val clamped = clampAudioBoostDb(db)
         state.update { it.copy(audioBoostDb = clamped) }
-        audioEffects.setAudioBoostDb(clamped)
+        updateAudioEffectsState(audioEffects.setAudioBoostDb(clamped))
     }
 
     override fun setDecoderMode(mode: DecoderMode) = runOnPlayerThread {
@@ -800,13 +1097,15 @@ class RcPlaybackEngine(
         val shouldPlay = exoPlayer.playWhenReady
         exoPlayer.stop()
         exoPlayer.seekTo(index, position)
+        publishPosition(position)
+        reapplyRequestedSpeed()
         exoPlayer.prepare()
         exoPlayer.playWhenReady = shouldPlay
     }
 
     override fun setEqPreset(preset: EqPreset, bandLevelsMb: List<Int>) = runOnPlayerThread {
         val levels = bandLevelsMb.take(5).let { it + List(5 - it.size) { 0 } }
-        audioEffects.setEqPreset(preset, levels)
+        updateAudioEffectsState(audioEffects.setEqPreset(preset, levels))
         state.update { it.copy(eqPreset = preset, eqBandLevelsMb = levels) }
     }
 
@@ -1004,8 +1303,32 @@ class RcPlaybackEngine(
     }
 
     override fun setComparisonDivider(position: Float) = runOnPlayerThread {
-        comparisonDivider.set(position.coerceIn(0f, 1f))
-        updateVideoEffects()
+        val divider = position.coerceIn(0f, 1f)
+        comparisonDivider.set(divider)
+        comparisonRenderState.updateAndGet { it.copy(dividerX = divider) }
+        state.update { it.copy(comparisonDivider = divider) }
+        if (!videoEffectsPipelineInitialized && comparisonRenderState.get().mode != ComparisonMode.OFF) {
+            updateVideoEffects()
+        }
+    }
+
+    override fun setComparisonMode(mode: ComparisonMode) = runOnPlayerThread {
+        val wasOff = comparisonRenderState.get().mode == ComparisonMode.OFF
+        comparisonRenderState.updateAndGet { it.copy(mode = mode) }
+        state.update { it.copy(comparisonMode = mode) }
+        if (wasOff != (mode == ComparisonMode.OFF) || (!videoEffectsPipelineInitialized && mode != ComparisonMode.OFF)) {
+            updateVideoEffects()
+        }
+    }
+
+    override fun setComparisonDividerY(position: Float) = runOnPlayerThread {
+        val divider = position.coerceIn(0f, 1f)
+        comparisonRenderState.updateAndGet { it.copy(dividerY = divider) }
+        state.update { it.copy(comparisonDividerY = divider) }
+    }
+
+    override fun setComparisonScrollVertical(vertical: Boolean) = runOnPlayerThread {
+        comparisonRenderState.updateAndGet { it.copy(scrollVertical = vertical) }
     }
 
     private fun handleEffectFirstFrameDrawn(generation: Long) {
@@ -1038,10 +1361,7 @@ class RcPlaybackEngine(
         if (failedPlan.aiModelId != null) {
             aiErrorMessage = message
         }
-        val hadVideoEffectError = lastErrorWasVideoEffect || isVideoEffectPlaybackError(exoPlayer.playerError)
-        if (applyVideoEffectsSafely(emptyList(), forceRecover = true) && hadVideoEffectError) {
-            clearTransientVideoEffectError()
-        }
+        updateVideoEffects(forceRecover = true)
         updateEnhancementState(videoFormat != HdrFormat.SDR)
     }
 
@@ -1063,6 +1383,7 @@ class RcPlaybackEngine(
             upscaleEnabled = upscaleEnabled,
             comparisonDivider = comparisonDivider.get(),
             hdrRemasterEnabled = videoFormat == HdrFormat.SDR && preference == HdrModePreference.HDR_REMASTER,
+            comparisonActive = comparisonRenderState.get().mode != ComparisonMode.OFF,
         )
         val plan = if (effectState.isBlockedFailedPlan(resolvedPlan)) {
             if (!forceRecover) {
@@ -1073,7 +1394,9 @@ class RcPlaybackEngine(
         } else {
             resolvedPlan
         }
-        if (!forceRecover && !VideoEffectPolicy.needsRebuild(effectState.appliedPlan, plan)) {
+        if (!forceRecover && videoEffectsPipelineInitialized &&
+            !VideoEffectPolicy.needsRebuild(effectState.appliedPlan, plan)
+        ) {
             updateEnhancementState(hdrBlocked)
             return
         }
@@ -1101,6 +1424,10 @@ class RcPlaybackEngine(
                 runOnPlayerThread { handleEffectFirstFrameDrawn(generation) }
             },
             nativeModelFiles = requestedNativeModelFiles,
+            comparisonHolder = if (plan.attachComparison) rawFrameHolder else null,
+            comparisonStateProvider = { comparisonRenderState.get() },
+            casSharpnessProvider = { sharpnessAmount.get().coerceAtLeast(0.45f) },
+            onShaderPassMs = { shaderPassMs.set(it) },
         )
         val hadVideoEffectError = lastErrorWasVideoEffect || isVideoEffectPlaybackError(exoPlayer.playerError)
         if (applyVideoEffectsSafely(effects, forceRecover = forceRecover)) {
@@ -1155,6 +1482,8 @@ class RcPlaybackEngine(
         val shouldPlay = exoPlayer.playWhenReady
         exoPlayer.stop()
         exoPlayer.seekTo(index, position)
+        publishPosition(position)
+        reapplyRequestedSpeed()
         exoPlayer.prepare()
         exoPlayer.playWhenReady = shouldPlay
     }
@@ -1172,9 +1501,12 @@ class RcPlaybackEngine(
         val shouldPlay = exoPlayer.playWhenReady
         return try {
             exoPlayer.setVideoEffects(effects)
+            videoEffectsPipelineInitialized = true
             if (shouldReload && resumeIndex in queue.indices) {
                 exoPlayer.stop()
                 exoPlayer.seekTo(resumeIndex, resumePos)
+                publishPosition(resumePos)
+                reapplyRequestedSpeed()
                 exoPlayer.prepare()
                 exoPlayer.playWhenReady = shouldPlay
             }
@@ -1182,9 +1514,12 @@ class RcPlaybackEngine(
         } catch (_: Exception) {
             runCatching {
                 exoPlayer.setVideoEffects(emptyList())
+                videoEffectsPipelineInitialized = true
                 if (shouldReload && resumeIndex in queue.indices) {
                     exoPlayer.stop()
                     exoPlayer.seekTo(resumeIndex, resumePos)
+                    publishPosition(resumePos)
+                    reapplyRequestedSpeed()
                     exoPlayer.prepare()
                     exoPlayer.playWhenReady = shouldPlay
                 }
@@ -1197,11 +1532,19 @@ class RcPlaybackEngine(
         released = true
         effectState.invalidate()
         handler.removeCallbacks(progress)
+        handler.removeCallbacks(scrubSeek)
+        if (scrubbing) {
+            runCatching { exoPlayer.setScrubbingModeEnabled(false) }
+            scrubbing = false
+        }
         audioEffects.release()
         exoPlayer.release()
     }
 
     private companion object {
         const val VIVID_AMOUNT = 1.0f
+        const val POSITION_REFRESH_INTERVAL_MS = 200L
+        const val STATS_REFRESH_INTERVAL_MS = 1_000L
+        const val SCRUB_SEEK_INTERVAL_MS = 80L
     }
 }

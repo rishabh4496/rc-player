@@ -52,6 +52,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicReference
 
+private data class PlaybackAudioSettings(
+    val decoder: com.rcplayer.app.core.model.DecoderMode,
+    val eqPreset: com.rcplayer.app.core.model.EqPreset,
+    val eqBands: List<Int>,
+    val audioBoostDb: Int,
+)
+
 @OptIn(UnstableApi::class)
 class AppContainer(appContext: Context) {
     private val context = appContext.applicationContext
@@ -199,11 +206,12 @@ class AppContainer(appContext: Context) {
         }
         appScope.launch {
             settingsStore.settingsFlow
-                .map { Triple(it.decoderMode, it.eqPreset, it.eqBandLevelsMb) }
+                .map { PlaybackAudioSettings(it.decoderMode, it.eqPreset, it.eqBandLevelsMb, it.audioBoostDb) }
                 .distinctUntilChanged()
-                .collect { (decoder, eqPreset, eqBands) ->
-                    playbackEngine.setDecoderMode(decoder)
-                    playbackEngine.setEqPreset(eqPreset, eqBands)
+                .collect { audioSettings ->
+                    playbackEngine.setDecoderMode(audioSettings.decoder)
+                    playbackEngine.setEqPreset(audioSettings.eqPreset, audioSettings.eqBands)
+                    playbackEngine.setAudioBoostDb(audioSettings.audioBoostDb)
                 }
         }
         appScope.launch {

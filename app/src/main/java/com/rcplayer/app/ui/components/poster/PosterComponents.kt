@@ -1,7 +1,9 @@
 package com.rcplayer.app.ui.components.poster
 
+import android.graphics.BitmapFactory
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
@@ -13,6 +15,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -24,29 +27,52 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.outlined.CheckCircle
-import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.rounded.Lan
+import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import coil3.request.crossfade
+import coil3.video.videoFrameMillis
 import com.rcplayer.app.core.contracts.RcTheme
+import com.rcplayer.app.core.model.MediaSourceType
+import com.rcplayer.app.core.model.VideoItem
 import com.rcplayer.app.ui.components.rcFocusableRing
+import com.rcplayer.app.ui.theme.tabular
 import kotlin.math.floor
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
-/** A selectable movie or episode card. The thumbnail slot is clipped to a 16:9 frame. */
+/**
+ * A selectable movie or episode poster card clipped to a 16:9 cinema frame.
+ *
+ * When [thumbnail] is omitted, loads local video frames asynchronously via Coil 3 (`videoFrameMillis(1_500L)`)
+ * and gracefully falls back to [thumbnailBytes] or a cinema placeholder for SMB/network items.
+ */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun PosterCard(
@@ -60,11 +86,16 @@ fun PosterCard(
     watched: Boolean = false,
     resolution: String? = null,
     hdr: Boolean = false,
-    thumbnail: @Composable BoxScope.() -> Unit = {},
+    video: VideoItem? = null,
+    videoUri: String? = video?.uri,
+    sourceType: MediaSourceType = video?.sourceType ?: MediaSourceType.LOCAL,
+    thumbnailBytes: ByteArray? = null,
+    thumbnail: (@Composable BoxScope.() -> Unit)? = null,
 ) {
     val palette = RcTheme.palette
     val style = RcTheme.style
     val shape = RoundedCornerShape(style.cardCornerRadius)
+    val clampedProgress = progress?.coerceIn(0f, 1f)
 
     Column(
         modifier = modifier
@@ -75,7 +106,7 @@ fun PosterCard(
             .combinedClickable(
                 role = Role.Button,
                 onClickLabel = "Play $title",
-                onLongClickLabel = "Queue $title",
+                onLongClickLabel = "Add $title to queue",
                 onClick = onPlay,
                 onLongClick = onQueue,
             ),
@@ -86,10 +117,46 @@ fun PosterCard(
                 .aspectRatio(16f / 9f)
                 .clip(RoundedCornerShape(topStart = style.cardCornerRadius, topEnd = style.cardCornerRadius))
                 .background(
-                    Brush.linearGradient(listOf(palette.border, palette.cardElevated, palette.canvasEnd)),
+                    Brush.linearGradient(listOf(palette.cardElevated, palette.card, palette.canvasEnd)),
                 ),
         ) {
-            thumbnail()
+            if (thumbnail != null) {
+                thumbnail()
+            } else {
+                PosterVideoThumbnail(
+                    videoUri = videoUri,
+                    sourceType = sourceType,
+                    thumbnailBytes = thumbnailBytes,
+                    contentDescription = title,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+
+            // Top-edge dark scrim protecting duration, watched indicator, and +Queue button over bright frames
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .fillMaxHeight(0.42f)
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(Color.Black.copy(alpha = 0.76f), Color.Transparent),
+                        ),
+                    ),
+            )
+
+            // Bottom-edge dark scrim protecting 4K / HDR badges and resume progress bar
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .fillMaxHeight(0.46f)
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.76f)),
+                        ),
+                    ),
+            )
 
             Row(
                 modifier = Modifier.align(Alignment.TopStart).padding(8.dp),
@@ -97,32 +164,57 @@ fun PosterCard(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 if (!duration.isNullOrBlank()) {
-                    PosterBadge(text = duration, color = Color.White)
+                    PosterBadge(text = duration, color = Color.White, tabular = true)
                 }
             }
 
             if (watched) {
-                Icon(
-                    imageVector = Icons.Outlined.CheckCircle,
-                    contentDescription = "Watched",
-                    tint = palette.success,
-                    modifier = Modifier.align(Alignment.TopEnd).padding(top = 10.dp, end = 54.dp).size(22.dp),
-                )
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 11.dp, end = 50.dp)
+                        .size(24.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.68f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.CheckCircle,
+                        contentDescription = "Watched",
+                        tint = palette.success,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
             }
 
             IconButton(
                 onClick = onQueue,
-                modifier = Modifier.align(Alignment.TopEnd).size(48.dp),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .size(48.dp)
+                    .rcFocusableRing(cornerRadius = 24.dp, addFocusable = false),
             ) {
-                Icon(
-                    imageVector = Icons.Outlined.MoreVert,
-                    contentDescription = "Queue $title",
-                    tint = Color.White,
-                )
+                Surface(
+                    shape = CircleShape,
+                    color = Color.Black.copy(alpha = 0.68f),
+                    border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.22f)),
+                    modifier = Modifier.size(34.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.PlaylistAdd,
+                            contentDescription = "Add $title to queue",
+                            tint = Color.White,
+                            modifier = Modifier.size(19.dp),
+                        )
+                    }
+                }
             }
 
             Row(
-                modifier = Modifier.align(Alignment.BottomStart).padding(start = 8.dp, bottom = 8.dp),
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(start = 8.dp, bottom = if (clampedProgress != null) 10.dp else 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -130,13 +222,19 @@ fun PosterCard(
                 if (hdr) PosterBadge("HDR", palette.secondaryAccent)
             }
 
-            progress?.coerceIn(0f, 1f)?.let { fraction ->
+            clampedProgress?.let { fraction ->
                 Box(
-                    modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(3.dp)
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(3.dp)
                         .background(Color.White.copy(alpha = 0.28f)),
                 ) {
                     Box(
-                        modifier = Modifier.fillMaxWidth(fraction).height(3.dp).background(palette.accent),
+                        modifier = Modifier
+                            .fillMaxWidth(fraction)
+                            .height(3.dp)
+                            .background(palette.accent),
                     )
                 }
             }
@@ -158,7 +256,7 @@ fun PosterCard(
                 Text(
                     text = subtitle,
                     color = palette.textMuted,
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.bodySmall.tabular(),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -167,19 +265,107 @@ fun PosterCard(
     }
 }
 
+/**
+ * Loads local video frames asynchronously via Coil 3 (`videoFrameMillis(1_500L)`) and falls back
+ * cleanly to decoded [thumbnailBytes] or a sleek OLED cinema placeholder for SMB/network sources.
+ */
 @Composable
-private fun PosterBadge(text: String, color: Color) {
+fun PosterVideoThumbnail(
+    videoUri: String?,
+    sourceType: MediaSourceType,
+    thumbnailBytes: ByteArray? = null,
+    contentDescription: String? = null,
+    modifier: Modifier = Modifier,
+) {
+    val palette = RcTheme.palette
+    val context = LocalContext.current
+
+    Box(
+        modifier = modifier
+            .background(
+                Brush.linearGradient(
+                    listOf(palette.cardElevated, palette.card, palette.canvasEnd),
+                ),
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        CinemaPosterPlaceholder(sourceType = sourceType)
+
+        if (thumbnailBytes != null && thumbnailBytes.isNotEmpty()) {
+            val bitmap by produceState<ImageBitmap?>(null, thumbnailBytes) {
+                value = withContext(Dispatchers.Default) {
+                    BitmapFactory.decodeByteArray(thumbnailBytes, 0, thumbnailBytes.size)
+                        ?.asImageBitmap()
+                }
+            }
+            bitmap?.let { image ->
+                Image(
+                    bitmap = image,
+                    contentDescription = contentDescription,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+        }
+
+        if (sourceType == MediaSourceType.LOCAL && !videoUri.isNullOrBlank()) {
+            val request = remember(context, videoUri) {
+                ImageRequest.Builder(context)
+                    .data(videoUri)
+                    .videoFrameMillis(1_500L)
+                    .crossfade(true)
+                    .build()
+            }
+            AsyncImage(
+                model = request,
+                contentDescription = contentDescription,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+    }
+}
+
+@Composable
+private fun CinemaPosterPlaceholder(sourceType: MediaSourceType) {
+    val palette = RcTheme.palette
+    Box(
+        modifier = Modifier
+            .size(44.dp)
+            .clip(CircleShape)
+            .background(palette.cardElevated.copy(alpha = 0.85f))
+            .border(0.75.dp, palette.border.copy(alpha = 0.55f), CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = if (sourceType == MediaSourceType.LOCAL) Icons.Rounded.Movie else Icons.Rounded.Lan,
+            contentDescription = null,
+            tint = palette.textMuted.copy(alpha = 0.72f),
+            modifier = Modifier.size(22.dp),
+        )
+    }
+}
+
+@Composable
+private fun PosterBadge(
+    text: String,
+    color: Color,
+    tabular: Boolean = false,
+) {
     Surface(
         shape = CircleShape,
-        color = Color.Black.copy(alpha = 0.68f),
+        color = Color.Black.copy(alpha = 0.74f),
         contentColor = color,
-        border = BorderStroke(1.dp, color.copy(alpha = 0.4f)),
+        border = BorderStroke(0.75.dp, color.copy(alpha = 0.44f)),
     ) {
         Text(
             text = text,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+            style = if (tabular) {
+                MaterialTheme.typography.labelSmall.tabular()
+            } else {
+                MaterialTheme.typography.labelSmall
+            },
             maxLines = 1,
         )
     }

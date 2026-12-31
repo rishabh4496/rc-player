@@ -43,14 +43,15 @@ fun RcPlayerTheme(
             basePalette.copy(
                 canvasStart = Color.Black,
                 canvasEnd = Color.Black,
-                card = Color(0xFF07090D),
-                cardElevated = Color(0xFF0E121A),
+                card = Color(0xFF0D0F14),
+                cardElevated = Color(0xFF161A22),
             )
         } else {
             basePalette
         }
     }
     val colors = remember(palette) {
+        val controlOutline = interactiveBorderColor(palette)
         with(palette) {
             darkColorScheme(
                 primary = accent, onPrimary = onAccent,
@@ -63,7 +64,7 @@ fun RcPlayerTheme(
                 surfaceContainer = card, surfaceContainerHigh = cardElevated,
                 surfaceContainerLowest = canvasEnd, surfaceContainerLow = canvasStart,
                 surfaceContainerHighest = cardElevated,
-                outline = textMuted, outlineVariant = border,
+                outline = controlOutline, outlineVariant = border,
                 error = error, onError = onAccent,
             )
         }
@@ -72,6 +73,10 @@ fun RcPlayerTheme(
         LocalRcPalette provides palette,
         LocalRcStyle provides styleTokens,
     ) {
-        MaterialTheme(colorScheme = colors, content = content)
+        MaterialTheme(
+            colorScheme = colors,
+            typography = RcMaterialTypography,
+            content = content,
+        )
     }
 }

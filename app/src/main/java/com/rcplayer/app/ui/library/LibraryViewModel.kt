@@ -7,6 +7,9 @@ import com.rcplayer.app.core.model.VideoItem
 import com.rcplayer.app.data.library.EpisodeOrdering
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 
@@ -33,18 +36,29 @@ data class LibraryUiState(
     val isRefreshing: Boolean = false,
 )
 
+@OptIn(FlowPreview::class)
 class LibraryViewModel(
     private val mediaLibraryRepository: MediaLibraryRepository,
     private val settingsStore: SettingsStore,
     private val playlistController: PlaylistController,
     private val thumbnailProvider: ThumbnailProvider,
     private val scope: CoroutineScope,
+    private val computationDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) {
+    private data class FilterOptions(
+        val sortByName: Boolean = false,
+        val folderViewEnabled: Boolean = false,
+        val selectedFolder: String? = null,
+    )
+
     private val state = MutableStateFlow(LibraryUiState())
     val uiState = state.asStateFlow()
 
-    private var videos = emptyList<VideoItem>()
-    val localVideoCount get() = videos.size
+    private val allVideos = MutableStateFlow(emptyList<VideoItem>())
+    private val filterOptions = MutableStateFlow(FilterOptions())
+    private val searchQuery = MutableStateFlow("")
+    private val filteredSearchQuery = MutableStateFlow("")
+    val localVideoCount get() = allVideos.value.size
     private val pending = mutableSetOf<String>()
 
     init {
@@ -60,7 +74,10 @@ class LibraryViewModel(
                         it.copy(
                             folderViewEnabled = enabled,
                             selectedFolder = if (enabled) it.selectedFolder else null,
-                        ).filtered()
+                        )
+                    }
+                    filterOptions.update {
+                        it.copy(folderViewEnabled = enabled, selectedFolder = if (enabled) it.selectedFolder else null)
                     }
                 }
         }
@@ -76,8 +93,8 @@ class LibraryViewModel(
                     recent.map { it.withPosition() }.sortedByDescending { it.lastPlayedEpochMs },
                     positions,
                 )
-            }.collect { (local, recent, positions) ->
-                videos = local
+            }.flowOn(computationDispatcher).collect { (local, recent, positions) ->
+                allVideos.value = local
                 val resume = recent.firstOrNull {
                     it.lastPositionMs > 0 && (it.durationMs <= 0 || it.lastPositionMs < it.durationMs)
                 }
@@ -86,13 +103,35 @@ class LibraryViewModel(
                         recentVideos = recent,
                         continueWatching = resume,
                         resumePositions = positions,
-                    ).filtered()
+                    )
+                }
+            }
+        }
+        scope.launch {
+            searchQuery.drop(1).debounce(150).collect { filteredSearchQuery.value = it }
+        }
+        scope.launch {
+            combine(allVideos, filterOptions, filteredSearchQuery) { videos, options, rawQuery ->
+                deriveLibraryLists(videos, options, rawQuery)
+            }.flowOn(computationDispatcher).collect { derived ->
+                state.update {
+                    it.copy(
+                        localVideos = derived.localVideos,
+                        totalLocalVideoCount = derived.totalLocalVideoCount,
+                        folders = derived.folders,
+                    )
                 }
             }
         }
     }
 
-    private fun LibraryUiState.filtered(): LibraryUiState {
+    private data class DerivedLists(
+        val localVideos: List<VideoItem>,
+        val totalLocalVideoCount: Int,
+        val folders: List<LocalFolderSummary>,
+    )
+
+    private fun deriveLibraryLists(videos: List<VideoItem>, options: FilterOptions, rawQuery: String): DerivedLists {
         val folderSummaries = videos
             .groupBy { normalizeFolderPath(it.folderPath) }
             .map { (path, items) ->
@@ -104,16 +143,16 @@ class LibraryViewModel(
                 )
             }
             .sortedBy { it.displayName.lowercase() }
-        val query = searchQuery.trim()
-        val activeFolder = selectedFolder?.takeIf { folderViewEnabled && query.isEmpty() }
+        val query = rawQuery.trim()
+        val activeFolder = options.selectedFolder?.takeIf { options.folderViewEnabled && query.isEmpty() }
         val folderScoped = if (activeFolder != null) {
             videos.filter { normalizeFolderPath(it.folderPath) == activeFolder }
         } else {
             videos
         }
         val matches = folderScoped.filter { it.title.contains(query, ignoreCase = true) }
-        return copy(
-            localVideos = if (sortByName) matches.sortedBy { it.title.lowercase() } else matches,
+        return DerivedLists(
+            localVideos = if (options.sortByName) matches.sortedBy { it.title.lowercase() } else matches,
             totalLocalVideoCount = videos.size,
             folders = folderSummaries,
         )
@@ -142,11 +181,15 @@ class LibraryViewModel(
     }
 
     fun onSearchQueryChange(query: String) {
-        state.update { it.copy(searchQuery = query).filtered() }
+        state.update { it.copy(searchQuery = query) }
+        searchQuery.value = query
+        if (query.isBlank()) filteredSearchQuery.value = query
     }
 
     fun toggleSort() {
-        state.update { it.copy(sortByName = !it.sortByName).filtered() }
+        val next = !state.value.sortByName
+        state.update { it.copy(sortByName = next) }
+        filterOptions.update { it.copy(sortByName = next) }
     }
 
     fun toggleFolderView() {
@@ -155,18 +198,21 @@ class LibraryViewModel(
             it.copy(
                 folderViewEnabled = next,
                 selectedFolder = if (next) it.selectedFolder else null,
-            ).filtered()
+            )
         }
+        filterOptions.update { it.copy(folderViewEnabled = next, selectedFolder = if (next) it.selectedFolder else null) }
         scope.launch { settingsStore.setHomeFolderViewEnabled(next) }
     }
 
     fun openFolder(path: String) {
         val normalized = normalizeFolderPath(path)
-        state.update { it.copy(selectedFolder = normalized).filtered() }
+        state.update { it.copy(selectedFolder = normalized) }
+        filterOptions.update { it.copy(selectedFolder = normalized) }
     }
 
     fun closeFolder() {
-        state.update { it.copy(selectedFolder = null).filtered() }
+        state.update { it.copy(selectedFolder = null) }
+        filterOptions.update { it.copy(selectedFolder = null) }
     }
 
     fun playVideo(item: VideoItem, allVideos: List<VideoItem>) {

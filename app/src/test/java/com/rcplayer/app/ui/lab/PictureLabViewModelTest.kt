@@ -253,6 +253,7 @@ class PictureLabViewModelTest {
         vm.setSharpenEnabled(true)
         vm.setSharpnessPercent(140)
         vm.setUpscaleEnabled(true)
+        advanceTimeBy(250)
         runCurrent()
         assertTrue(store.settingsFlow.value.vividEnabled)
         assertTrue(store.settingsFlow.value.sharpenEnabled)

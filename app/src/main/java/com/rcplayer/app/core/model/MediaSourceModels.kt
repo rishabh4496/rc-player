@@ -98,6 +98,31 @@ enum class ResizeMode(val label: String) {
     STRETCH("Stretch"),
 }
 
+enum class ComparisonMode(val label: String) {
+    OFF("Off"),
+    SPLIT_VERTICAL("Split"),
+    SIDE_BY_SIDE("Side-by-Side"),
+    SCROLL_SWIPE("Scroll"),
+    QUAD_VIEW("Quad"),
+}
+
+data class ComparisonRenderState(
+    val mode: ComparisonMode = ComparisonMode.OFF,
+    val dividerX: Float = 0.5f,
+    val dividerY: Float = 0.5f,
+    val scrollVertical: Boolean = false,
+    val zoomScale: Float = 1f,
+    val panX: Float = 0f,
+    val panY: Float = 0f,
+    val quadLabels: List<String> = listOf("Original", "CAS Detail", "Vivid HDR", "AI Model"),
+)
+
+data class ChapterMarker(
+    val title: String,
+    val startMs: Long,
+    val endMs: Long = 0L,
+)
+
 data class TrackOption(
     val groupIndex: Int,
     val trackIndex: Int,
@@ -123,12 +148,18 @@ data class MediaStatsInfo(
     val videoCodec: String? = null,
     val width: Int = 0,
     val height: Int = 0,
+    val outputWidth: Int = 0,
+    val outputHeight: Int = 0,
     val frameRate: Float = 0f,
     val videoBitrateKbps: Int = 0,
     val audioCodec: String? = null,
     val audioChannels: Int = 0,
     val audioSampleRateHz: Int = 0,
     val colorSpace: String? = null,
+    val droppedFrames: Long = 0L,
+    val renderedFrames: Long = 0L,
+    val networkBandwidthKbps: Int = 0,
+    val shaderPassMs: Float? = null,
 )
 
 enum class DecoderMode(val label: String) {
@@ -185,7 +216,14 @@ data class PlaybackState(
     val upscaleEnabled: Boolean = false,
     /** 0 disables comparison; otherwise the divider position from 0 (left) through 1 (right). */
     val comparisonDivider: Float = 0f,
+    val comparisonMode: ComparisonMode = ComparisonMode.OFF,
+    val comparisonDividerY: Float = 0.5f,
+    val quadVariantLabels: List<String> = listOf("Original", "CAS Detail", "Vivid+Detail", "AI Model"),
     val enhancementsBlockedReason: String? = null,
+    val chapters: List<ChapterMarker> = emptyList(),
+    val isScrubbing: Boolean = false,
+    val audioEffectsSupported: Boolean = true,
+    val audioBoostApplied: Boolean = true,
     val repeatMode: RepeatMode = RepeatMode.OFF,
     val audioBoostDb: Int = 0,
     val abLoopStartMs: Long? = null,

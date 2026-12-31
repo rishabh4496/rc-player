@@ -5,6 +5,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NcnnSlowResultTrackerTest {
+    @Test fun lastUpscaledFrameIsRetainedForThreePlaybackIntervals() {
+        assertTrue(shouldUseRetainedEnhancedFrame(true, 3 * 33_333L, 33_333L))
+        assertFalse(shouldUseRetainedEnhancedFrame(true, 3 * 33_333L + 1L, 33_333L))
+        assertFalse(shouldUseRetainedEnhancedFrame(false, 0L, 33_333L))
+    }
     @Test
     fun pausesOnlyAfterThreeConsecutiveLateCurrentResults() {
         val tracker = NcnnSlowResultTracker(lateResultLimit = 3)

@@ -1,0 +1,154 @@
+package com.rcplayer.app.ui.player
+
+import com.rcplayer.app.core.model.GestureSensitivity
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.roundToInt
+
+/** Pure calculations shared by the player gesture recognizer and its unit tests. */
+object PlayerGestureMath {
+    enum class GestureZone { LEFT, CENTER, RIGHT }
+
+    data class VolumeBoostValue(
+        val volumeStep: Int,
+        val audioBoostDb: Int?,
+        val fraction: Float,
+    )
+
+    data class ZoomPan(
+        val scale: Float,
+        val panX: Float,
+        val panY: Float,
+    )
+
+    fun isInsideGestureBounds(
+        x: Float,
+        y: Float,
+        width: Float,
+        height: Float,
+        edgeLeft: Float,
+        edgeRight: Float,
+        edgeTop: Float,
+        edgeBottom: Float,
+    ): Boolean = width > 0f && height > 0f &&
+        x >= edgeLeft && x <= width - edgeRight &&
+        y >= edgeTop && y <= height - edgeBottom
+
+    /** Vertical swipes use 45% side zones with a 10% center deadband. */
+    fun verticalSwipeZone(x: Float, width: Float): GestureZone {
+        if (width <= 0f) return GestureZone.CENTER
+        val fraction = (x / width).coerceIn(0f, 1f)
+        return when {
+            fraction < 0.45f -> GestureZone.LEFT
+            fraction > 0.55f -> GestureZone.RIGHT
+            else -> GestureZone.CENTER
+        }
+    }
+
+    /** Double-tap uses thirds; the middle third toggles playback. */
+    fun doubleTapZone(x: Float, width: Float): GestureZone {
+        if (width <= 0f) return GestureZone.CENTER
+        val fraction = (x / width).coerceIn(0f, 1f)
+        return when {
+            fraction < 1f / 3f -> GestureZone.LEFT
+            fraction >= 2f / 3f -> GestureZone.RIGHT
+            else -> GestureZone.CENTER
+        }
+    }
+
+    fun isHorizontalSeek(dx: Float, dy: Float, hysteresis: Float = 1.15f): Boolean =
+        abs(dx) > abs(dy) * hysteresis
+
+    /** Signed sweep delta, calibrated to the sensitivity preset rather than media duration. */
+    fun horizontalSeekDeltaMs(
+        dx: Float,
+        width: Float,
+        sensitivity: GestureSensitivity,
+        durationMs: Long,
+    ): Long {
+        if (width <= 0f || durationMs <= 0L) return 0L
+        val delta = (dx / width) * sensitivity.sweepDurationMs
+        return delta.coerceIn(-durationMs.toFloat(), durationMs.toFloat()).toLong()
+    }
+
+    fun horizontalSeekTargetMs(
+        startPositionMs: Long,
+        dx: Float,
+        width: Float,
+        sensitivity: GestureSensitivity,
+        durationMs: Long,
+    ): Long {
+        if (durationMs <= 0L) return startPositionMs.coerceAtLeast(0L)
+        return (startPositionMs + horizontalSeekDeltaMs(dx, width, sensitivity, durationMs))
+            .coerceIn(0L, durationMs)
+    }
+
+    /** Positive dy lowers brightness; a value below zero requests Android automatic brightness. */
+    fun brightnessForSwipe(
+        startBrightness: Float,
+        dy: Float,
+        height: Float,
+        minSweepPx: Float,
+    ): Float? {
+        val denominator = max(height * 0.65f, minSweepPx).coerceAtLeast(1f)
+        val value = startBrightness - dy / denominator
+        return if (value < 0f) null else value.coerceIn(0.01f, 1f)
+    }
+
+    /** Maps a vertical drag to 0..1 volume fraction. Positive dy lowers volume. */
+    fun volumeFractionForSwipe(
+        startFraction: Float,
+        dy: Float,
+        height: Float,
+        minSweepPx: Float,
+    ): Float {
+        val denominator = max(height * 0.65f, minSweepPx).coerceAtLeast(1f)
+        return (startFraction - dy / denominator).coerceIn(0f, 1f)
+    }
+
+    /**
+     * Maps the combined volume/boost fader. 0..1 covers the device stream, and 1..2 covers
+     * 0..15 dB when boost gestures are enabled.
+     */
+    fun volumeBoostForFraction(fraction: Float, maxStreamVolume: Int, volumeBoostEnabled: Boolean): VolumeBoostValue {
+        val maximum = maxStreamVolume.coerceAtLeast(0)
+        val bounded = fraction.coerceIn(0f, if (volumeBoostEnabled) 2f else 1f)
+        return if (volumeBoostEnabled && bounded > 1f) {
+            val boostDb = ((bounded - 1f) * 15f).roundToInt().coerceIn(0, 15)
+            VolumeBoostValue(maximum, boostDb, bounded)
+        } else {
+            val volumeFraction = bounded.coerceAtMost(1f)
+            VolumeBoostValue((volumeFraction * maximum).roundToInt().coerceIn(0, maximum), null, bounded)
+        }
+    }
+
+    /** Maps a real stream volume and boost value back into the combined fader range. */
+    fun volumeBoostFraction(volume: Int, maxStreamVolume: Int, audioBoostDb: Int, volumeBoostEnabled: Boolean): Float {
+        if (!volumeBoostEnabled) return if (maxStreamVolume <= 0) 0f else (volume.toFloat() / maxStreamVolume).coerceIn(0f, 1f)
+        return if (audioBoostDb > 0) 1f + audioBoostDb.coerceIn(0, 15) / 15f
+        else if (maxStreamVolume <= 0) 0f else (volume.toFloat() / maxStreamVolume).coerceIn(0f, 1f)
+    }
+
+    fun pinchZoomScale(startScale: Float, distanceRatio: Float, snapThreshold: Float = 0.04f): Float {
+        val scale = (startScale * distanceRatio).coerceIn(1f, 4f)
+        return if (scale - 1f <= snapThreshold) 1f else scale
+    }
+
+    /** Clamps pan to the enlarged image bounds so its uncovered black area cannot enter view. */
+    fun clampZoomPan(
+        scale: Float,
+        panX: Float,
+        panY: Float,
+        width: Float,
+        height: Float,
+    ): ZoomPan {
+        val boundedScale = scale.coerceIn(1f, 4f)
+        val maxPanX = (width.coerceAtLeast(0f) * (boundedScale - 1f) / 2f).coerceAtLeast(0f)
+        val maxPanY = (height.coerceAtLeast(0f) * (boundedScale - 1f) / 2f).coerceAtLeast(0f)
+        return ZoomPan(
+            scale = boundedScale,
+            panX = panX.coerceIn(-maxPanX, maxPanX),
+            panY = panY.coerceIn(-maxPanY, maxPanY),
+        )
+    }
+}

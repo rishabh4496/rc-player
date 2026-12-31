@@ -18,6 +18,22 @@ class VideoEffectPolicyTest {
         assertFalse(plan.hasEffects)
     }
 
+    @Test fun activeComparisonAttachesCaptureEvenWhenEnhancementIsOff() {
+        val plan = VideoEffectPolicy.resolve(
+            HdrFormat.SDR, null, false, false, false, comparisonDivider = 0f, comparisonActive = true,
+        )
+        assertTrue(plan.hasEffects)
+        assertTrue(plan.attachComparison)
+        assertFalse(plan.attachEnhance)
+    }
+
+    @Test fun sdrEnhancementAttachesComparisonForLiveRawVersusEnhancedRendering() {
+        val plan = VideoEffectPolicy.resolve(
+            HdrFormat.SDR, "model", false, false, false, comparisonDivider = 0f,
+        )
+        assertTrue(plan.attachComparison)
+    }
+
     @Test fun hdrInputBlocksEveryEnhancementIncludingRemaster() {
         val plan = VideoEffectPolicy.resolve(
             HdrFormat.HDR10, "model", true, true, true, 0.5f, hdrRemasterEnabled = true,

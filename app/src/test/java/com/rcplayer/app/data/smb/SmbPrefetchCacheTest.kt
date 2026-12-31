@@ -6,7 +6,7 @@ import org.junit.Test
 
 class SmbPrefetchCacheTest {
     @Test fun capsEntriesAtFourMiBAndEvictsLeastRecentlyUsedAboveEightMiB() = runBlocking {
-        val cache = SmbPrefetchCache()
+        val cache = SmbPrefetchCache(maxBytesPerEntry = 4 * 1024 * 1024, maxTotalBytes = 8 * 1024 * 1024)
         val cap = 4 * 1024 * 1024
         val first = FakeHandle(6_000_000)
         assertTrue(cache.prefetch("a") { first })
@@ -31,5 +31,24 @@ class SmbPrefetchCacheTest {
         assertFalse(cache.prefetch("a") { handle })
         assertFalse(cache.hasCachedPrefix("a"))
         assertEquals(1, handle.closes)
+    }
+
+    @Test fun defaultsAllowSixteenMibPerEntryAndThirtyTwoMibTotal() = runBlocking {
+        val cache = SmbPrefetchCache()
+        val entry = FakeHandle(17L * 1024L * 1024L)
+        assertTrue(cache.prefetch("large") { entry })
+        assertEquals(16 * 1024 * 1024, entry.bytesRead)
+        assertEquals(17L * 1024L * 1024L, cache.cachedLength("large"))
+        assertEquals(16 * 1024 * 1024, cache.cachedPrefixBytes("large"))
+
+        val second = FakeHandle(16L * 1024L * 1024L)
+        assertTrue(cache.prefetch("second") { second })
+        assertTrue(cache.hasCachedPrefix("large"))
+        assertTrue(cache.hasCachedPrefix("second"))
+
+        assertTrue(cache.prefetch("third") { FakeHandle(1) })
+        assertFalse(cache.hasCachedPrefix("large"))
+        assertTrue(cache.hasCachedPrefix("second"))
+        assertTrue(cache.hasCachedPrefix("third"))
     }
 }

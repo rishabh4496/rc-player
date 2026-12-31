@@ -1,48 +1,74 @@
 package com.rcplayer.app.ui.network
 
+import android.content.ClipData
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.NetworkCheck
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Tab
 import androidx.compose.material.icons.filled.Wifi
+import androidx.compose.material.icons.filled.WifiFind
 import androidx.compose.material.icons.filled.WifiTethering
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalTextStyle
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.rcplayer.app.core.contracts.RcTheme
 import com.rcplayer.app.core.model.FavoriteFolderBookmark
@@ -50,12 +76,14 @@ import com.rcplayer.app.core.model.LocalShareServerState
 import com.rcplayer.app.core.model.NetworkHostProfile
 import com.rcplayer.app.core.model.NetworkProtocol
 import com.rcplayer.app.core.model.NetworkTabState
-import com.rcplayer.app.ui.adaptive.rememberDeviceLayoutProfile
 import com.rcplayer.app.ui.library.MediaCard
 import com.rcplayer.app.ui.library.MediaGrid
 import com.rcplayer.app.ui.library.VideoTitle
 import com.rcplayer.app.ui.library.fullRow
 import java.util.UUID
+import kotlinx.coroutines.delay
+
+private val FavOledSurface = Color(0xFF0D0F14)
 
 @Composable
 fun FavoritesScreen(
@@ -66,9 +94,7 @@ fun FavoritesScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val p = RcTheme.palette
-    val s = RcTheme.style
     val haptics = LocalHapticFeedback.current
-    val layout = rememberDeviceLayoutProfile()
 
     val favoriteProfiles = remember(state.savedProfiles) {
         state.savedProfiles.filter { it.isFavorite }
@@ -84,38 +110,56 @@ fun FavoritesScreen(
     var deleteCandidate by remember { mutableStateOf<NetworkHostProfile?>(null) }
 
     MediaGrid(modifier) {
+        // Unified OLED Header
         fullRow {
             Row(
-                Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 52.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 Text(
-                    "Favorites",
-                    Modifier.weight(1f),
+                    text = "Favorites",
+                    modifier = Modifier.weight(1f),
                     color = p.textPrimary,
                     fontWeight = FontWeight.Bold,
                     fontSize = 22.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                HeaderPillButton(
-                    label = "Scan Wi-Fi",
-                    icon = Icons.Default.Wifi,
-                    containerColor = p.accent.copy(alpha = 0.14f),
-                    contentColor = p.accent,
-                    borderColor = p.accent.copy(alpha = s.borderHighlightAlpha),
+                IconButton(
                     onClick = onOpenScanNetwork,
-                )
-                HeaderPillButton(
-                    label = "Add",
-                    icon = Icons.Default.Add,
-                    containerColor = p.accent,
-                    contentColor = p.onAccent,
-                    borderColor = p.accent,
+                    modifier = Modifier.size(48.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.WifiFind,
+                        contentDescription = "Scan Wi-Fi",
+                        tint = p.textPrimary,
+                    )
+                }
+                IconButton(
                     onClick = { showAddDialog = true },
-                )
+                    modifier = Modifier.size(48.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Add,
+                        contentDescription = "Add host",
+                        tint = p.accent,
+                    )
+                }
             }
+        }
+
+        // Prominent Share This Device (RC Share) banner card
+        fullRow {
+            LocalShareCard(
+                share = state.localShareState,
+                onToggle = {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    viewModel.toggleLocalSharing()
+                },
+            )
         }
 
         state.lastAutoMergeNotice?.let { notice ->
@@ -128,6 +172,33 @@ fun FavoritesScreen(
             fullRow {
                 MediaCard {
                     Text(errorText, color = p.error, fontSize = 13.sp)
+                }
+            }
+        }
+
+        // Pinned Folders horizontal strip
+        if (state.favoriteFolders.isNotEmpty()) {
+            fullRow {
+                SectionHeader("Pinned Folders", state.favoriteFolders.size, p.accent)
+            }
+            fullRow {
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    contentPadding = PaddingValues(vertical = 2.dp),
+                ) {
+                    items(state.favoriteFolders, key = { it.id }) { bookmark ->
+                        PinnedFolderChip(
+                            bookmark = bookmark,
+                            onOpen = {
+                                viewModel.openFavoriteFolder(bookmark)
+                                onOpenHostInNetwork()
+                            },
+                            onRemove = {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                viewModel.deleteFavoriteFolder(bookmark.id)
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -152,7 +223,6 @@ fun FavoritesScreen(
                     profile = profile,
                     openTab = profileTab,
                     starred = true,
-                    compactGrid = layout.gridColumns >= 2,
                     onOpen = {
                         viewModel.selectProfile(profile)
                         onOpenHostInNetwork()
@@ -171,32 +241,6 @@ fun FavoritesScreen(
                     },
                     onDelete = { deleteCandidate = profile },
                 )
-            }
-        }
-
-        if (state.favoriteFolders.isNotEmpty()) {
-            fullRow {
-                SectionHeader("Pinned Folders", state.favoriteFolders.size, p.accent)
-            }
-            fullRow {
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    contentPadding = PaddingValues(vertical = 2.dp),
-                ) {
-                    items(state.favoriteFolders, key = { it.id }) { bookmark ->
-                        PinnedFolderChip(
-                            bookmark = bookmark,
-                            onOpen = {
-                                viewModel.openFavoriteFolder(bookmark)
-                                onOpenHostInNetwork()
-                            },
-                            onRemove = {
-                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                viewModel.deleteFavoriteFolder(bookmark.id)
-                            },
-                        )
-                    }
-                }
             }
         }
 
@@ -215,7 +259,6 @@ fun FavoritesScreen(
                     profile = profile,
                     openTab = profileTab,
                     starred = false,
-                    compactGrid = layout.gridColumns >= 2,
                     onOpen = {
                         viewModel.selectProfile(profile)
                         onOpenHostInNetwork()
@@ -236,38 +279,35 @@ fun FavoritesScreen(
                 )
             }
         }
-
-        fullRow {
-            LocalShareCard(
-                share = state.localShareState,
-                onToggle = {
-                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                    viewModel.toggleLocalSharing()
-                },
-            )
-        }
     }
 
     deleteCandidate?.let { profile ->
         AlertDialog(
             onDismissRequest = { deleteCandidate = null },
-            containerColor = p.card,
+            containerColor = if (RcTheme.style.forceTrueBlackCanvas) FavOledSurface else p.card,
             title = { Text("Delete ${profile.displayName}?", color = p.textPrimary) },
             text = {
                 Text(
                     "${profile.protocol.badge} · ${profile.host}:${profile.port}",
                     color = p.textMuted,
                     fontSize = 13.sp,
+                    style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
                 )
             },
             confirmButton = {
-                TextButton(onClick = {
-                    viewModel.deleteProfile(profile.id)
-                    deleteCandidate = null
-                }) { Text("Delete", color = p.error, fontWeight = FontWeight.Bold) }
+                TextButton(
+                    modifier = Modifier.heightIn(min = 48.dp),
+                    onClick = {
+                        viewModel.deleteProfile(profile.id)
+                        deleteCandidate = null
+                    },
+                ) { Text("Delete", color = p.error, fontWeight = FontWeight.Bold) }
             },
             dismissButton = {
-                TextButton(onClick = { deleteCandidate = null }) {
+                TextButton(
+                    modifier = Modifier.heightIn(min = 48.dp),
+                    onClick = { deleteCandidate = null },
+                ) {
                     Text("Cancel", color = p.accent)
                 }
             },
@@ -295,58 +335,30 @@ private val NetworkProtocol.badge: String
     get() = if (this == NetworkProtocol.DLNA) "DLNA" else label
 
 @Composable
-private fun HeaderPillButton(
-    label: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    containerColor: Color,
-    contentColor: Color,
-    borderColor: Color,
-    onClick: () -> Unit,
-) {
-    val shape = CircleShape
-    Row(
-        Modifier
-            .clip(shape)
-            .background(containerColor)
-            .border(RcTheme.style.cardBorderWidth, borderColor, shape)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 11.dp, vertical = 7.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
-    ) {
-        Icon(icon, contentDescription = null, tint = contentColor, modifier = Modifier.size(15.dp))
-        Text(
-            label,
-            color = contentColor,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1,
-        )
-    }
-}
-
-@Composable
 private fun SectionHeader(title: String, count: Int, badgeColor: Color) {
     val p = RcTheme.palette
     Row(
-        Modifier.fillMaxWidth().padding(top = 4.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Text(
-            title,
+            text = title,
             color = p.textPrimary,
-            fontSize = 14.sp,
+            fontSize = 15.sp,
             fontWeight = FontWeight.Bold,
         )
         Text(
-            count.toString(),
-            Modifier
+            text = count.toString(),
+            modifier = Modifier
                 .background(badgeColor.copy(alpha = 0.14f), CircleShape)
-                .padding(horizontal = 7.dp, vertical = 2.dp),
+                .padding(horizontal = 8.dp, vertical = 2.dp),
             color = badgeColor,
             fontSize = 11.sp,
             fontWeight = FontWeight.Bold,
+            style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
         )
     }
 }
@@ -357,26 +369,26 @@ private fun FavoriteMergeNoticeBanner(notice: String, onDismiss: () -> Unit) {
     val s = RcTheme.style
     val shape = RoundedCornerShape(s.buttonCornerRadius)
     Row(
-        Modifier
+        modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(p.accent.copy(alpha = 0.14f))
-            .border(s.cardBorderWidth, p.accent.copy(alpha = s.borderHighlightAlpha), shape)
-            .padding(start = 10.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
+            .background(p.accent.copy(alpha = 0.12f))
+            .border(0.75.dp, p.accent.copy(alpha = 0.36f), shape)
+            .padding(start = 12.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Icon(Icons.Default.Sync, contentDescription = null, tint = p.accent, modifier = Modifier.size(16.dp))
         Text(
-            notice,
-            Modifier.weight(1f),
+            text = notice,
+            modifier = Modifier.weight(1f),
             color = p.textPrimary,
             fontSize = 12.sp,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
-        IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
-            Icon(Icons.Default.Close, contentDescription = "Dismiss", tint = p.textMuted, modifier = Modifier.size(16.dp))
+        IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
+            Icon(Icons.Default.Close, contentDescription = "Dismiss", tint = p.textMuted, modifier = Modifier.size(18.dp))
         }
     }
 }
@@ -386,7 +398,6 @@ private fun FavoriteDeviceCard(
     profile: NetworkHostProfile,
     openTab: NetworkTabState?,
     starred: Boolean,
-    compactGrid: Boolean,
     onOpen: () -> Unit,
     onToggleFavorite: () -> Unit,
     onCheckIp: () -> Unit,
@@ -394,6 +405,7 @@ private fun FavoriteDeviceCard(
     onDelete: () -> Unit,
 ) {
     val p = RcTheme.palette
+    val s = RcTheme.style
     val activeIp = openTab?.activeEndpointHost?.takeIf { it.isNotBlank() } ?: profile.host
     val ipCount = profile.allCandidateHosts().size
     val dotColor = when {
@@ -403,94 +415,120 @@ private fun FavoriteDeviceCard(
         openTab != null -> p.secondaryAccent
         else -> p.textMuted.copy(alpha = 0.65f)
     }
+    var menuExpanded by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(s.cardCornerRadius)
+    val fill = if (s.forceTrueBlackCanvas) FavOledSurface else p.card
+    val borderColor = if (starred) p.accent.copy(alpha = 0.38f) else p.border.copy(alpha = 0.65f)
 
-    MediaCard(
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onOpen),
-        highlighted = starred,
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(fill.copy(alpha = s.cardAlpha))
+            .border(0.75.dp, borderColor, shape)
+            .clickable(onClick = onOpen)
+            .padding(start = 14.dp, end = 2.dp, top = 8.dp, bottom = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Row(
-            Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 52.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            IconButton(
-                onClick = onToggleFavorite,
-                modifier = Modifier.size(34.dp),
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .background(dotColor, CircleShape),
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
-                Icon(
-                    imageVector = if (starred) Icons.Default.Star else Icons.Default.StarBorder,
-                    contentDescription = if (starred) "Unstar device" else "Star device",
-                    tint = if (starred) p.warning else p.textMuted,
-                    modifier = Modifier.size(21.dp),
-                )
-            }
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Box(Modifier.size(7.dp).background(dotColor, CircleShape))
-                    Box(Modifier.weight(1f, fill = false)) {
-                        VideoTitle(profile.displayName)
-                    }
-                }
+                VideoTitle(profile.displayName)
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Text(
-                        "$activeIp:${profile.port}",
+                        text = "$activeIp:${profile.port}",
                         color = p.textMuted,
                         fontSize = 12.sp,
+                        style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
                     )
+                    FavoriteStatusBadge(profile.protocol.badge, p.accent)
                     if (ipCount > 1) {
                         FavoriteStatusBadge("$ipCount IPs", p.secondaryAccent)
                     }
                 }
             }
-            FavoriteStatusBadge(profile.protocol.badge, p.accent)
+            IconButton(
+                onClick = onToggleFavorite,
+                modifier = Modifier.size(48.dp),
+            ) {
+                Icon(
+                    imageVector = if (starred) Icons.Default.Star else Icons.Default.StarBorder,
+                    contentDescription = if (starred) "Unstar ${profile.displayName}" else "Star ${profile.displayName}",
+                    tint = if (starred) p.warning else p.textMuted,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+            Box {
+                IconButton(
+                    onClick = { menuExpanded = true },
+                    modifier = Modifier.size(48.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.MoreVert,
+                        contentDescription = "Options for ${profile.displayName}",
+                        tint = p.textMuted,
+                    )
+                }
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false },
+                    containerColor = if (s.forceTrueBlackCanvas) Color(0xFF141820) else p.cardElevated,
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Open in New Tab", color = p.textPrimary) },
+                        leadingIcon = { Icon(Icons.Default.Tab, null, tint = p.accent) },
+                        onClick = {
+                            menuExpanded = false
+                            onNewTab()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Check IP", color = p.textPrimary) },
+                        leadingIcon = { Icon(Icons.Default.NetworkCheck, null, tint = p.secondaryAccent) },
+                        onClick = {
+                            menuExpanded = false
+                            onCheckIp()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Delete", color = p.error) },
+                        leadingIcon = { Icon(Icons.Default.DeleteOutline, null, tint = p.error) },
+                        onClick = {
+                            menuExpanded = false
+                            onDelete()
+                        },
+                    )
+                }
+            }
         }
-
         openTab?.statusNotice?.let { notice ->
             Text(
-                notice,
+                text = notice,
                 color = p.accent,
                 fontSize = 11.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(start = 8.dp),
+                modifier = Modifier.padding(end = 12.dp, bottom = 4.dp),
             )
-        }
-
-        if (starred || !compactGrid || ipCount > 1) {
-            Row(
-                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (starred || ipCount > 1) {
-                    CompactActionChip(
-                        label = "Check IP",
-                        icon = Icons.Default.NetworkCheck,
-                        tint = p.secondaryAccent,
-                        onClick = onCheckIp,
-                    )
-                }
-                CompactActionChip(
-                    label = "New Tab",
-                    icon = Icons.Default.Tab,
-                    tint = p.accent,
-                    onClick = onNewTab,
-                )
-                CompactActionChip(
-                    label = "Delete",
-                    icon = Icons.Default.DeleteOutline,
-                    tint = p.error,
-                    onClick = onDelete,
-                )
-            }
         }
     }
 }
@@ -503,27 +541,31 @@ private fun PinnedFolderChip(
 ) {
     val p = RcTheme.palette
     val s = RcTheme.style
-    val shape = RoundedCornerShape(s.buttonCornerRadius)
+    val shape = RoundedCornerShape(14.dp)
+    val fill = if (s.forceTrueBlackCanvas) FavOledSurface else p.cardElevated
+    var menuExpanded by remember { mutableStateOf(false) }
+
     Row(
-        Modifier
-            .widthIn(min = 132.dp, max = 240.dp)
+        modifier = Modifier
+            .widthIn(min = 160.dp, max = 260.dp)
+            .heightIn(min = 56.dp)
             .clip(shape)
-            .background(p.cardElevated.copy(alpha = s.cardAlpha))
-            .border(s.cardBorderWidth, p.accent.copy(alpha = s.borderHighlightAlpha), shape)
+            .background(fill.copy(alpha = s.cardAlpha))
+            .border(0.75.dp, p.accent.copy(alpha = 0.34f), shape)
             .clickable(onClick = onOpen)
-            .padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+            .padding(start = 12.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Icon(
-            Icons.Default.Folder,
+            imageVector = Icons.Default.Folder,
             contentDescription = null,
             tint = p.accent,
-            modifier = Modifier.size(18.dp),
+            modifier = Modifier.size(20.dp),
         )
         Column(Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(1.dp)) {
             Text(
-                bookmark.folderName,
+                text = bookmark.folderName,
                 color = p.textPrimary,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -531,26 +573,47 @@ private fun PinnedFolderChip(
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                bookmark.hostDisplayName,
+                text = bookmark.hostDisplayName,
                 color = p.textMuted,
                 fontSize = 11.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        Box(
-            Modifier
-                .size(26.dp)
-                .clip(CircleShape)
-                .clickable(onClick = onRemove),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                Icons.Default.Close,
-                contentDescription = "Unpin folder",
-                tint = p.textMuted,
-                modifier = Modifier.size(14.dp),
-            )
+        Box {
+            IconButton(
+                onClick = { menuExpanded = true },
+                modifier = Modifier.size(48.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.MoreVert,
+                    contentDescription = "Folder options",
+                    tint = p.textMuted,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            DropdownMenu(
+                expanded = menuExpanded,
+                onDismissRequest = { menuExpanded = false },
+                containerColor = if (s.forceTrueBlackCanvas) Color(0xFF141820) else p.cardElevated,
+            ) {
+                DropdownMenuItem(
+                    text = { Text("Open Folder", color = p.textPrimary) },
+                    leadingIcon = { Icon(Icons.Default.Folder, null, tint = p.accent) },
+                    onClick = {
+                        menuExpanded = false
+                        onOpen()
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text("Unpin", color = p.error) },
+                    leadingIcon = { Icon(Icons.Default.Close, null, tint = p.error) },
+                    onClick = {
+                        menuExpanded = false
+                        onRemove()
+                    },
+                )
+            }
         }
     }
 }
@@ -561,44 +624,49 @@ private fun EmptyFavoritesCard(
     onAddHost: () -> Unit,
 ) {
     val p = RcTheme.palette
-    val s = RcTheme.style
     MediaCard(Modifier.fillMaxWidth()) {
         Column(
-            Modifier.fillMaxWidth().padding(vertical = 18.dp, horizontal = 8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 20.dp, horizontal = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Box(
-                Modifier
-                    .size(48.dp)
+                modifier = Modifier
+                    .size(50.dp)
                     .background(p.accent.copy(alpha = 0.12f), CircleShape),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(Icons.Default.Wifi, contentDescription = null, tint = p.accent, modifier = Modifier.size(24.dp))
             }
             Text(
-                "No saved local devices",
+                text = "No saved devices yet",
                 color = p.textPrimary,
                 fontSize = 15.sp,
                 fontWeight = FontWeight.SemiBold,
             )
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                HeaderPillButton(
-                    label = "Scan Wi-Fi",
-                    icon = Icons.Default.Wifi,
-                    containerColor = p.accent.copy(alpha = 0.14f),
-                    contentColor = p.accent,
-                    borderColor = p.accent.copy(alpha = s.borderHighlightAlpha),
+                OutlinedButton(
                     onClick = onScanWifi,
-                )
-                HeaderPillButton(
-                    label = "Add Host",
-                    icon = Icons.Default.Add,
-                    containerColor = p.accent,
-                    contentColor = p.onAccent,
-                    borderColor = p.accent,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                    shape = CircleShape,
+                ) {
+                    Icon(Icons.Default.WifiFind, contentDescription = null, tint = p.accent, modifier = Modifier.size(18.dp))
+                    Text("  Scan Wi-Fi", color = p.accent, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                }
+                Button(
                     onClick = onAddHost,
-                )
+                    modifier = Modifier.heightIn(min = 48.dp),
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = p.accent,
+                        contentColor = p.onAccent,
+                    ),
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Text("  Add Host", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                }
             }
         }
     }
@@ -610,27 +678,86 @@ private fun LocalShareCard(
     onToggle: () -> Unit,
 ) {
     val p = RcTheme.palette
-    MediaCard(Modifier.fillMaxWidth(), highlighted = share.isRunning) {
+    val s = RcTheme.style
+    val clipboardManager = LocalClipboardManager.current
+    val context = LocalContext.current
+    var copied by remember { mutableStateOf(false) }
+
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1800)
+            copied = false
+        }
+    }
+
+    val shape = RoundedCornerShape(s.cardCornerRadius)
+    val fill = if (s.forceTrueBlackCanvas) FavOledSurface else p.card
+    val borderColor = if (share.isRunning) p.accent.copy(alpha = 0.5f) else p.border.copy(alpha = 0.7f)
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(
+                if (share.isRunning) {
+                    p.cardElevated.copy(alpha = s.cardAlpha)
+                } else {
+                    fill.copy(alpha = s.cardAlpha)
+                },
+            )
+            .border(0.75.dp, borderColor, shape)
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
         Row(
-            Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Icon(
-                Icons.Default.WifiTethering,
-                contentDescription = null,
-                tint = if (share.isRunning) p.success else p.accent,
-                modifier = Modifier.size(19.dp),
-            )
-            Text(
-                "Share This Device on Wi-Fi",
-                Modifier.weight(1f),
-                color = p.textPrimary,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background((if (share.isRunning) p.success else p.accent).copy(alpha = 0.14f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Default.WifiTethering,
+                    contentDescription = null,
+                    tint = if (share.isRunning) p.success else p.accent,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "Share This Device (RC Share)",
+                    color = p.textPrimary,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .background(if (share.isRunning) p.success else p.textMuted.copy(alpha = 0.6f), CircleShape),
+                    )
+                    Text(
+                        text = if (share.isRunning) "Live · ${share.sharedVideoCount} videos" else "Off · Stream to nearby devices",
+                        color = if (share.isRunning) p.success else p.textMuted,
+                        fontSize = 12.sp,
+                        style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
             Switch(
                 checked = share.isRunning,
                 onCheckedChange = { onToggle() },
@@ -642,28 +769,63 @@ private fun LocalShareCard(
                 ),
             )
         }
-        if (share.isRunning) {
+
+        if (share.isRunning && !share.shareUrl.isNullOrBlank()) {
+            val url = share.shareUrl.orEmpty()
             Row(
-                Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color.Black.copy(alpha = 0.45f))
+                    .border(0.75.dp, p.accent.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                    .clickable {
+                        clipboardManager.setText(AnnotatedString(url))
+                        val cm = context.getSystemService(android.content.ClipboardManager::class.java)
+                        cm?.setPrimaryClip(ClipData.newPlainText("RC Share URL", url))
+                        copied = true
+                    }
+                    .padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Box(Modifier.size(8.dp).background(p.success, CircleShape))
                 Box(Modifier.weight(1f)) {
                     SelectionContainer {
                         Text(
-                            share.shareUrl.orEmpty(),
+                            text = url,
                             color = p.accent,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Medium,
-                            maxLines = 2,
+                            style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
+                            maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
-                FavoriteStatusBadge("${share.sharedVideoCount} videos", p.textMuted)
+                Row(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background((if (copied) p.success else p.accent).copy(alpha = 0.16f))
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        imageVector = if (copied) Icons.Default.Check else Icons.Default.ContentCopy,
+                        contentDescription = "Copy URL",
+                        tint = if (copied) p.success else p.accent,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        text = if (copied) "Copied" else "Copy",
+                        color = if (copied) p.success else p.accent,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
             }
         }
+
         share.errorMessage?.let { error ->
             Text(error, color = p.error, fontSize = 12.sp)
         }
@@ -673,41 +835,14 @@ private fun LocalShareCard(
 @Composable
 private fun FavoriteStatusBadge(text: String, tint: Color) {
     Text(
-        text,
-        Modifier
+        text = text,
+        modifier = Modifier
             .background(tint.copy(alpha = 0.14f), CircleShape)
-            .padding(horizontal = 8.dp, vertical = 3.dp),
+            .padding(horizontal = 8.dp, vertical = 2.dp),
         color = tint,
-        fontSize = 10.sp,
+        fontSize = 11.sp,
         fontWeight = FontWeight.Bold,
+        style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
         maxLines = 1,
     )
-}
-
-@Composable
-private fun CompactActionChip(
-    label: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    tint: Color,
-    onClick: () -> Unit,
-) {
-    val shape = RoundedCornerShape(RcTheme.style.buttonCornerRadius)
-    Row(
-        Modifier
-            .clip(shape)
-            .background(tint.copy(alpha = 0.10f))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 9.dp, vertical = 5.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(14.dp))
-        Text(
-            label,
-            color = tint,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-        )
-    }
 }

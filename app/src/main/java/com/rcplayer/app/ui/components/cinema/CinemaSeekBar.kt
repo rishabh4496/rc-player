@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -61,6 +62,7 @@ import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.foundation.clickable
 import com.rcplayer.app.core.contracts.RcTheme
+import com.rcplayer.app.core.model.ChapterMarker
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -82,8 +84,13 @@ fun CinemaSeekBar(
     compact: Boolean = false,
     bufferedPositionMs: Long = 0L,
     loopRange: LongRange? = null,
+    chapters: List<ChapterMarker> = emptyList(),
     onSeekPreview: (Long) -> Unit = {},
     onSeekCancel: () -> Unit = {},
+    onScrubStart: (() -> Unit)? = null,
+    onScrubMove: ((Long) -> Unit)? = null,
+    onScrubFinish: ((Long) -> Unit)? = null,
+    onScrubCancel: (() -> Unit)? = null,
     preview: @Composable (positionMs: Long) -> Unit = {},
 ) {
     val palette = RcTheme.palette
@@ -94,6 +101,10 @@ fun CinemaSeekBar(
     val onSeekState by rememberUpdatedState(onSeek)
     val onPreviewState by rememberUpdatedState(onSeekPreview)
     val onCancelState by rememberUpdatedState(onSeekCancel)
+    val onScrubStartState by rememberUpdatedState(onScrubStart)
+    val onScrubMoveState by rememberUpdatedState(onScrubMove)
+    val onScrubFinishState by rememberUpdatedState(onScrubFinish)
+    val onScrubCancelState by rememberUpdatedState(onScrubCancel)
     var isFocused by remember { mutableStateOf(false) }
     var isDragging by remember { mutableStateOf(false) }
     var dragPositionMs by remember { mutableLongStateOf(currentPosition) }
@@ -209,6 +220,7 @@ fun CinemaSeekBar(
                                                 insetPx = trackInsetPx,
                                             )
                                             isDragging = true
+                                            onScrubStartState?.invoke()
                                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                         }
 
@@ -222,7 +234,8 @@ fun CinemaSeekBar(
                                                 isRtl = isRtl,
                                                 insetPx = trackInsetPx,
                                             )
-                                            onPreviewState(dragPositionMs)
+                                            if (onScrubMoveState != null) onScrubMoveState?.invoke(dragPositionMs)
+                                            else onPreviewState(dragPositionMs)
                                             change.consume()
                                         }
                                     }
@@ -232,7 +245,8 @@ fun CinemaSeekBar(
                                         if (isDrag) {
                                             isDragging = false
                                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            onSeekState(dragPositionMs)
+                                            if (onScrubFinishState != null) onScrubFinishState?.invoke(dragPositionMs)
+                                            else onSeekState(dragPositionMs)
                                         } else if (!change.isConsumed) {
                                             val target = cinemaPositionFromX(
                                                 xPx = change.position.x,
@@ -251,13 +265,13 @@ fun CinemaSeekBar(
 
                                 if (isDrag && !finishedNormally) {
                                     isDragging = false
-                                    onCancelState()
+                                    if (onScrubCancelState != null) onScrubCancelState?.invoke() else onCancelState()
                                 }
                             }
                         } finally {
                             if (isDragging) {
                                 isDragging = false
-                                onCancelState()
+                                if (onScrubCancelState != null) onScrubCancelState?.invoke() else onCancelState()
                             }
                         }
                     },
@@ -291,6 +305,18 @@ fun CinemaSeekBar(
                     drawTrackSegment(leftX, rightX, bufferedX, centerY, thicknessPx, palette.secondaryAccent.copy(alpha = 0.55f), isRtl)
                     drawTrackSegment(leftX, rightX, playedX, centerY, thicknessPx, palette.accent, isRtl)
 
+                    if (effectiveDuration > 0L) {
+                        chapters.forEach { chapter ->
+                            val x = cinemaXForPosition(chapter.startMs, effectiveDuration, isRtl, leftX, rightX)
+                            drawLine(
+                                color = Color.White.copy(alpha = 0.78f),
+                                start = Offset(x, centerY - 5.dp.toPx()),
+                                end = Offset(x, centerY + 5.dp.toPx()),
+                                strokeWidth = 1.dp.toPx(),
+                            )
+                        }
+                    }
+
                     loopRange?.let { range ->
                         if (!range.isEmpty() && effectiveDuration > 0L) {
                             val start = range.first.coerceIn(0L, effectiveDuration)
@@ -316,6 +342,7 @@ fun CinemaSeekBar(
                             modifier = Modifier.weight(1f),
                             color = palette.textPrimary,
                             fontFamily = FontFamily.Monospace,
+                            style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Medium,
                             textAlign = TextAlign.Start,
@@ -332,6 +359,7 @@ fun CinemaSeekBar(
                                 .padding(horizontal = 6.dp, vertical = 1.dp),
                             color = palette.textMuted,
                             fontFamily = FontFamily.Monospace,
+                            style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Medium,
                             textAlign = TextAlign.End,
@@ -352,6 +380,7 @@ fun CinemaSeekBar(
                     modifier = Modifier.weight(1f),
                     color = palette.textPrimary,
                     fontFamily = FontFamily.Monospace,
+                    style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
                     textAlign = TextAlign.Start,
@@ -369,6 +398,7 @@ fun CinemaSeekBar(
                         .padding(horizontal = 6.dp, vertical = 6.dp),
                     color = palette.textMuted,
                     fontFamily = FontFamily.Monospace,
+                    style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
                     textAlign = TextAlign.End,

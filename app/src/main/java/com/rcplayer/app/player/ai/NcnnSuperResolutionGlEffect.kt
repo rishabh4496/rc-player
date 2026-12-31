@@ -36,6 +36,12 @@ internal class NcnnSlowResultTracker(private val lateResultLimit: Int = 3) {
     }
 }
 
+internal fun shouldUseRetainedEnhancedFrame(
+    hasEnhancedFrame: Boolean,
+    enhancedFrameAgeUs: Long,
+    framePeriodUs: Long,
+): Boolean = hasEnhancedFrame && framePeriodUs > 0L && enhancedFrameAgeUs in 0..(framePeriodUs * 3L)
+
 /** Keep model load, inference, and teardown on one process-wide thread for NCNN's OpenMP runtime. */
 internal object NcnnRuntimeWorker {
     private val executor = Executors.newSingleThreadExecutor { task ->
@@ -55,6 +61,7 @@ internal class NcnnSuperResolutionGlEffect(
     private val onRuntimeError: (String) -> Unit,
     private val onInferenceTooSlow: (() -> Unit)?,
     private val onFirstFrameDrawn: (() -> Unit)?,
+    private val externalComparisonManaged: Boolean = false,
 ) : GlEffect {
     override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram {
         if (useHdr) {
@@ -70,6 +77,7 @@ internal class NcnnSuperResolutionGlEffect(
             onRuntimeError = onRuntimeError,
             onInferenceTooSlow = onInferenceTooSlow,
             onFirstFrameDrawn = onFirstFrameDrawn,
+            externalComparisonManaged = externalComparisonManaged,
         )
     }
 }
@@ -84,6 +92,7 @@ private class NcnnSuperResolutionProgram(
     private val onRuntimeError: (String) -> Unit,
     private val onInferenceTooSlow: (() -> Unit)?,
     private val onFirstFrameDrawn: (() -> Unit)?,
+    private val externalComparisonManaged: Boolean,
 ) : BaseGlShaderProgram(false, 1) {
     private data class InferenceResult(
         val frameTimeUs: Long,
@@ -261,8 +270,6 @@ private class NcnnSuperResolutionProgram(
                         } else if (
                             isCurrentGeneration && resultIsLate && shouldPauseForSlowInference
                         ) {
-                            hasEnhancedFrame = false
-                            enhancedFrameTimeUs = Long.MIN_VALUE
                             if (inferenceDisabled.compareAndSet(false, true)) {
                                 onInferenceTooSlow?.invoke()
                             }
@@ -341,11 +348,17 @@ private class NcnnSuperResolutionProgram(
                 glBindTexture(GL_TEXTURE_2D, enhancedTexture[0])
                 glUniform1i(enhancedSamplerLocation, 1)
                 glUniform1f(strengthLocation, strengthProvider().coerceIn(0f, 1f))
-                val split = splitProvider().let { if (it.isFinite()) it.coerceIn(0f, 1f) else 0f }
+                val split = if (externalComparisonManaged) 0f else splitProvider().let {
+                    if (it.isFinite()) it.coerceIn(0f, 1f) else 0f
+                }
                 glUniform1f(splitLocation, split)
                 glUniform1f(outputWidthLocation, output.width.toFloat())
                 val resultAgeUs = presentationTimeUs - enhancedFrameTimeUs
-                val enhancedIsCurrent = hasEnhancedFrame && resultAgeUs in 0..maxEnhancedFrameAgeUs
+                val enhancedIsCurrent = shouldUseRetainedEnhancedFrame(
+                    hasEnhancedFrame = hasEnhancedFrame,
+                    enhancedFrameAgeUs = resultAgeUs,
+                    framePeriodUs = maxEnhancedFrameAgeUs,
+                )
                 glUniform1i(hasEnhancedLocation, if (enhancedIsCurrent) 1 else 0)
                 glDrawArrays(GL_TRIANGLE_STRIP, 0, 4)
                 GlUtil.checkGlError()

@@ -19,6 +19,7 @@ import androidx.security.crypto.MasterKey
 import com.rcplayer.app.core.contracts.SettingsStore
 import com.rcplayer.app.core.model.DecoderMode
 import com.rcplayer.app.core.model.EqPreset
+import com.rcplayer.app.core.model.GestureSensitivity
 import com.rcplayer.app.core.model.HdrModePreference
 import com.rcplayer.app.core.model.OrientationPreference
 import com.rcplayer.app.core.model.PlayerSettings
@@ -182,6 +183,18 @@ private val subtitleBgOpacityKey = floatPreferencesKey("subtitle_bg_opacity")
 private val subtitleEdgeOutlineKey = booleanPreferencesKey("subtitle_edge_outline")
 private val subtitleVerticalOffsetKey = floatPreferencesKey("subtitle_vertical_offset_fraction")
 private val homeFolderViewKey = booleanPreferencesKey("home_folder_view_enabled")
+private val audioBoostDbKey = intPreferencesKey("audio_boost_db")
+private val gesturesEnabledKey = booleanPreferencesKey("gestures_enabled")
+private val brightnessGestureEnabledKey = booleanPreferencesKey("brightness_gesture_enabled")
+private val volumeGestureEnabledKey = booleanPreferencesKey("volume_gesture_enabled")
+private val volumeBoostGestureEnabledKey = booleanPreferencesKey("volume_boost_gesture_enabled")
+private val seekGestureEnabledKey = booleanPreferencesKey("seek_gesture_enabled")
+private val doubleTapSeekEnabledKey = booleanPreferencesKey("double_tap_seek_enabled")
+private val pinchZoomEnabledKey = booleanPreferencesKey("pinch_zoom_enabled")
+private val longPressSpeedEnabledKey = booleanPreferencesKey("long_press_speed_enabled")
+private val doubleTapSeekSecondsKey = intPreferencesKey("double_tap_seek_seconds")
+private val longPressSpeedKey = floatPreferencesKey("long_press_speed")
+private val seekSensitivityKey = stringPreferencesKey("seek_sensitivity")
 private const val POSITION = "position:"
 private const val ORDER = "share_order:"
 
@@ -232,6 +245,18 @@ class SettingsStoreImpl(private val persistence: SettingsPersistence) : Settings
             subtitleVerticalOffsetFraction = (prefs[subtitleVerticalOffsetKey] ?: defaults.subtitleVerticalOffsetFraction)
                 .coerceIn(0f, 1f),
             homeFolderViewEnabled = prefs[homeFolderViewKey] ?: defaults.homeFolderViewEnabled,
+            audioBoostDb = (prefs[audioBoostDbKey] ?: defaults.audioBoostDb).coerceIn(0, 15),
+            gesturesEnabled = prefs[gesturesEnabledKey] ?: defaults.gesturesEnabled,
+            brightnessGestureEnabled = prefs[brightnessGestureEnabledKey] ?: defaults.brightnessGestureEnabled,
+            volumeGestureEnabled = prefs[volumeGestureEnabledKey] ?: defaults.volumeGestureEnabled,
+            volumeBoostGestureEnabled = prefs[volumeBoostGestureEnabledKey] ?: defaults.volumeBoostGestureEnabled,
+            seekGestureEnabled = prefs[seekGestureEnabledKey] ?: defaults.seekGestureEnabled,
+            doubleTapSeekEnabled = prefs[doubleTapSeekEnabledKey] ?: defaults.doubleTapSeekEnabled,
+            pinchZoomEnabled = prefs[pinchZoomEnabledKey] ?: defaults.pinchZoomEnabled,
+            longPressSpeedEnabled = prefs[longPressSpeedEnabledKey] ?: defaults.longPressSpeedEnabled,
+            doubleTapSeekSeconds = (prefs[doubleTapSeekSecondsKey] ?: defaults.doubleTapSeekSeconds).coerceIn(1, 120),
+            longPressSpeed = (prefs[longPressSpeedKey] ?: defaults.longPressSpeed).coerceIn(1f, 4f),
+            seekSensitivity = prefs[seekSensitivityKey].enumOr(defaults.seekSensitivity),
         )
     }.distinctUntilChanged()
 
@@ -288,6 +313,30 @@ class SettingsStoreImpl(private val persistence: SettingsPersistence) : Settings
     }
     override suspend fun setHomeFolderViewEnabled(enabled: Boolean) =
         persistence.edit { it[homeFolderViewKey] = enabled }
+    override suspend fun setAudioBoostDb(db: Int) =
+        persistence.edit { it[audioBoostDbKey] = db.coerceIn(0, 15) }
+    override suspend fun setGesturesEnabled(enabled: Boolean) =
+        persistence.edit { it[gesturesEnabledKey] = enabled }
+    override suspend fun setBrightnessGestureEnabled(enabled: Boolean) =
+        persistence.edit { it[brightnessGestureEnabledKey] = enabled }
+    override suspend fun setVolumeGestureEnabled(enabled: Boolean) =
+        persistence.edit { it[volumeGestureEnabledKey] = enabled }
+    override suspend fun setVolumeBoostGestureEnabled(enabled: Boolean) =
+        persistence.edit { it[volumeBoostGestureEnabledKey] = enabled }
+    override suspend fun setSeekGestureEnabled(enabled: Boolean) =
+        persistence.edit { it[seekGestureEnabledKey] = enabled }
+    override suspend fun setDoubleTapSeekEnabled(enabled: Boolean) =
+        persistence.edit { it[doubleTapSeekEnabledKey] = enabled }
+    override suspend fun setPinchZoomEnabled(enabled: Boolean) =
+        persistence.edit { it[pinchZoomEnabledKey] = enabled }
+    override suspend fun setLongPressSpeedEnabled(enabled: Boolean) =
+        persistence.edit { it[longPressSpeedEnabledKey] = enabled }
+    override suspend fun setDoubleTapSeekSeconds(seconds: Int) =
+        persistence.edit { it[doubleTapSeekSecondsKey] = seconds.coerceIn(1, 120) }
+    override suspend fun setLongPressSpeed(speed: Float) =
+        persistence.edit { it[longPressSpeedKey] = speed.coerceIn(1f, 4f) }
+    override suspend fun setSeekSensitivity(sensitivity: GestureSensitivity) =
+        persistence.edit { it[seekSensitivityKey] = sensitivity.name }
 
     override val resumePositionsFlow = persistence.data.map { it.longs(POSITION) }.distinctUntilChanged()
     override suspend fun saveResumePosition(videoId: String, positionMs: Long) =
