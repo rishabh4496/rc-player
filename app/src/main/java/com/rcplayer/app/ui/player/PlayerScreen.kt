@@ -10,8 +10,13 @@ import android.view.KeyEvent as AndroidKeyEvent
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -99,6 +104,8 @@ fun PlayerScreen(
     val p = RcTheme.palette
     var picker by remember { mutableStateOf<Picker?>(null) }
     var perksOpen by remember(wide) { mutableStateOf(false) }
+    var portraitControlsVisible by remember { mutableStateOf(true) }
+    var portraitControlInteraction by remember { mutableIntStateOf(0) }
     val showPicker: (Picker) -> Unit = {
         perksOpen = false
         picker = it
@@ -128,10 +135,26 @@ fun PlayerScreen(
         val selected = picker
         val controls: @Composable () -> Unit = {
             Title(state.playback, Modifier.padding(top = 14.dp))
-            Timeline(state, viewModel, exoPlayer)
-            Transport(state, viewModel)
             if (selected == null) {
                 Tools(state, viewModel, showPicker, false, perksOpen) { perksOpen = it }
+            }
+        }
+        LaunchedEffect(
+            portraitControlsVisible,
+            portraitControlInteraction,
+            state.playback.isPlaying,
+            state.playback.errorMessage,
+            state.scrubPositionMs,
+            selected,
+            perksOpen,
+            state.isControlsLocked,
+        ) {
+            if (
+                portraitControlsVisible && state.playback.isPlaying && state.playback.errorMessage == null &&
+                state.scrubPositionMs == null && selected == null && !perksOpen && !state.isControlsLocked
+            ) {
+                delay(3_500)
+                portraitControlsVisible = false
             }
         }
         val upNext: @Composable (Modifier) -> Unit = { pane ->
@@ -165,7 +188,10 @@ fun PlayerScreen(
                         .clip(RoundedCornerShape(if (sideBySide) 14.dp else 0.dp)).background(Color.Black)
                         .videoEdgeSwipe(selected == null && !perksOpen && !state.isControlsLocked) { perksOpen = true }) {
                         PlayerVideoSurface(exoPlayer, state, viewModel, wide = false, locked = state.isControlsLocked,
-                            drawer = state.isQueueDrawerOpen, onSingleTap = viewModel::togglePlayPause)
+                            drawer = state.isQueueDrawerOpen, onSingleTap = {
+                                portraitControlInteraction++
+                                portraitControlsVisible = !portraitControlsVisible
+                            })
                         Row(Modifier.padding(10.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             Pill(state.playback.hdrUiState.statusBadge)
                             if (state.playback.activeAiModelId != null || state.playback.aiErrorMessage != null) {
@@ -174,6 +200,14 @@ fun PlayerScreen(
                             state.playback.currentItem?.let { Pill(source(it)) }
                         }
                         Status(state, viewModel)
+                        PortraitPlaybackControls(
+                            state = state,
+                            vm = viewModel,
+                            exoPlayer = exoPlayer,
+                            visible = portraitControlsVisible && selected == null && !perksOpen &&
+                                state.playback.errorMessage == null && !state.isControlsLocked,
+                            onInteraction = { portraitControlInteraction++ },
+                        )
                     }
                     if (sideBySide) {
                         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) { controls() }
@@ -236,6 +270,7 @@ private fun Video(exo: ExoPlayer?, mode: ResizeMode, subtitleStyle: SubtitleStyl
     }
 }
 
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 private class SubtitleStyleApplication {
     private var appliedView: androidx.media3.ui.SubtitleView? = null
     private var appliedStyle: SubtitleStyleConfig? = null
@@ -731,7 +766,7 @@ private fun Landscape(
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     if (playback.errorMessage == null) Transport(state, vm, playFocusRequester)
                 }
-                Timeline(state, vm, exo)
+                Timeline(state, vm, exo, compact = true)
                 Tools(state, vm, pick, true, perksOpen, changeTray)
             }
         }
@@ -816,35 +851,86 @@ private fun Action(icon: ImageVector, label: String, click: () -> Unit, enabled:
 }
 
 @Composable
-private fun Transport(state: PlayerUiState, vm: PlayerViewModel, playFocusRequester: FocusRequester? = null) {
+private fun BoxScope.PortraitPlaybackControls(
+    state: PlayerUiState,
+    vm: PlayerViewModel,
+    exoPlayer: ExoPlayer?,
+    visible: Boolean,
+    onInteraction: () -> Unit,
+) {
+    AnimatedVisibility(
+        visible = visible,
+        modifier = Modifier.align(Alignment.BottomCenter),
+        enter = fadeIn(tween(150)) + slideInVertically(tween(180)) { it / 8 },
+        exit = fadeOut(tween(120)) + slideOutVertically(tween(120)) { it / 12 },
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .background(
+                    Brush.verticalGradient(
+                        listOf(Color.Transparent, Color.Black.copy(alpha = 0.88f)),
+                    ),
+                )
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false)
+                        onInteraction()
+                    }
+                }
+                .padding(horizontal = 10.dp, vertical = 2.dp),
+            verticalArrangement = Arrangement.spacedBy(0.dp),
+        ) {
+            Timeline(state, vm, exoPlayer, compact = true)
+            Transport(state, vm, inVideoOverlay = true)
+        }
+    }
+}
+
+@Composable
+private fun Transport(
+    state: PlayerUiState,
+    vm: PlayerViewModel,
+    playFocusRequester: FocusRequester? = null,
+    inVideoOverlay: Boolean = playFocusRequester != null,
+) {
     val p = RcTheme.palette
-    val landscape = playFocusRequester != null
-    val buttonSize = rememberDeviceLayoutProfile().playerControlButtonSize
+    val overlayStyle = inVideoOverlay || playFocusRequester != null
+    val profileButtonSize = rememberDeviceLayoutProfile().playerControlButtonSize
+    val buttonSize = when {
+        playFocusRequester != null -> (profileButtonSize - 10.dp).coerceAtLeast(56.dp)
+        inVideoOverlay -> (profileButtonSize - 8.dp).coerceAtLeast(48.dp)
+        else -> profileButtonSize
+    }
     @Composable
     fun Secondary(icon: ImageVector, label: String, click: () -> Unit, enabled: Boolean = true) {
-        if (landscape) {
+        if (overlayStyle) {
             FilledIconButton(
                 onClick = click,
                 enabled = enabled,
-                modifier = Modifier.size(48.dp),
+                modifier = Modifier.size(40.dp),
                 colors = IconButtonDefaults.filledIconButtonColors(
                     containerColor = Color.Black.copy(alpha = .42f),
                     contentColor = Color.White,
                     disabledContainerColor = Color.Black.copy(alpha = .24f),
                     disabledContentColor = Color.White.copy(alpha = .4f),
                 ),
-            ) { Icon(icon, label) }
+            ) { Icon(icon, label, Modifier.size(20.dp)) }
         } else {
             Action(icon, label, click, enabled)
         }
     }
-    Row(Modifier.widthIn(max = 440.dp).fillMaxWidth().heightIn(min = 60.dp).focusGroup(),
+    Row(Modifier.widthIn(max = 440.dp).fillMaxWidth()
+        .heightIn(min = if (overlayStyle) 52.dp else 60.dp).focusGroup(),
         horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
         Secondary(Icons.Default.Replay10, "Back 10 seconds", { vm.seekBy(-10000) })
         Secondary(Icons.Default.SkipPrevious, "Previous", vm::playPrevious, state.queue.hasPrevious)
-        val playButtonModifier = if (playFocusRequester == null) Modifier.size(buttonSize)
-            else Modifier.size(buttonSize.coerceAtLeast(72.dp)).focusRequester(playFocusRequester)
+        val playButtonModifier = if (playFocusRequester == null) {
+            Modifier.size(buttonSize)
+        } else {
+            Modifier.size(buttonSize).focusRequester(playFocusRequester)
                 .border(2.dp, Color.White.copy(alpha = .32f), androidx.compose.foundation.shape.CircleShape)
+        }
         FilledIconButton(onClick = vm::togglePlayPause, modifier = playButtonModifier,
             colors = IconButtonDefaults.filledIconButtonColors(containerColor = p.accent, contentColor = p.onAccent)) {
             when {
@@ -853,8 +939,8 @@ private fun Transport(state: PlayerUiState, vm: PlayerViewModel, playFocusReques
                     color = p.onAccent,
                     strokeWidth = 2.5.dp,
                 )
-                state.playback.isPlaying -> Icon(Icons.Default.Pause, "Pause", Modifier.size(32.dp))
-                else -> Icon(Icons.Default.PlayArrow, "Play", Modifier.size(32.dp))
+                state.playback.isPlaying -> Icon(Icons.Default.Pause, "Pause", Modifier.size(26.dp))
+                else -> Icon(Icons.Default.PlayArrow, "Play", Modifier.size(26.dp))
             }
         }
         Secondary(Icons.Default.SkipNext, "Next", vm::playNext, state.queue.hasNext)
@@ -895,7 +981,12 @@ private fun Frame(bytes: ByteArray?, modifier: Modifier) {
 }
 
 @Composable
-private fun Timeline(state: PlayerUiState, vm: PlayerViewModel, exoPlayer: ExoPlayer?) {
+private fun Timeline(
+    state: PlayerUiState,
+    vm: PlayerViewModel,
+    exoPlayer: ExoPlayer?,
+    compact: Boolean = false,
+) {
     val p = RcTheme.palette
     val playback = state.playback
     val start = playback.abLoopStartMs
@@ -904,6 +995,7 @@ private fun Timeline(state: PlayerUiState, vm: PlayerViewModel, exoPlayer: ExoPl
     CinemaSeekBar(
         positionMs = playback.positionMs,
         durationMs = playback.durationMs,
+        compact = compact,
         bufferedPositionMs = (exoPlayer?.bufferedPosition ?: 0L).coerceAtLeast(0L),
         loopRange = if (start != null && end != null && end > start) start..end else null,
         onSeekPreview = vm::onScrubPreview,

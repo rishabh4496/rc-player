@@ -4,6 +4,8 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -16,6 +18,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -689,6 +692,12 @@ private fun AiPanel(settings: PlayerSettings, ai: AiEnhancementUiState, vm: Pict
     val s = RcTheme.style
     val shape = RoundedCornerShape(s.cardCornerRadius)
     var strengthPercent by remember(ai.strengthPercent) { mutableIntStateOf(ai.strengthPercent) }
+    var modelSearch by rememberSaveable { mutableStateOf("") }
+    var expandedFamilyKeys by rememberSaveable { mutableStateOf("") }
+    val expandedFamilies = remember(expandedFamilyKeys) {
+        expandedFamilyKeys.split('|').filter(String::isNotBlank).toSet()
+    }
+    val modelGroups = remember(ai.models, modelSearch) { groupAiModels(ai.models, modelSearch) }
     Column(Modifier.padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(
@@ -727,17 +736,118 @@ private fun AiPanel(settings: PlayerSettings, ai: AiEnhancementUiState, vm: Pict
             if (offSelected) Tag("SELECTED", p.accent)
         }
 
-        ai.models.forEach { status ->
-            AiModelRow(
-                status = status,
-                isSelected = ai.activeModelId == status.spec.id && status.isInstalled && settings.aiAlwaysOn,
-                onSelect = {
-                    if (!settings.aiAlwaysOn) vm.setAiAlwaysOn(true)
-                    vm.selectAiModel(status.spec.id)
-                },
-                onDownload = { vm.downloadAiModel(status.spec.id) },
-                onCancel = { vm.cancelAiDownload(status.spec.id) },
-                onDelete = { vm.deleteAiModel(status.spec.id) },
+        OutlinedTextField(
+            value = modelSearch,
+            onValueChange = { modelSearch = it },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            placeholder = { Text("Search models or families", color = p.textMuted) },
+            leadingIcon = { Icon(Icons.Default.Search, null, tint = p.textMuted) },
+            trailingIcon = if (modelSearch.isNotEmpty()) {
+                {
+                    IconButton(onClick = { modelSearch = "" }) {
+                        Icon(Icons.Default.Close, "Clear model search", tint = p.textMuted)
+                    }
+                }
+            } else null,
+            shape = RoundedCornerShape(12.dp),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = p.accent,
+                unfocusedBorderColor = p.border,
+                focusedContainerColor = p.card.copy(alpha = s.cardAlpha),
+                unfocusedContainerColor = p.card.copy(alpha = s.cardAlpha),
+                focusedTextColor = p.textPrimary,
+                unfocusedTextColor = p.textPrimary,
+                cursorColor = p.accent,
+            ),
+        )
+
+        modelGroups.forEach { group ->
+            val familyKey = group.family.name
+            val isExpanded = modelSearch.isNotBlank() || familyKey in expandedFamilies
+            val installedCount = group.models.count { it.isInstalled }
+            val hasSelection = group.models.any {
+                it.spec.id == ai.activeModelId && it.isInstalled && settings.aiAlwaysOn
+            }
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .animateContentSize(animationSpec = tween(180))
+                    .clip(shape)
+                    .background(p.card.copy(alpha = s.cardAlpha))
+                    .border(s.cardBorderWidth, if (hasSelection) p.accent else p.border, shape),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clickable(role = Role.Button) {
+                            val next = if (familyKey in expandedFamilies) {
+                                expandedFamilies - familyKey
+                            } else {
+                                expandedFamilies + familyKey
+                            }
+                            expandedFamilyKeys = next.joinToString("|")
+                        }
+                        .padding(start = 12.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        if (isExpanded) Icons.Default.ExpandMore else Icons.Default.ChevronRight,
+                        contentDescription = if (isExpanded) "Collapse ${group.family.title}" else "Expand ${group.family.title}",
+                        tint = if (hasSelection) p.accent else p.textMuted,
+                    )
+                    Column(Modifier.weight(1f)) {
+                        Text(group.family.title, color = p.textPrimary, fontSize = 13.5.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            buildString {
+                                append("${group.models.size} ${if (group.models.size == 1) "model" else "models"}")
+                                if (installedCount > 0) append(" · $installedCount installed")
+                            },
+                            color = p.textMuted,
+                            fontSize = 10.5.sp,
+                        )
+                    }
+                    if (hasSelection) Tag("SELECTED", p.accent)
+                    Text(
+                        "${group.models.size}",
+                        Modifier
+                            .background(p.cardElevated, RoundedCornerShape(8.dp))
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                        color = p.textMuted,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+                if (isExpanded) {
+                    Column(
+                        Modifier.padding(start = 10.dp, end = 10.dp, bottom = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        group.models.forEach { status ->
+                            AiModelRow(
+                                status = status,
+                                isSelected = ai.activeModelId == status.spec.id && status.isInstalled && settings.aiAlwaysOn,
+                                onSelect = {
+                                    if (!settings.aiAlwaysOn) vm.setAiAlwaysOn(true)
+                                    vm.selectAiModel(status.spec.id)
+                                },
+                                onDownload = { vm.downloadAiModel(status.spec.id) },
+                                onCancel = { vm.cancelAiDownload(status.spec.id) },
+                                onDelete = { vm.deleteAiModel(status.spec.id) },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        if (modelGroups.isEmpty()) {
+            Text(
+                "No models match “$modelSearch”. Try a family name such as Anime4K or Real-ESRGAN.",
+                Modifier.padding(horizontal = 8.dp, vertical = 12.dp),
+                color = p.textMuted,
+                fontSize = 12.sp,
             )
         }
 

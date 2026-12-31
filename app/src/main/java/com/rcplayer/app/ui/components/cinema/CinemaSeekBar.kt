@@ -21,6 +21,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.focusable
@@ -78,6 +79,7 @@ fun CinemaSeekBar(
     durationMs: Long,
     onSeek: (Long) -> Unit,
     modifier: Modifier = Modifier,
+    compact: Boolean = false,
     bufferedPositionMs: Long = 0L,
     loopRange: LongRange? = null,
     onSeekPreview: (Long) -> Unit = {},
@@ -261,7 +263,7 @@ fun CinemaSeekBar(
                     },
             ) {
                 Canvas(Modifier.matchParentSize()) {
-                    val centerY = size.height / 2f
+                    val centerY = if (compact) with(density) { 15.dp.toPx() } else size.height / 2f
                     val inset = min(trackInsetPx, size.width / 2f)
                     val leftX = inset
                     val rightX = size.width - inset
@@ -304,40 +306,75 @@ fun CinemaSeekBar(
                     drawCircle(palette.accent, radiusPx, Offset(playedX, centerY))
                     drawCircle(palette.onAccent, (radiusPx * 0.32f).coerceAtLeast(1.dp.toPx()), Offset(playedX, centerY))
                 }
+                if (compact) {
+                    Row(
+                        Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(18.dp).padding(horizontal = 2.dp),
+                        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = formatCinemaTime(shownPosition),
+                            modifier = Modifier.weight(1f),
+                            color = palette.textPrimary,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Medium,
+                            textAlign = TextAlign.Start,
+                            maxLines = 1,
+                        )
+                        Text(
+                            text = if (showRemaining) "−${formatCinemaTime(remainingMs)}" else formatCinemaTime(durationMs),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .clickable(role = Role.Button) {
+                                    showRemaining = !showRemaining
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
+                                .padding(horizontal = 6.dp, vertical = 1.dp),
+                            color = palette.textMuted,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Medium,
+                            textAlign = TextAlign.End,
+                            maxLines = 1,
+                        )
+                    }
+                }
             }
         }
 
-        Row(
-            Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 2.dp),
-            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-        ) {
-            Text(
-                text = formatCinemaTime(shownPosition),
-                modifier = Modifier.weight(1f),
-                color = palette.textPrimary,
-                fontFamily = FontFamily.Monospace,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium,
-                textAlign = TextAlign.Start,
-                maxLines = 1,
-            )
-            Text(
-                text = if (showRemaining) "−${formatCinemaTime(remainingMs)}" else formatCinemaTime(durationMs),
-                modifier = Modifier
-                    .heightIn(min = 48.dp)
-                    .clip(RoundedCornerShape(4.dp))
-                    .clickable(role = Role.Button) {
-                        showRemaining = !showRemaining
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    }
-                    .padding(horizontal = 6.dp, vertical = 6.dp),
-                color = palette.textMuted,
-                fontFamily = FontFamily.Monospace,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium,
-                textAlign = TextAlign.End,
-                maxLines = 1,
-            )
+        if (!compact) {
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 2.dp),
+                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = formatCinemaTime(shownPosition),
+                    modifier = Modifier.weight(1f),
+                    color = palette.textPrimary,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    textAlign = TextAlign.Start,
+                    maxLines = 1,
+                )
+                Text(
+                    text = if (showRemaining) "−${formatCinemaTime(remainingMs)}" else formatCinemaTime(durationMs),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .clickable(role = Role.Button) {
+                            showRemaining = !showRemaining
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        }
+                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                    color = palette.textMuted,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    textAlign = TextAlign.End,
+                    maxLines = 1,
+                )
+            }
         }
     }
 }

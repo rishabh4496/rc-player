@@ -2,7 +2,7 @@
 
 Native Android video player built with **Kotlin**, **Jetpack Compose**, **AndroidX Media3 (`ExoPlayer` + `media3-effect`)**, **SMBJ**, **Commons Net**, and **JSch**.
 
-## Features (`v0.5.1-beta14`)
+## Features (`v0.5.1-beta15`)
 
 - **5-Tab Sleek Navigation Dock (`Home | Favorites | Network | Recent | Settings`):**
   - **Favorites Tab:** Dedicated home for starred local devices, pinned network folders, one-tap **Check IP** / **New Tab**, and compact **Share This Device on Wi-Fi** server.
@@ -31,8 +31,9 @@ Native Android video player built with **Kotlin**, **Jetpack Compose**, **Androi
   - 5 player aspect/resize modes (`Fit`, `Fill`, `Zoom`, `21:9`, `Stretch`), display-cutout short-edges fullscreen (`LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES`), portrait & immersive landscape player, and responsive grid/rail/side-by-side layouts tuned for **Galaxy S26 Ultra**, **Nothing Phone (2)**, **Galaxy Z Fold / Flip**, **Xiaomi Pad 7 / Pad 8**, **Redmi Pad**, **Realme Pad**, **Lenovo Tab**, **OnePlus Pad Go**, and **Galaxy Tab**.
 - **Android AI Enhancement:** Download hash-verified models on demand in **Settings → AI Enhancement Models**.
   - Anime4K, FSRCNNX, FSRCNN-s, and NNEDI3 NNS16 GLSL shaders use the OpenGL ES 3.0 SDR playback path. Anime4K includes the 5-pass x2 denoise/upscale S shader and 8-pass soft-restoration M shader; the latter falls back to decoded video for 4K sources over the intermediate-memory limit. NNEDI3 uses its official four-pass 48 KiB shader; FSRCNN-s uses the official nine-pass 58 KiB shader. The FSRCNN-HQ 33-pass shader is withheld until mobile playback performance is validated.
-  - Real-ESRGAN AnimeVideo-v3 x2 and Real-CUGAN x2 Conservative use genuine NCNN `.param` + `.bin` weights (about **1.19 MiB** and **2.46 MiB**) with the pinned Android Vulkan runtime and CPU fallback.
+  - Real-ESRGAN AnimeVideo-v3 x2/x3/x4 and Real-CUGAN Conservative x2/x3/x4 use genuine NCNN `.param` + `.bin` weights with the pinned Android Vulkan runtime and CPU fallback. Higher scales are experimental, capped at 3840×2160 output, and can pause AI when inference cannot keep up.
   - NCNN inference runs asynchronously with one frame in flight. If a result misses the playback cadence, AI pauses and decoded video continues; seek and item changes reset the inference state. It is SDR-only and is not described as real-time. GPU readback can still cause brief stalls.
+  - The model picker groups variants into searchable, collapsible families. In portrait playback, a tap reveals the seek timeline and transport controls over the video; they auto-hide during playback.
   - See [the full model compatibility audit](docs/ai-model-compatibility.md) for why ArtCNN, CuNNy, RAVU, other Real-ESRGAN checkpoint formats, temporal restorers, and frame-interpolation models are not exposed as playable models.
 - **Device-Aware HDR:** Queries real `Display.HdrCapabilities` + `MediaCodecList` profiles (`HDR10`, `HDR10+`, `HLG`, `Dolby Vision`) and toggles `COLOR_MODE_HDR` only when hardware supports it; falls back honestly to `SDR ONLY` on SDR displays.
 - **Zero Greetings or Filler Copy:** Clean, purpose-built media controls across Home, Network, Recent, Settings, and Player.
