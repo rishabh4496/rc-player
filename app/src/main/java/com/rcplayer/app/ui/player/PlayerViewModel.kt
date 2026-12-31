@@ -19,6 +19,7 @@ data class PlayerUiState(
     val aiStrengthPercent: Int = 80,
     val hdrRemasterStrengthPercent: Int = 75,
     val sleepTimerRemainingSec: Int? = null,
+    val sleepTimerDurationMinutes: Int? = null,
     val sleepTimerEndOfVideo: Boolean = false,
     val isSpeedBoosted: Boolean = false,
     val subtitleSize: SubtitleSizePreset = SubtitleSizePreset.MEDIUM,
@@ -28,6 +29,7 @@ data class PlayerUiState(
     val isSearchingSubtitles: Boolean = false,
     val subtitleSearchError: String? = null,
     val gesturesEnabled: Boolean = true,
+    val gestureSettings: PlayerSettings = PlayerSettings(),
 )
 
 class PlayerViewModel(
@@ -94,10 +96,12 @@ class PlayerViewModel(
                             scrubPositionMs = null,
                             scrubPreviewBytes = null,
                             sleepTimerEndOfVideo = if (shouldFinishEndOfVideoTimer) false else it.sleepTimerEndOfVideo,
+                            sleepTimerDurationMinutes = if (shouldFinishEndOfVideoTimer) null else it.sleepTimerDurationMinutes,
                         )
                     } else it.copy(
                         playback = playbackForUi,
                         sleepTimerEndOfVideo = if (shouldFinishEndOfVideoTimer) false else it.sleepTimerEndOfVideo,
+                        sleepTimerDurationMinutes = if (shouldFinishEndOfVideoTimer) null else it.sleepTimerDurationMinutes,
                     )
                 }
             }
@@ -132,6 +136,7 @@ class PlayerViewModel(
                             bottomPaddingFraction = settings.subtitleVerticalOffsetFraction,
                         ),
                         gesturesEnabled = settings.gesturesEnabled,
+                        gestureSettings = settings,
                     )
                 }
             }
@@ -240,18 +245,29 @@ class PlayerViewModel(
     fun setSleepTimerMinutes(minutes: Int?) {
         sleepTimerJob?.cancel()
         if (minutes == null) {
-            state.update { it.copy(sleepTimerRemainingSec = null, sleepTimerEndOfVideo = false) }
+            state.update {
+                it.copy(sleepTimerRemainingSec = null, sleepTimerDurationMinutes = null, sleepTimerEndOfVideo = false)
+            }
             return
         }
-        val remaining = minutes.coerceIn(1, Int.MAX_VALUE / 60) * 60
-        state.update { it.copy(sleepTimerRemainingSec = remaining, sleepTimerEndOfVideo = false) }
+        val durationMinutes = minutes.coerceIn(1, Int.MAX_VALUE / 60)
+        val remaining = durationMinutes * 60
+        state.update {
+            it.copy(
+                sleepTimerRemainingSec = remaining,
+                sleepTimerDurationMinutes = durationMinutes,
+                sleepTimerEndOfVideo = false,
+            )
+        }
         sleepTimerJob = scope.launch {
             while (true) {
                 delay(1_000)
                 val next = (state.value.sleepTimerRemainingSec ?: break) - 1
                 if (next <= 0) {
                     if (playbackEngine.stateFlow.value.isPlaying) playbackEngine.playPause()
-                    state.update { it.copy(sleepTimerRemainingSec = null, sleepTimerEndOfVideo = false) }
+                    state.update {
+                        it.copy(sleepTimerRemainingSec = null, sleepTimerDurationMinutes = null, sleepTimerEndOfVideo = false)
+                    }
                     break
                 }
                 state.update { it.copy(sleepTimerRemainingSec = next) }
@@ -266,9 +282,13 @@ class PlayerViewModel(
             (playback.durationMs > 0L && playback.positionMs >= playback.durationMs && !playback.isPlaying)
         if (alreadyEnded) {
             if (playback.isPlaying) playbackEngine.playPause()
-            state.update { it.copy(sleepTimerRemainingSec = null, sleepTimerEndOfVideo = false) }
+            state.update {
+                it.copy(sleepTimerRemainingSec = null, sleepTimerDurationMinutes = null, sleepTimerEndOfVideo = false)
+            }
         } else {
-            state.update { it.copy(sleepTimerRemainingSec = null, sleepTimerEndOfVideo = true) }
+            state.update {
+                it.copy(sleepTimerRemainingSec = null, sleepTimerDurationMinutes = null, sleepTimerEndOfVideo = true)
+            }
         }
     }
 
@@ -498,7 +518,7 @@ class PlayerViewModel(
     }
     fun toggleGesturesEnabled() {
         val enabled = !state.value.gesturesEnabled
-        state.update { it.copy(gesturesEnabled = enabled) }
+        state.update { it.copy(gesturesEnabled = enabled, gestureSettings = it.gestureSettings.copy(gesturesEnabled = enabled)) }
         scope.launch { settingsStore.setGesturesEnabled(enabled) }
     }
     fun retryPlayback() = playbackEngine.retryCurrent()

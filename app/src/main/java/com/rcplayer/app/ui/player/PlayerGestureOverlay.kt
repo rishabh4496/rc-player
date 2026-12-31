@@ -7,6 +7,9 @@ import android.media.AudioManager
 import android.view.Window
 import com.rcplayer.app.core.model.PlayerSettings
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -40,6 +43,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -49,6 +53,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.rcplayer.app.core.contracts.RcTheme
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -165,9 +170,11 @@ fun PlayerGestureOverlay(
         val sameTapSequence = pendingTapCount > 0 && pendingTapZone == zone
         pendingTapJob?.cancel()
         if (!sameTapSequence) {
-            if (pendingTapCount == 1) currentOnSingleTap()
             pendingTapZone = zone
             pendingTapCount = 1
+            // Reveal the HUD on the first tap. The timeout only reserves a second tap
+            // for a double-tap command, so basic controls respond immediately.
+            currentOnSingleTap()
         } else {
             pendingTapCount += 1
             when (zone) {
@@ -193,7 +200,6 @@ fun PlayerGestureOverlay(
         if (pendingTapCount > 0) {
             pendingTapJob = coroutineScope.launch {
                 delay(650)
-                if (pendingTapCount == 1) currentOnSingleTap()
                 pendingTapCount = 0
             }
         }
@@ -393,11 +399,17 @@ fun PlayerGestureOverlay(
                             if (mode == GestureMode.HORIZONTAL_SEEK) {
                                 currentOnScrubStart()
                                 scrubActive = true
+                                val fineScrub = fineScrubFraction(dy, minSweepPx)
                                 targetPosition = PlayerGestureMath.horizontalSeekTargetMs(
-                                    startPosition, dx, size.width.toFloat(), gestureSettings.seekSensitivity, currentDuration,
+                                    startPosition,
+                                    dx,
+                                    size.width.toFloat(),
+                                    gestureSettings.seekSensitivity,
+                                    currentDuration,
+                                    fineScrub,
                                 )
                                 currentOnScrubUpdate(targetPosition)
-                                readout = HudReadout(HudKind.SEEK, formatSeekReadout(startPosition, targetPosition))
+                                readout = HudReadout(HudKind.SEEK, formatSeekReadout(startPosition, targetPosition, fineScrub))
                             }
                             if (mode == GestureMode.VERTICAL_BRIGHTNESS) {
                                 val brightness = PlayerGestureMath.brightnessForSwipe(startBrightness, dy, size.height.toFloat(), minSweepPx)
@@ -443,11 +455,17 @@ fun PlayerGestureOverlay(
                         } else {
                             when (mode) {
                                 GestureMode.HORIZONTAL_SEEK -> {
+                                    val fineScrub = fineScrubFraction(dy, minSweepPx)
                                     targetPosition = PlayerGestureMath.horizontalSeekTargetMs(
-                                        startPosition, dx, size.width.toFloat(), gestureSettings.seekSensitivity, currentDuration,
+                                        startPosition,
+                                        dx,
+                                        size.width.toFloat(),
+                                        gestureSettings.seekSensitivity,
+                                        currentDuration,
+                                        fineScrub,
                                     )
                                     currentOnScrubUpdate(targetPosition)
-                                    readout = HudReadout(HudKind.SEEK, formatSeekReadout(startPosition, targetPosition))
+                                    readout = HudReadout(HudKind.SEEK, formatSeekReadout(startPosition, targetPosition, fineScrub))
                                 }
                                 GestureMode.VERTICAL_BRIGHTNESS -> {
                                     val brightness = PlayerGestureMath.brightnessForSwipe(startBrightness, dy, size.height.toFloat(), minSweepPx)
@@ -548,16 +566,29 @@ fun PlayerGestureOverlay(
 
 @Composable
 private fun GesturePill(label: String) {
+    val palette = RcTheme.palette
+    val style = RcTheme.style
+    val density = LocalDensity.current.density
+    val tilt by animateFloatAsState(
+        targetValue = style.pressTiltDegrees * 0.22f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium),
+        label = "gesture HUD spatial settle",
+    )
     Row(
         modifier = Modifier
-            .shadow(12.dp, RoundedCornerShape(24.dp))
+            .graphicsLayer {
+                rotationY = tilt
+                rotationX = -tilt * 0.25f
+                cameraDistance = 26f * density
+            }
+            .shadow(style.cardElevation.coerceAtLeast(12.dp), RoundedCornerShape(24.dp))
             .clip(RoundedCornerShape(24.dp))
-            .background(Color(0xD914171B))
-            .border(1.dp, Color.White.copy(alpha = 0.13f), RoundedCornerShape(24.dp))
+            .background(palette.card.copy(alpha = 0.96f))
+            .border(1.dp, palette.accent.copy(alpha = 0.34f), RoundedCornerShape(24.dp))
             .padding(horizontal = 17.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(label, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Monospace)
+        Text(label, color = palette.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Monospace)
     }
 }
 
@@ -598,7 +629,10 @@ private fun Context.findWindow(): Window? = when (this) {
     else -> null
 }
 
-private fun formatSeekReadout(startMs: Long, targetMs: Long): String {
+private fun fineScrubFraction(dy: Float, minSweepPx: Float): Float =
+    (-dy / minSweepPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
+
+private fun formatSeekReadout(startMs: Long, targetMs: Long, fineScrubFraction: Float = 0f): String {
     fun format(value: Long): String {
         val seconds = (value.coerceAtLeast(0L) / 1_000L)
         return "%02d:%02d".format(seconds / 60L, seconds % 60L)
@@ -606,5 +640,6 @@ private fun formatSeekReadout(startMs: Long, targetMs: Long): String {
     val delta = targetMs - startMs
     val sign = if (delta < 0) "-" else "+"
     val deltaSeconds = abs(delta / 1_000L)
-    return "${format(targetMs)} ($sign%02d:%02d)".format(deltaSeconds / 60L, deltaSeconds % 60L)
+    val precisionLabel = if (fineScrubFraction >= 0.5f) " · FINE" else ""
+    return "${format(targetMs)} ($sign%02d:%02d)$precisionLabel".format(deltaSeconds / 60L, deltaSeconds % 60L)
 }

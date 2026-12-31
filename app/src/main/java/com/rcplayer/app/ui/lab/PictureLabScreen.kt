@@ -76,6 +76,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.rcplayer.app.core.contracts.RcTheme
+import com.rcplayer.app.core.contracts.styleSurfaceBrush
 import com.rcplayer.app.core.contracts.styleTokensFor
 import com.rcplayer.app.core.model.AiEnhancementUiState
 import com.rcplayer.app.core.model.AiModelInstallState
@@ -925,16 +926,18 @@ private fun StyleAndThemeStudio(state: SettingsLabUiState, vm: PictureLabViewMod
             RcUiStyle.entries.forEach { style ->
                 val selected = previewStyle == style
                 val applied = settings.uiStyle == style
+                val optionTokens = remember(style) { styleTokensFor(style) }
+                val optionShape = RoundedCornerShape(optionTokens.cardCornerRadius)
                 Column(
                     modifier = Modifier
                         .width(148.dp)
                         .heightIn(min = 68.dp)
-                        .clip(shape)
-                        .background(if (selected) p.cardElevated else fill.copy(alpha = s.cardAlpha))
+                        .clip(optionShape)
+                        .background(styleSurfaceBrush(optionTokens, p))
                         .border(
-                            if (selected) 1.25.dp else 0.75.dp,
-                            if (selected) p.accent else p.border.copy(alpha = 0.7f),
-                            shape,
+                            if (selected) optionTokens.cardBorderWidth + 0.5.dp else optionTokens.cardBorderWidth,
+                            if (selected) p.accent else p.border.copy(alpha = optionTokens.borderHighlightAlpha),
+                            optionShape,
                         )
                         .selectable(selected, role = Role.RadioButton) { previewStyle = style }
                         .padding(12.dp),
@@ -1074,12 +1077,18 @@ private fun LiveStylePreviewCard(
             )
             Column(Modifier.weight(1f)) {
                 Text(
-                    text = "LIVE PREVIEW · ${style.displayName.uppercase(Locale.ROOT)}",
+                    text = "LIVE PREVIEW · ${style.displayName.uppercase(Locale.ROOT)} · ${tokens.surfaceTreatment.name.replace('_', ' ')}",
                     color = previewPalette.textPrimary,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
                 )
-                Text(style.subtitle, color = previewPalette.textMuted, fontSize = 11.sp, maxLines = 1)
+                Text(
+                    "${style.subtitle} · ${tokens.motionPreset.name.lowercase(Locale.ROOT)} motion",
+                    color = previewPalette.textMuted,
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
             if (hasPendingChange) {
                 Button(
@@ -1111,7 +1120,7 @@ private fun LiveStylePreviewCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(outerShape)
-                .background(previewPalette.card.copy(alpha = tokens.cardAlpha))
+                .background(styleSurfaceBrush(tokens, previewPalette))
                 .border(tokens.cardBorderWidth, previewPalette.border, outerShape)
                 .padding(if (tokens.compactDensity) 8.dp else 10.dp),
             verticalAlignment = Alignment.CenterVertically,

@@ -4,6 +4,8 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.sp
+import com.rcplayer.app.core.contracts.styleTokensFor
+import com.rcplayer.app.core.model.RcUiStyle
 import com.rcplayer.app.core.model.RcThemeId
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -43,6 +45,25 @@ class RcThemeTokensTest {
             "OLED border should meet >= 3.0:1 non-text contrast against card",
             contrastRatio(oled.border, oled.card) >= 3.0f,
         )
+    }
+
+    @Test fun premiumUiStylesHaveDistinctSurfaceAndMotionProfiles() {
+        val styles = RcUiStyle.entries
+        val tokens = styles.map(::styleTokensFor)
+
+        assertTrue("The style studio should offer more than ten presets", styles.size >= 11)
+        assertEquals(styles.size, styles.map { it.displayName }.toSet().size)
+        assertEquals(styles.size, tokens.map { it.surfaceTreatment }.toSet().size)
+        assertEquals(styles.size, tokens.map { it.motionPreset }.toSet().size)
+        tokens.forEach { preset ->
+            assertTrue(preset.style.displayName, preset.cardElevation.value >= 0f)
+            assertTrue(preset.style.displayName, preset.pressTiltDegrees in 0f..2.5f)
+            assertTrue(preset.style.displayName, preset.glowAlpha in 0f..0.4f)
+            assertTrue(preset.style.displayName, preset.transitionDurationMillis in 100..300)
+        }
+        val minimal = styleTokensFor(RcUiStyle.MINIMAL_CLEAN)
+        assertEquals(0f, minimal.pressTiltDegrees, 0f)
+        assertEquals(0f, minimal.glowAlpha, 0f)
     }
 
     @Test fun allPresetsMeetWcagAaTextAndBorderContrast() {

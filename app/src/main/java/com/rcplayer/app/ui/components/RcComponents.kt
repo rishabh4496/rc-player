@@ -72,6 +72,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -520,6 +521,8 @@ private fun RcNavItem(
     modifier: Modifier,
 ) {
     val p = RcTheme.palette
+    val style = RcTheme.style
+    val density = LocalDensity.current.density
     val indicatorColor by animateColorAsState(
         targetValue = if (selected) p.accent.copy(alpha = 0.16f) else Color.Transparent,
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
@@ -535,11 +538,19 @@ private fun RcNavItem(
         animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
         label = "nav item scale",
     )
+    val rotationY by animateFloatAsState(
+        targetValue = if (selected) -style.pressTiltDegrees * 0.22f else 0f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
+        label = "nav item spatial turn",
+    )
     Column(
         modifier = modifier
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
+                this.rotationY = rotationY
+                cameraDistance = 28f * density
+                shadowElevation = if (selected) style.cardElevation.value * density else 0f
             }
             .clip(RoundedCornerShape(14.dp))
             .rcFocusableRing(cornerRadius = 14.dp, addFocusable = false)

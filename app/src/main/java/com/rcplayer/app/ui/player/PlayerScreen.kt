@@ -8,13 +8,17 @@ import android.view.KeyEvent as AndroidKeyEvent
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.foundation.*
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -37,6 +41,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.composed
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.focus.FocusRequester
@@ -49,6 +54,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -56,9 +62,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import com.rcplayer.app.core.contracts.styleSurfaceBrush
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
@@ -111,6 +120,8 @@ fun PlayerScreen(
     val layout = rememberDeviceLayoutProfile()
     val wide = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     val p = RcTheme.palette
+    val density = LocalDensity.current.density
+    val style = RcTheme.style
     var picker by remember { mutableStateOf<Picker?>(null) }
     var perksOpen by remember(wide) { mutableStateOf(false) }
     var portraitControlsVisible by remember { mutableStateOf(true) }
@@ -136,7 +147,7 @@ fun PlayerScreen(
     if (wide) {
         Landscape(state, viewModel, exoPlayer, onBack, onRequestToggleOrientation,
             picker, showPicker, closePicker, panel, perksOpen, { perksOpen = it }, modifier, onEnterPip,
-            state.gesturesEnabled, comparisonScrollVertical, {
+            state.gestureSettings, comparisonScrollVertical, {
                 comparisonScrollVertical = !comparisonScrollVertical
                 viewModel.toggleComparisonScrollAxis()
             })
@@ -171,24 +182,59 @@ fun PlayerScreen(
                 AnimatedVisibility(
                     visible = selected != null,
                     modifier = pane,
-                    enter = slideInVertically { it },
-                    exit = slideOutVertically { it },
+                    enter = slideInVertically(tween(style.transitionDurationMillis)) { it / 10 } +
+                        fadeIn(tween(style.transitionDurationMillis)) +
+                        scaleIn(tween(style.transitionDurationMillis), initialScale = 0.975f),
+                    exit = slideOutVertically(tween(style.transitionDurationMillis)) { it / 10 } +
+                        fadeOut(tween(style.transitionDurationMillis)) +
+                        scaleOut(tween(style.transitionDurationMillis), targetScale = 0.985f),
                 ) {
-                    lastPanel?.let { panel(it, Modifier.fillMaxSize()) }
+                    val panelRotation by transition.animateFloat(
+                        transitionSpec = { tween(style.transitionDurationMillis) },
+                        label = "portrait panel depth turn",
+                    ) { visible -> if (visible == EnterExitState.Visible) 0f else -3f }
+                    Box(
+                        Modifier.fillMaxSize().graphicsLayer {
+                            rotationY = panelRotation
+                            cameraDistance = 28f * density
+                        },
+                    ) {
+                        lastPanel?.let { panel(it, Modifier.fillMaxSize()) }
+                    }
                 }
             } else {
-                val list = rememberLazyListState()
-                LaunchedEffect(perksOpen) {
-                    if (perksOpen && !sideBySide) list.scrollToItem(0)
-                }
-                LazyColumn(pane, state = list) {
-                    if (!sideBySide) item { controls() }
-                    item { QueueHeading("Up Next", state.queue.items.size) }
-                    queueRows(state, viewModel, upcomingFirst = true)
+                Column(pane.padding(top = 10.dp)) {
+                    if (!sideBySide) controls()
+                    Row(
+                        Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Up next", Modifier.weight(1f), p.textPrimary, fontWeight = FontWeight.SemiBold)
+                        TextButton(onClick = viewModel::toggleQueueDrawer) {
+                            Text("Queue · ${state.queue.items.size}")
+                        }
+                    }
+                    state.queue.nextItem?.let { next ->
+                        Row(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(p.card)
+                                .clickable(onClick = viewModel::playNext).padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Frame(state.upNextThumbnail, Modifier.size(72.dp, 42.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(next.title, color = p.textPrimary, fontSize = 14.sp,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(source(next), color = p.textMuted, fontSize = 11.sp,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            Pill("NEXT")
+                        }
+                    } ?: Text("No upcoming videos", color = p.textMuted, fontSize = 12.sp)
                 }
             }
         }
-        Column(modifier.fillMaxSize().background(Brush.verticalGradient(listOf(p.canvasStart, p.canvasEnd)))
+        Column(modifier.fillMaxSize().background(styleSurfaceBrush(style, p))
             .safeDrawingPadding()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Action(Icons.AutoMirrored.Filled.ArrowBack, "Back", onBack)
@@ -205,7 +251,7 @@ fun PlayerScreen(
                         .observeInteraction { portraitControlInteraction++ }) {
                         PlayerVideoSurface(exoPlayer, state, viewModel, wide = false, locked = state.isControlsLocked,
                             drawer = state.isQueueDrawerOpen, panelOpen = selected != null,
-                            gesturesEnabled = state.gesturesEnabled, scrollVertical = comparisonScrollVertical,
+                            gestureSettings = state.gestureSettings, scrollVertical = comparisonScrollVertical,
                             onSingleTap = {
                                 portraitControlInteraction++
                                 portraitControlsVisible = !portraitControlsVisible
@@ -237,6 +283,25 @@ fun PlayerScreen(
                     }
                 }
                 if (sideBySide) upNext(Modifier.weight(0.38f).fillMaxHeight())
+            }
+        }
+    }
+    if (!wide && state.isQueueDrawerOpen) {
+        Dialog(
+            onDismissRequest = viewModel::toggleQueueDrawer,
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            Column(
+                Modifier.fillMaxWidth().fillMaxHeight(0.78f).padding(horizontal = 16.dp)
+                    .clip(RoundedCornerShape(22.dp)).background(p.card).padding(14.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Playlist", Modifier.weight(1f), p.textPrimary, fontWeight = FontWeight.Bold)
+                    Action(Icons.Default.Close, "Close playlist", viewModel::toggleQueueDrawer)
+                }
+                LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 8.dp)) {
+                    queueRows(state, viewModel, upcomingFirst = false)
+                }
             }
         }
     }
@@ -353,7 +418,7 @@ private fun PlayerVideoSurface(
     drawer: Boolean,
     onSingleTap: () -> Unit,
     panelOpen: Boolean = false,
-    gesturesEnabled: Boolean = true,
+    gestureSettings: PlayerSettings = PlayerSettings(),
     scrollVertical: Boolean = false,
 ) {
     val p = RcTheme.palette
@@ -361,8 +426,6 @@ private fun PlayerVideoSurface(
     val zoomScale by vm.zoomScale.collectAsStateWithLifecycle()
     val panOffset by vm.panOffset.collectAsStateWithLifecycle()
     val sessionBrightness by vm.sessionBrightness.collectAsStateWithLifecycle()
-    val gestureSettings = remember(gesturesEnabled) { PlayerSettings(gesturesEnabled = gesturesEnabled) }
-
     LaunchedEffect(hint) {
         val shown = hint ?: return@LaunchedEffect
         delay(1_250)
@@ -372,7 +435,7 @@ private fun PlayerVideoSurface(
     Box(Modifier.fillMaxSize()) {
         Video(exoPlayer, state.playback.resizeMode, state.subtitleStyle, zoomScale, panOffset.first, panOffset.second)
         PlayerGestureOverlay(
-            enabled = gesturesEnabled && !locked && !drawer && !panelOpen,
+            enabled = gestureSettings.gesturesEnabled && !locked && !drawer && !panelOpen,
             settings = gestureSettings,
             durationMs = state.playback.durationMs,
             currentPositionProvider = { vm.positionMs.value },
@@ -677,12 +740,14 @@ private fun Landscape(
     setPerksOpen: (Boolean) -> Unit,
     modifier: Modifier,
     onEnterPip: (() -> Unit)?,
-    gesturesEnabled: Boolean,
+    gestureSettings: PlayerSettings,
     scrollVertical: Boolean,
     onFlipScrollAxis: () -> Unit,
 ) {
     ImmersiveBars()
     val p = RcTheme.palette
+    val density = LocalDensity.current.density
+    val style = RcTheme.style
     val playback = state.playback
     var visible by remember { mutableStateOf(true) }
     val picking = picker != null
@@ -751,7 +816,7 @@ private fun Landscape(
             locked = locked,
             drawer = drawer,
             panelOpen = picking,
-            gesturesEnabled = gesturesEnabled,
+            gestureSettings = gestureSettings,
             scrollVertical = scrollVertical,
             onSingleTap = {
                 when {
@@ -762,18 +827,32 @@ private fun Landscape(
                 }
             },
         )
-        if (!locked && visible && !picking) {
-            Column(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(
+        AnimatedVisibility(
+            visible = !locked && visible && !picking,
+            modifier = Modifier.fillMaxSize(),
+            enter = fadeIn(tween(style.transitionDurationMillis)) +
+                scaleIn(tween(style.transitionDurationMillis), initialScale = 0.985f),
+            exit = fadeOut(tween(style.transitionDurationMillis)) +
+                scaleOut(tween(style.transitionDurationMillis), targetScale = 0.99f),
+        ) {
+            val chromeRotationX by transition.animateFloat(
+                transitionSpec = { tween(style.transitionDurationMillis) },
+                label = "cinema HUD tilt",
+            ) { shown -> if (shown == EnterExitState.Visible) 0f else -1.5f }
+            Column(Modifier.fillMaxSize().graphicsLayer {
+                rotationX = chromeRotationX
+                cameraDistance = 30f * density
+            }.background(Brush.verticalGradient(listOf(
                 Color.Black.copy(alpha = .72f), Color.Transparent, Color.Black.copy(alpha = .84f),
             ))).displayCutoutPadding().padding(horizontal = 12.dp, vertical = 6.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                     Action(Icons.AutoMirrored.Filled.ArrowBack, "Back", back)
                     Title(playback, Modifier.weight(1f), wide = true)
-                    Pill(playback.hdrUiState.statusBadge)
                     if (playback.activeAiModelId != null || playback.aiErrorMessage != null) {
                         Pill(playback.aiStatusBadge)
+                    } else if (playback.hdrUiState.statusBadge != "SDR VIDEO") {
+                        Pill(playback.hdrUiState.statusBadge)
                     }
-                    if (playback.isNextPrefetched) Pill("PREFETCHED NEXT")
                     onEnterPip?.let { Action(Icons.Default.PictureInPictureAlt, "Picture in picture", it) }
                     Action(Icons.Default.Lock, "Lock controls", { changeTray(false); vm.toggleControlsLock() })
                     Action(Icons.Default.FullscreenExit, "Portrait", rotate)
@@ -788,10 +867,29 @@ private fun Landscape(
         // Retain the outgoing content until the slide-out finishes.
         var lastPicker by remember { mutableStateOf(picker) }
         if (picker != null) SideEffect { lastPicker = picker }
-        AnimatedVisibility(picking, Modifier.align(Alignment.CenterEnd),
-            enter = slideInHorizontally { it }, exit = slideOutHorizontally { it }) {
+        AnimatedVisibility(
+            picking,
+            Modifier.align(Alignment.CenterEnd),
+            enter = slideInHorizontally(tween(style.transitionDurationMillis)) { it / 12 } +
+                fadeIn(tween(style.transitionDurationMillis)) +
+                scaleIn(tween(style.transitionDurationMillis), initialScale = 0.975f),
+            exit = slideOutHorizontally(tween(style.transitionDurationMillis)) { it / 12 } +
+                fadeOut(tween(style.transitionDurationMillis)) +
+                scaleOut(tween(style.transitionDurationMillis), targetScale = 0.985f),
+        ) {
+            val panelRotation by transition.animateFloat(
+                transitionSpec = { tween(style.transitionDurationMillis) },
+                label = "landscape panel depth turn",
+            ) { visible -> if (visible == EnterExitState.Visible) 0f else -3f }
             val width = 336.dp
-            (picker ?: lastPicker)?.let { panel(it, Modifier.width(width).fillMaxHeight()) }
+            Box(
+                Modifier.width(width).fillMaxHeight().graphicsLayer {
+                    rotationY = panelRotation
+                    cameraDistance = 28f * density
+                },
+            ) {
+                (picker ?: lastPicker)?.let { panel(it, Modifier.fillMaxSize()) }
+            }
         }
         if (playback.comparisonMode != ComparisonMode.OFF && !locked && !picking) {
             ComparisonStrip(
@@ -806,17 +904,36 @@ private fun Landscape(
             Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = .3f))
                 .pointerInput(Unit) { detectTapGestures { vm.toggleQueueDrawer() } })
         }
-        AnimatedVisibility(drawer, Modifier.align(Alignment.CenterEnd),
-            enter = slideInHorizontally { it }, exit = slideOutHorizontally { it }) {
+        AnimatedVisibility(
+            drawer,
+            Modifier.align(Alignment.CenterEnd),
+            enter = slideInHorizontally(tween(style.transitionDurationMillis)) { it / 10 } +
+                fadeIn(tween(style.transitionDurationMillis)) +
+                scaleIn(tween(style.transitionDurationMillis), initialScale = 0.97f),
+            exit = slideOutHorizontally(tween(style.transitionDurationMillis)) { it / 10 } +
+                fadeOut(tween(style.transitionDurationMillis)) +
+                scaleOut(tween(style.transitionDurationMillis), targetScale = 0.985f),
+        ) {
+            val drawerRotation by transition.animateFloat(
+                transitionSpec = { tween(style.transitionDurationMillis) },
+                label = "playlist depth turn",
+            ) { visible -> if (visible == EnterExitState.Visible) 0f else -2.5f }
             val drawerWidth = rememberDeviceLayoutProfile().landscapeQueueDrawerWidth
-            Column(Modifier.fillMaxHeight().width(drawerWidth).background(p.card.copy(alpha = .97f))
-                .displayCutoutPadding().padding(horizontal = 12.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    QueueHeading("Playlist", state.queue.items.size, Modifier.weight(1f))
-                    Action(Icons.Default.Close, "Close playlist", vm::toggleQueueDrawer)
-                }
-                LazyColumn(state = rememberLazyListState(state.queue.currentIndex.coerceAtLeast(0))) {
-                    queueRows(state, vm, upcomingFirst = false)
+            Box(
+                Modifier.fillMaxHeight().width(drawerWidth).graphicsLayer {
+                    rotationY = drawerRotation
+                    cameraDistance = 28f * density
+                },
+            ) {
+                Column(Modifier.fillMaxSize().background(p.card.copy(alpha = .97f))
+                    .displayCutoutPadding().padding(horizontal = 12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        QueueHeading("Playlist", state.queue.items.size, Modifier.weight(1f))
+                        Action(Icons.Default.Close, "Close playlist", vm::toggleQueueDrawer)
+                    }
+                    LazyColumn(state = rememberLazyListState(state.queue.currentIndex.coerceAtLeast(0))) {
+                        queueRows(state, vm, upcomingFirst = false)
+                    }
                 }
             }
         }
@@ -1163,16 +1280,19 @@ private fun Tools(
             playback.eqPreset != EqPreset.FLAT || playback.audioDelayMs != 0),
         PlayerTool("subs", "Subs", Icons.Default.Subtitles,
             playback.subtitleTracks.any { it.selected } || playback.externalSubtitleUri != null),
+        PlayerTool("compare", "Compare", Icons.Default.CompareArrows, playback.comparisonMode != ComparisonMode.OFF),
+        PlayerTool("more", "More", Icons.Default.MoreVert, overflowExpanded),
+    )
+    val overflowTools = listOf(
         PlayerTool("resize", "Resize", Icons.Default.AspectRatio, playback.resizeMode != ResizeMode.FIT),
         PlayerTool("picture", "Picture", Icons.Default.Tune,
             playback.vividEnabled || playback.sharpenEnabled || playback.upscaleEnabled),
         PlayerTool("ai", "AI", Icons.Default.AutoAwesome, playback.activeAiModelId != null),
-        PlayerTool("compare", "Compare", Icons.Default.CompareArrows, playback.comparisonMode != ComparisonMode.OFF),
         PlayerTool("queue", "Queue", Icons.Default.Queue, state.isQueueDrawerOpen),
-        PlayerTool("more", "More", Icons.Default.MoreVert),
     )
     FloatingPlayerToolbar(
         tools = tools,
+        overflowTools = overflowTools,
         onToolSelected = { id ->
             when (id) {
                 "resize" -> vm.cycleResizeMode()
@@ -1185,7 +1305,6 @@ private fun Tools(
                     setPerksOpen(false)
                     vm.toggleQueueDrawer()
                 }
-                "more" -> pick(Picker.PICTURE)
                 else -> pick(Picker.valueOf(id.uppercase(Locale.ROOT)))
             }
         },
@@ -1334,7 +1453,7 @@ private fun LivePanel(
                             FilterChip(selected = state.sleepTimerRemainingSec == null && !state.sleepTimerEndOfVideo,
                                 onClick = { vm.setSleepTimerMinutes(null) }, label = { Text("Off") })
                             listOf(15, 30, 45, 60).forEach { minutes ->
-                                FilterChip(selected = state.sleepTimerRemainingSec == minutes * 60,
+                                FilterChip(selected = state.sleepTimerDurationMinutes == minutes,
                                     onClick = { vm.setSleepTimerMinutes(minutes) }, label = { Text("$minutes min") })
                             }
                             FilterChip(selected = state.sleepTimerEndOfVideo, onClick = vm::setSleepTimerEndOfVideo,
@@ -1760,7 +1879,7 @@ private fun LivePanel(
                             vm.setSleepTimerMinutes(null)
                         }
                         listOf(15, 30, 45, 60).forEach { minutes ->
-                            Option("$minutes min", state.sleepTimerRemainingSec == minutes * 60) {
+                            Option("$minutes min", state.sleepTimerDurationMinutes == minutes) {
                                 vm.setSleepTimerMinutes(minutes)
                             }
                         }

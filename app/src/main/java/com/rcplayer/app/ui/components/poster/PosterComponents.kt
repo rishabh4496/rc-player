@@ -1,12 +1,17 @@
 package com.rcplayer.app.ui.components.poster
 
 import android.graphics.BitmapFactory
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -47,8 +52,10 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -59,6 +66,7 @@ import coil3.request.ImageRequest
 import coil3.request.crossfade
 import coil3.video.videoFrameMillis
 import com.rcplayer.app.core.contracts.RcTheme
+import com.rcplayer.app.core.contracts.styleSurfaceBrush
 import com.rcplayer.app.core.model.MediaSourceType
 import com.rcplayer.app.core.model.VideoItem
 import com.rcplayer.app.ui.components.rcFocusableRing
@@ -96,14 +104,37 @@ fun PosterCard(
     val style = RcTheme.style
     val shape = RoundedCornerShape(style.cardCornerRadius)
     val clampedProgress = progress?.coerceIn(0f, 1f)
+    val density = LocalDensity.current.density
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (isPressed) 0.975f else 1f,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "poster spatial press scale",
+    )
+    val pressTilt by animateFloatAsState(
+        targetValue = if (isPressed) style.pressTiltDegrees else 0f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium),
+        label = "poster spatial press tilt",
+    )
 
     Column(
         modifier = modifier
+            .graphicsLayer {
+                scaleX = pressScale
+                scaleY = pressScale
+                rotationY = pressTilt
+                rotationX = -pressTilt * 0.28f
+                cameraDistance = 28f * density
+                shadowElevation = style.cardElevation.value * density * if (isPressed) 1.35f else 1f
+            }
             .rcFocusableRing(style.cardCornerRadius, addFocusable = false)
             .clip(shape)
-            .background(palette.card.copy(alpha = style.cardAlpha))
+            .background(styleSurfaceBrush(style, palette))
             .border(BorderStroke(style.cardBorderWidth, palette.border), shape)
             .combinedClickable(
+                interactionSource = interactionSource,
+                indication = null,
                 role = Role.Button,
                 onClickLabel = "Play $title",
                 onLongClickLabel = "Add $title to queue",

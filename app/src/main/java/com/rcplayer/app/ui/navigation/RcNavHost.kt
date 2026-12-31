@@ -1,6 +1,16 @@
 package com.rcplayer.app.ui.navigation
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,10 +31,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.exoplayer.ExoPlayer
 import com.rcplayer.app.core.contracts.RcTheme
+import com.rcplayer.app.core.contracts.styleSurfaceBrush
 import com.rcplayer.app.core.model.NetworkHostProfile
 import com.rcplayer.app.platform.RcShortcutsManager
 import com.rcplayer.app.ui.adaptive.rememberDeviceLayoutProfile
@@ -149,9 +161,9 @@ fun RcNavHost(
     val p = RcTheme.palette
     val layout = rememberDeviceLayoutProfile()
 
-    val tabContent: @Composable (Modifier) -> Unit = { contentModifier ->
-        saveableStateHolder.SaveableStateProvider(key = selectedTab.name) {
-            when (selectedTab) {
+    val tabContent: @Composable (RcDestination, Modifier) -> Unit = { destination, contentModifier ->
+        saveableStateHolder.SaveableStateProvider(key = destination.name) {
+            when (destination) {
                 RcDestination.LIBRARY -> HomeLibraryScreen(
                     viewModel = libraryViewModel,
                     onPickLocalFiles = onPickLocalFiles,
@@ -215,10 +227,43 @@ fun RcNavHost(
             }
         }
     }
+    val style = RcTheme.style
+    val density = LocalDensity.current.density
+    val animatedTabContent: @Composable (Modifier) -> Unit = { contentModifier ->
+        AnimatedContent(
+            targetState = selectedTab,
+            transitionSpec = {
+                val direction = if (targetState.ordinal >= initialState.ordinal) 1 else -1
+                val duration = style.transitionDurationMillis
+                (
+                    slideInHorizontally(tween(duration)) { width -> direction * width / 12 } +
+                        fadeIn(tween(duration)) + scaleIn(tween(duration), initialScale = 0.975f)
+                    ) togetherWith (
+                    slideOutHorizontally(tween(duration)) { width -> -direction * width / 12 } +
+                        fadeOut(tween(duration)) + scaleOut(tween(duration), targetScale = 0.985f)
+                    )
+            },
+            label = "RC spatial tab transition",
+        ) { destination ->
+            val rotationY by animateFloatAsState(
+                targetValue = if (destination == selectedTab) 0f else -2.25f,
+                animationSpec = tween(style.transitionDurationMillis),
+                label = "RC tab depth turn",
+            )
+            Box(
+                Modifier.fillMaxSize().graphicsLayer {
+                    this.rotationY = rotationY
+                    cameraDistance = 28f * density
+                },
+            ) {
+                tabContent(destination, Modifier.fillMaxSize())
+            }
+        }
+    }
 
     val canvasModifier = modifier
         .fillMaxSize()
-        .background(Brush.verticalGradient(listOf(p.canvasStart, p.canvasEnd)))
+        .background(styleSurfaceBrush(style, p))
 
     if (layout.useNavigationRail) {
         Row(canvasModifier) {
@@ -239,7 +284,7 @@ fun RcNavHost(
                         ),
                     ),
             ) {
-                tabContent(Modifier.fillMaxSize())
+                animatedTabContent(Modifier.fillMaxSize())
             }
         }
     } else {
@@ -254,7 +299,7 @@ fun RcNavHost(
                         ),
                     ),
             ) {
-                tabContent(Modifier.fillMaxSize())
+                animatedTabContent(Modifier.fillMaxSize())
             }
             RcBottomNavBar(
                 selected = selectedTab,

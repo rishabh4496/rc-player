@@ -65,9 +65,11 @@ object PlayerGestureMath {
         width: Float,
         sensitivity: GestureSensitivity,
         durationMs: Long,
+        fineScrubFraction: Float = 0f,
     ): Long {
         if (width <= 0f || durationMs <= 0L) return 0L
-        val delta = (dx / width) * sensitivity.sweepDurationMs
+        val precisionScale = 1f - 0.9f * fineScrubFraction.coerceIn(0f, 1f)
+        val delta = (dx / width) * sensitivity.sweepDurationMs * precisionScale
         return delta.coerceIn(-durationMs.toFloat(), durationMs.toFloat()).toLong()
     }
 
@@ -77,9 +79,10 @@ object PlayerGestureMath {
         width: Float,
         sensitivity: GestureSensitivity,
         durationMs: Long,
+        fineScrubFraction: Float = 0f,
     ): Long {
         if (durationMs <= 0L) return startPositionMs.coerceAtLeast(0L)
-        return (startPositionMs + horizontalSeekDeltaMs(dx, width, sensitivity, durationMs))
+        return (startPositionMs + horizontalSeekDeltaMs(dx, width, sensitivity, durationMs, fineScrubFraction))
             .coerceIn(0L, durationMs)
     }
 

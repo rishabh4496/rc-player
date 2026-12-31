@@ -1,27 +1,33 @@
 package com.rcplayer.app.ui.components.toolbar
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -36,55 +42,95 @@ data class PlayerTool(
     val selected: Boolean = false,
 )
 
-/** A compact, horizontally scrollable dock with a full 48 dp hit target per action. */
+/** A compact player dock with an overflow menu for secondary actions. */
 @Composable
 fun FloatingPlayerToolbar(
     tools: List<PlayerTool>,
+    overflowTools: List<PlayerTool>,
     onToolSelected: (String) -> Unit,
     overflowExpanded: Boolean,
     onOverflowExpandedChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
-    toolWidth: Dp = 64.dp,
     spacing: Dp = 2.dp,
 ) {
     if (tools.isEmpty()) return
     val palette = RcTheme.palette
+    val style = RcTheme.style
+    val density = LocalDensity.current.density
     Surface(
         modifier = modifier,
-        shape = RoundedCornerShape(22.dp),
-        color = Color(0xFF0D0F14).copy(alpha = .94f),
+        shape = RoundedCornerShape(style.cardCornerRadius),
+        color = Color(0xFF0D0F14).copy(alpha = style.cardAlpha.coerceIn(0.78f, 0.98f)),
         contentColor = palette.textPrimary,
-        border = BorderStroke(1.dp, palette.border.copy(alpha = .72f)),
+        border = BorderStroke(style.cardBorderWidth, palette.border.copy(alpha = style.borderHighlightAlpha.coerceIn(0.22f, 0.72f))),
+        shadowElevation = style.cardElevation,
     ) {
         Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
-                .selectableGroup().padding(horizontal = 4.dp, vertical = 3.dp),
+            Modifier.fillMaxWidth().selectableGroup().padding(horizontal = 4.dp, vertical = 3.dp),
             horizontalArrangement = Arrangement.spacedBy(spacing),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             tools.forEach { tool ->
                 val color = if (tool.selected) palette.accent else palette.textMuted
-                Column(
-                    Modifier.widthInAtLeast(toolWidth).heightIn(min = 48.dp)
-                        .selectable(tool.selected, role = Role.Button) { onToolSelected(tool.id) }
-                        .padding(horizontal = 4.dp, vertical = 3.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
-                ) {
-                    Icon(tool.icon, contentDescription = tool.label, modifier = Modifier.size(20.dp), tint = color)
-                    Text(
-                        tool.label,
-                        color = color,
-                        fontSize = 9.sp,
-                        fontWeight = if (tool.selected) FontWeight.SemiBold else FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                val scale by animateFloatAsState(
+                    targetValue = if (tool.selected) 1.045f else 1f,
+                    animationSpec = tween(style.transitionDurationMillis),
+                    label = "player tool scale",
+                )
+                val tilt by animateFloatAsState(
+                    targetValue = if (tool.selected) style.pressTiltDegrees * -0.35f else 0f,
+                    animationSpec = tween(style.transitionDurationMillis),
+                    label = "player tool depth tilt",
+                )
+                Box(Modifier.weight(1f)) {
+                    Column(
+                        Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                            .graphicsLayer {
+                                scaleX = scale
+                                scaleY = scale
+                                rotationY = tilt
+                                cameraDistance = 24f * density
+                            }
+                            .selectable(tool.selected, role = Role.Button) {
+                                if (tool.id == "more" && overflowTools.isNotEmpty()) {
+                                    onOverflowExpandedChange(!overflowExpanded)
+                                } else {
+                                    onToolSelected(tool.id)
+                                }
+                            }
+                            .padding(horizontal = 2.dp, vertical = 3.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        Icon(tool.icon, contentDescription = tool.label, modifier = Modifier.size(19.dp), tint = color)
+                        Text(
+                            tool.label,
+                            color = color,
+                            fontSize = 9.sp,
+                            fontWeight = if (tool.selected) FontWeight.SemiBold else FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (tool.id == "more" && overflowTools.isNotEmpty()) {
+                        DropdownMenu(
+                            expanded = overflowExpanded,
+                            onDismissRequest = { onOverflowExpandedChange(false) },
+                        ) {
+                            overflowTools.forEach { overflowTool ->
+                                DropdownMenuItem(
+                                    text = { Text(overflowTool.label) },
+                                    leadingIcon = { Icon(overflowTool.icon, contentDescription = null) },
+                                    onClick = {
+                                        onOverflowExpandedChange(false)
+                                        onToolSelected(overflowTool.id)
+                                    },
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
     }
 }
-
-private fun Modifier.widthInAtLeast(width: Dp): Modifier =
-    this.then(Modifier.size(width = width, height = 48.dp))

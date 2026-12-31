@@ -18,6 +18,14 @@ enum class RcUiStyle(
     CYBER_HUD("Cyber HUD", "Sharp telemetry bevels & compact grid"),
     CINEMA_THEATER("Cinema Theater", "Poster-first wide cards & deep vignette"),
     MINIMAL_CLEAN("Minimal Clean", "Quiet matte surfaces & refined spacing"),
+    PRISMATIC("Prismatic", "Chromatic edge light & refracted glass"),
+    NEBULA_DEPTH("Nebula Depth", "Layered midnight color & spatial glow"),
+    TITANIUM_CONSOLE("Titanium", "Brushed metal surfaces & inset controls"),
+    ANALOG_REEL("Analog Reel", "Film-frame borders & tactile transport"),
+    HOLOGRAM("Hologram", "Floating translucent chrome & split light"),
+    THERMAL_WAVE("Thermal Wave", "Warm spectral accents & heat-map surfaces"),
+    MONOLITH("Monolith", "Architectural slabs & deliberate contrast"),
+    SYNTHWAVE("Synthwave", "Night-grid color & horizon glow"),
 }
 
 enum class OrientationPreference(val label: String) {

@@ -338,15 +338,18 @@ class PlayerViewModelTest {
 
         vm.setSleepTimerMinutes(1)
         assertEquals(60, vm.uiState.value.sleepTimerRemainingSec)
+        assertEquals(1, vm.uiState.value.sleepTimerDurationMinutes)
         advanceTimeBy(59_000)
         runCurrent()
         assertEquals(1, vm.uiState.value.sleepTimerRemainingSec)
+        assertEquals(1, vm.uiState.value.sleepTimerDurationMinutes)
         assertTrue(engine.stateFlow.value.isPlaying)
 
         advanceTimeBy(1_000)
         runCurrent()
         assertFalse(engine.stateFlow.value.isPlaying)
         assertNull(vm.uiState.value.sleepTimerRemainingSec)
+        assertNull(vm.uiState.value.sleepTimerDurationMinutes)
     }
 
     @Test fun speedBoostSetsDoubleSpeedAndRestoresPreviousSpeed() = runTest {

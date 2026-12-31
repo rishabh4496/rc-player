@@ -2,7 +2,7 @@
 
 Native Android video player built with **Kotlin**, **Jetpack Compose**, **AndroidX Media3 (`ExoPlayer` + `media3-effect`)**, **SMBJ**, **Commons Net**, and **JSch**.
 
-## Features (`v0.5.1-beta15`)
+## Features (`v0.6.0-beta2`)
 
 - **5-Tab Sleek Navigation Dock (`Home | Favorites | Network | Recent | Settings`):**
   - **Favorites Tab:** Dedicated home for starred local devices, pinned network folders, one-tap **Check IP** / **New Tab**, and compact **Share This Device on Wi-Fi** server.
@@ -14,15 +14,15 @@ Native Android video player built with **Kotlin**, **Jetpack Compose**, **Androi
   - **Background Audio `MediaSessionService`:** Foreground `mediaPlayback` service with lock-screen & notification controls.
   - **5-Band Audio Equalizer + Audio Booster (+15 dB) + Spatial Audio Detection:** Presets (`Flat`, `Cinema`, `Voice`, `Bass`, `Night DRC`), 5-band sliders, `LoudnessEnhancer`, and Android 13+ Spatializer status.
   - **HW / HW+ / SW FFmpeg Decoder Selector:** Bundled `org.jellyfin.media3:media3-ffmpeg-decoder:1.8.0+1` (`libffmpegJNI.so`) for **AC-3, E-AC-3, DTS, TrueHD, and FLAC** audio decoding.
-  - **Pro Touch Gestures:** Left-side Brightness (auto-restored on exit), right-side Volume, horizontal Gesture Scrubbing, double-tap ±10s, hold-for-2.0× Speed Boost, and Pinch-to-Zoom (`Fit ↔ Zoom`).
+  - **Pro Touch Gestures:** Left-side Brightness (auto-restored on exit), right-side Volume, horizontal Gesture Scrubbing with lift-to-fine precision, double-tap ±10s, hold-for-2.0× Speed Boost, and Pinch-to-Zoom (`Fit ↔ Zoom`).
   - **Subtitle Power Pack:** Text color swatches, background opacity, edge outline, vertical offset, external `.srt`/`.vtt`/`.ass` picker, and opt-in online subtitle search & gzip download client.
   - **Sleep Timer, Repeat Mode, A-B Loop, Picture-in-Picture (`PiP`), and Media Stats (`i`).**
 - **Home Folder Tree View, Watched Badges & Next-Episode Auto-Detect:**
   - `Folders` / `List` toggle on Home, bottom watch-progress bars, green `✓` watched checkmarks, and automatic `S01E01 → S01E02` sequential episode queuing.
-- **6 Themes (Including Android 12+ Material You Dynamic) × 5 Layout Styles + Android TV D-Pad Support:**
-  - Live interactive preview before applying (`Glassmorphism`, `AMOLED Dark`, `Cyber HUD`, `Cinema Theater`, `Minimal Clean` × `Pulse`, `Aurora`, `Ember`, `OLED`, `Glacier`, `Dynamic`), Leanback TV banner + D-Pad focus rings, Predictive Back, and Dynamic Launcher Shortcuts.
+- **6 Themes (Including Android 12+ Material You Dynamic) × 13 Layout Styles + Android TV D-Pad Support:**
+  - Live interactive preview before applying (`Glassmorphism`, `AMOLED Dark`, `Cyber HUD`, `Cinema Theater`, `Minimal Clean`, `Prismatic`, `Nebula Depth`, `Titanium`, `Analog Reel`, `Hologram`, `Thermal Wave`, `Monolith`, `Synthwave` × `Pulse`, `Aurora`, `Ember`, `OLED`, `Glacier`, `Dynamic`), Leanback TV banner + D-Pad focus rings, Predictive Back, and Dynamic Launcher Shortcuts.
 - **All-in-One UI Style & Theme Studio (Live Interactive Preview Before Applying):**
-  - 5 distinct layout styles — **Glassmorphism**, **AMOLED Dark** (`#000000`), **Cyber HUD**, **Cinema Theater**, and **Minimal Clean** — paired with 5 color themes (**Pulse**, **Aurora**, **Ember**, **OLED**, **Glacier**).
+  - 13 distinct layout styles — **Glassmorphism**, **AMOLED Dark** (`#000000`), **Cyber HUD**, **Cinema Theater**, **Minimal Clean**, **Prismatic**, **Nebula Depth**, **Titanium**, **Analog Reel**, **Hologram**, **Thermal Wave**, **Monolith**, and **Synthwave** — paired with 6 color themes (**Pulse**, **Aurora**, **Ember**, **OLED**, **Glacier**, **Dynamic**).
   - Preview any Style + Theme combination live inside Settings before tapping **Apply Style**.
   - Futuristic hexagonal prism **RC Player** brand logo & adaptive Android launcher icon.
 - **Permanent Always On / Always Off Locks (Zero-Lag Track Switching):**
