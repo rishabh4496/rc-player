@@ -1,6 +1,6 @@
 # AI model playback compatibility
 
-RC Player applies enhancement to decoded SDR video frames through a Media3 OpenGL ES 3.0 fragment-effect chain. A model is marked available only when its source format is supported by an implemented renderer and its artifacts pass the catalog's size and SHA-256 checks.
+RC Player applies enhancement to decoded SDR video frames through a Media3 OpenGL ES 3.0 fragment-effect chain. The catalog lists only model formats handled by an implemented renderer. An installed model is marked available after its artifacts pass the catalog's size and SHA-256 checks; shader sources are parsed when selected.
 
 ## Implemented
 
