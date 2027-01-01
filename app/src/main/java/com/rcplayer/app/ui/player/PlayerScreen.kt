@@ -163,7 +163,30 @@ fun PlayerScreen(
         val initial = viewModel.uiState.value
         initial.copy(playback = initial.playback.copy(positionMs = 0L))
     }
-    val state by nonTickUiState.collectAsStateWithLifecycle(initialValue = initialUiState)
+    val localState by nonTickUiState.collectAsStateWithLifecycle(initialValue = initialUiState)
+    val castState by viewModel.castState.collectAsStateWithLifecycle()
+    val state = if (castState.isCasting) localState.copy(
+        playback = localState.playback.copy(
+            isPlaying = castState.isPlaying,
+            positionMs = castState.positionMs,
+            durationMs = castState.durationMs.takeIf { it > 0 } ?: localState.playback.durationMs,
+        ),
+    ) else localState
+    var showCastPicker by remember { mutableStateOf(false) }
+    DisposableEffect(viewModel) {
+        onDispose { viewModel.stopCasting() }
+    }
+    LaunchedEffect(castState.isCasting) {
+        if (castState.isCasting) showCastPicker = false
+    }
+    if (showCastPicker) {
+        CastDevicePickerDialog(
+            state = castState,
+            onDismiss = { showCastPicker = false },
+            onScan = viewModel::scanCastDevices,
+            onSelect = viewModel::castTo,
+        )
+    }
     val layout = rememberDeviceLayoutProfile()
     val foldDecision = rememberFoldPlayerLayoutDecision()
     val wide = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
@@ -210,6 +233,7 @@ fun PlayerScreen(
             onBack = onBack,
             onRequestToggleOrientation = onRequestToggleOrientation,
             onEnterPip = onEnterPip,
+            onOpenCast = { showCastPicker = true; viewModel.scanCastDevices() },
             picker = picker,
             showPicker = showPicker,
             panel = panel,
@@ -227,6 +251,7 @@ fun PlayerScreen(
     } else if (wide) {
         Landscape(state, viewModel, exoPlayer, persistentPlayerView, onBack, onRequestToggleOrientation,
             picker, showPicker, closePicker, panel, perksOpen, { perksOpen = it }, modifier, onEnterPip,
+            { showCastPicker = true; viewModel.scanCastDevices() }, castState,
             state.gestureSettings, comparisonScrollVertical, {
                 comparisonScrollVertical = !comparisonScrollVertical
                 viewModel.toggleComparisonScrollAxis()
@@ -331,8 +356,10 @@ fun PlayerScreen(
                 Action(Icons.AutoMirrored.Filled.ArrowBack, "Back", onBack)
                 Text("Now Playing", Modifier.weight(1f), p.textPrimary, fontWeight = FontWeight.Bold)
                 onEnterPip?.let { Action(Icons.Default.PictureInPictureAlt, "Picture in picture", it) }
+                CastAction { showCastPicker = true; viewModel.scanCastDevices() }
                 Action(Icons.Default.Fullscreen, "Landscape", onRequestToggleOrientation)
             }
+            CastControlBar(castState, viewModel::toggleCastPlayback, viewModel::seekCastTo, viewModel::stopCasting)
             val padding = layout.contentHorizontalPadding
             Row(Modifier.fillMaxWidth().weight(1f).padding(horizontal = if (sideBySide) padding else 0.dp),
                 horizontalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -895,6 +922,8 @@ private fun Landscape(
     setPerksOpen: (Boolean) -> Unit,
     modifier: Modifier,
     onEnterPip: (() -> Unit)?,
+    onOpenCast: () -> Unit,
+    castState: com.rcplayer.app.data.network.cast.DlnaCastState,
     gestureSettings: PlayerSettings,
     scrollVertical: Boolean,
     onFlipScrollAxis: () -> Unit,
@@ -1010,9 +1039,11 @@ private fun Landscape(
                         Pill(playback.hdrUiState.statusBadge)
                     }
                     onEnterPip?.let { Action(Icons.Default.PictureInPictureAlt, "Picture in picture", it) }
+                    CastAction(onOpenCast)
                     Action(Icons.Default.Lock, "Lock controls", { changeTray(false); vm.toggleControlsLock() })
                     Action(Icons.Default.FullscreenExit, "Portrait", rotate)
                 }
+                CastControlBar(castState, vm::toggleCastPlayback, vm::seekCastTo, vm::stopCasting)
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     if (playback.errorMessage == null) Transport(state, vm, playFocusRequester)
                 }

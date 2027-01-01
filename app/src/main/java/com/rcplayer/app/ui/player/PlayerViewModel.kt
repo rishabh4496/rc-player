@@ -2,6 +2,9 @@ package com.rcplayer.app.ui.player
 
 import com.rcplayer.app.core.contracts.*
 import com.rcplayer.app.core.model.*
+import com.rcplayer.app.data.network.cast.DlnaCastController
+import com.rcplayer.app.data.network.cast.DlnaCastState
+import com.rcplayer.app.data.network.cast.DlnaRenderer
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 
@@ -40,6 +43,7 @@ class PlayerViewModel(
     private val scope: CoroutineScope,
     private val aiModelManager: AiModelManager? = null,
     private val onlineSubtitleService: OnlineSubtitleSearchService? = null,
+    private val castController: DlnaCastController? = null,
 ) {
     companion object {
         val speeds = listOf(.5f, .75f, 1f, 1.25f, 1.5f, 2f)
@@ -47,7 +51,11 @@ class PlayerViewModel(
 
     private val state = MutableStateFlow(PlayerUiState(playbackEngine.stateFlow.value, playlistController.queueFlow.value))
     val uiState = state.asStateFlow()
-    val positionMs: StateFlow<Long> = playbackEngine.positionMsFlow
+    val castState: StateFlow<DlnaCastState> = castController?.state ?: MutableStateFlow(DlnaCastState())
+    /** Where playback is: the TV's position while casting, otherwise the phone's. */
+    val positionMs: StateFlow<Long> = if (castController == null) playbackEngine.positionMsFlow else
+        combine(playbackEngine.positionMsFlow, castState) { local, cast -> if (cast.isCasting) cast.positionMs else local }
+            .stateIn(scope, SharingStarted.Eagerly, playbackEngine.positionMsFlow.value)
     private val sessionBrightnessState = MutableStateFlow<Float?>(null)
     val sessionBrightness: StateFlow<Float?> = sessionBrightnessState.asStateFlow()
     private val zoomScaleState = MutableStateFlow(1f)
@@ -106,6 +114,18 @@ class PlayerViewModel(
                 }
             }
         }
+        scope.launch {
+            var onTv: DlnaCastState? = null
+            castState.collect { cast ->
+                if (cast.isCasting && !cast.isConnecting) {
+                    onTv = cast
+                } else if (!cast.isCasting && !cast.isConnecting) {
+                    onTv?.let(::continueOnPhone)
+                    onTv = null
+                }
+            }
+        }
+        scope.launch { playbackEngine.stateFlow.collect(::keepPlaybackOnTv) }
         val modelsSource = aiModelManager?.modelsFlow ?: MutableStateFlow(emptyList())
         scope.launch {
             combine(settingsStore.settingsFlow, modelsSource) { settings, models ->
@@ -178,26 +198,69 @@ class PlayerViewModel(
         null
     }
 
-    fun togglePlayPause() = playbackEngine.playPause()
-    fun seekTo(positionMs: Long) = playbackEngine.seekTo(positionMs)
-    fun seekBy(deltaMs: Long) = playbackEngine.seekBy(deltaMs)
+    fun togglePlayPause() {
+        if (castState.value.isCasting) castController?.togglePlayback() else playbackEngine.playPause()
+    }
+    fun seekTo(positionMs: Long) {
+        if (castState.value.isCasting) castController?.seekTo(positionMs) else playbackEngine.seekTo(positionMs)
+    }
+    fun seekBy(deltaMs: Long) {
+        if (castState.value.isCasting) castController?.seekTo(castState.value.positionMs + deltaMs)
+        else playbackEngine.seekBy(deltaMs)
+    }
+
+    fun scanCastDevices() = castController?.scan()
+
+    fun castTo(renderer: DlnaRenderer) {
+        val playback = playbackEngine.stateFlow.value
+        val video = playback.currentItem ?: return
+        playbackEngine.pause()
+        castController?.cast(renderer, video, playbackEngine.positionMsFlow.value, playback.externalSubtitleUri)
+    }
+
+    /** While casting the TV is the screen: a new queue item goes to it and the phone stays silent. */
+    private fun keepPlaybackOnTv(playback: PlaybackState) {
+        val cast = castState.value
+        if (!cast.isCasting && !cast.isConnecting) return
+        val renderer = cast.renderer ?: return
+        val video = playback.currentItem ?: return
+        if (video.id != cast.itemId) {
+            playbackEngine.pause()
+            castController?.cast(renderer, video, playback.positionMs, playback.externalSubtitleUri)
+        } else if (playback.isPlaying) {
+            playbackEngine.pause()
+        }
+    }
+
+    private fun continueOnPhone(cast: DlnaCastState) {
+        if (playbackEngine.stateFlow.value.currentItem?.id != cast.itemId) return
+        // A position at the very end would only finish the video again.
+        if (cast.positionMs > 0 && (cast.durationMs <= 0 || cast.positionMs < cast.durationMs - 5_000)) {
+            playbackEngine.seekTo(cast.positionMs)
+        }
+    }
+
+    fun toggleCastPlayback() = castController?.togglePlayback()
+    fun seekCastTo(positionMs: Long) = castController?.seekTo(positionMs)
+    fun stopCasting() = castController?.stop()
 
     fun onScrubPreview(positionMs: Long) {
         updateScrub(positionMs)
     }
 
     fun beginScrub() {
-        playbackEngine.beginScrub()
-        state.update { it.copy(scrubPositionMs = it.playback.positionMs, scrubPreviewBytes = null) }
+        val castPosition = castState.value.takeIf { it.isCasting }?.positionMs
+        if (castPosition == null) playbackEngine.beginScrub()
+        state.update { it.copy(scrubPositionMs = castPosition ?: it.playback.positionMs, scrubPreviewBytes = null) }
     }
 
     fun updateScrub(positionMs: Long) {
-        playbackEngine.updateScrub(positionMs)
+        if (!castState.value.isCasting) playbackEngine.updateScrub(positionMs)
         state.update { it.copy(scrubPositionMs = positionMs.coerceAtLeast(0L)) }
     }
 
     fun cancelScrub() {
-        playbackEngine.cancelScrub()
+        if (!castState.value.isCasting) playbackEngine.cancelScrub()
         state.update { it.copy(scrubPositionMs = null, scrubPreviewBytes = null) }
     }
 
@@ -206,7 +269,7 @@ class PlayerViewModel(
     }
 
     fun finishScrub(positionMs: Long) {
-        playbackEngine.endScrub(positionMs)
+        if (castState.value.isCasting) castController?.seekTo(positionMs) else playbackEngine.endScrub(positionMs)
         state.update { it.copy(scrubPositionMs = null, scrubPreviewBytes = null) }
     }
 

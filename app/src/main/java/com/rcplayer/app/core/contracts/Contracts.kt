@@ -129,6 +129,8 @@ interface PlaybackEngine {
     fun next()
     fun previous()
     fun selectQueueIndex(index: Int)
+    /** Pauses, and does nothing if already paused; [playPause] would resume instead. */
+    fun pause() { if (stateFlow.value.isPlaying) playPause() }
     fun setSpeed(speed: Float)
     fun setResizeMode(mode: ResizeMode)
     fun selectAudioTrack(option: TrackOption)

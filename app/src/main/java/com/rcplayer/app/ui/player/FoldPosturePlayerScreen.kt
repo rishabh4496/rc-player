@@ -22,6 +22,7 @@ import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -29,6 +30,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import com.rcplayer.app.core.contracts.RcTheme
@@ -49,6 +51,7 @@ internal fun FoldPosturePlayerScreen(
     onBack: () -> Unit,
     onRequestToggleOrientation: () -> Unit,
     onEnterPip: (() -> Unit)?,
+    onOpenCast: () -> Unit,
     picker: Picker?,
     showPicker: (Picker) -> Unit,
     panel: @Composable (Picker, Modifier) -> Unit,
@@ -58,6 +61,7 @@ internal fun FoldPosturePlayerScreen(
     modifier: Modifier = Modifier,
 ) {
     val palette = RcTheme.palette
+    val castState by viewModel.castState.collectAsStateWithLifecycle()
     FoldPlayerLayout(
         decision = decision,
         modifier = modifier.fillMaxSize().rcBackdrop().safeDrawingPadding(),
@@ -66,6 +70,7 @@ internal fun FoldPosturePlayerScreen(
                 Action(Icons.AutoMirrored.Filled.ArrowBack, "Back", onBack)
                 Text("Now Playing", Modifier.weight(1f), palette.textPrimary, fontWeight = FontWeight.Bold)
                 onEnterPip?.let { Action(Icons.Default.PictureInPictureAlt, "Picture in picture", it) }
+                CastAction(onOpenCast)
                 Action(Icons.Default.Fullscreen, "Landscape", onRequestToggleOrientation)
             }
         },
@@ -100,10 +105,12 @@ internal fun FoldPosturePlayerScreen(
                 }
             }
         },
-        details = { detailsModifier ->
+        details = { detailsModifier -> Column(detailsModifier) {
+            CastControlBar(castState, viewModel::toggleCastPlayback, viewModel::seekCastTo, viewModel::stopCasting)
+            val rest = Modifier.weight(1f).fillMaxWidth()
             if (state.isQueueDrawerOpen) {
                 Column(
-                    detailsModifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    rest.padding(horizontal = 12.dp, vertical = 8.dp)
                         .rcOverlaySurface(RcTheme.style.corner(16.dp), backing = 0.96f)
                         .padding(12.dp),
                 ) {
@@ -116,10 +123,10 @@ internal fun FoldPosturePlayerScreen(
                     }
                 }
             } else if (picker != null) {
-                panel(picker, detailsModifier)
+                panel(picker, rest)
             } else {
                 Column(
-                    detailsModifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    rest.padding(horizontal = 12.dp, vertical = 8.dp)
                         .verticalScroll(rememberScrollState()),
                 ) {
                     PortraitPlaybackControls(
@@ -161,6 +168,6 @@ internal fun FoldPosturePlayerScreen(
                     } ?: Text("No upcoming videos", color = palette.textMuted, fontSize = 12.sp)
                 }
             }
-        },
+        } },
     )
 }

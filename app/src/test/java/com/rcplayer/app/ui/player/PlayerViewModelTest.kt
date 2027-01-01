@@ -2,6 +2,10 @@ package com.rcplayer.app.ui.player
 
 import com.rcplayer.app.core.contracts.*
 import com.rcplayer.app.core.model.*
+import com.rcplayer.app.data.network.cast.DlnaCastController
+import com.rcplayer.app.data.network.cast.FakeRenderer
+import com.rcplayer.app.data.network.cast.awaitTrue
+import com.rcplayer.app.data.network.cast.localCastMediaServer
 import com.rcplayer.app.ui.lab.MemorySettings
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -17,7 +21,7 @@ import java.io.File
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class PlayerViewModelTest {
     private val videos = listOf("1", "2", "3").map {
-        VideoItem(it, it, "file:///$it", if (it == "1") MediaSourceType.SMB else MediaSourceType.LOCAL)
+        VideoItem(it, it, "file:///$it", if (it == "1") MediaSourceType.SMB else MediaSourceType.LOCAL, 60_000, 256)
     }
     private val memorySettings = MemorySettings()
     private val store = object : SettingsStore by memorySettings {
@@ -162,8 +166,69 @@ class PlayerViewModelTest {
         }
         override fun clear() = Unit
     }
-    private fun TestScope.player() = PlayerViewModel(engine, playlist, frames, store, backgroundScope)
-        .also { runCurrent() }
+    private fun TestScope.player(cast: DlnaCastController? = null) =
+        PlayerViewModel(engine, playlist, frames, store, backgroundScope, castController = cast)
+            .also { runCurrent() }
+
+    private fun TestScope.whileCasting(check: TestScope.(PlayerViewModel, FakeRenderer) -> Unit) {
+        FakeRenderer().use { tv ->
+            val cast = DlnaCastController({ listOf(tv.renderer) }, localCastMediaServer(), pollIntervalMs = 20)
+            try {
+                val vm = player(cast)
+                vm.castTo(tv.renderer)
+                awaitTrue("casting") { vm.castState.value.isCasting }
+                runCurrent()
+                check(vm, tv)
+            } finally {
+                cast.close()
+            }
+        }
+    }
+
+    @Test fun choosingAnotherVideoWhileCastingPlaysItOnTheTvNotThePhone() = runTest {
+        whileCasting { vm, tv ->
+            vm.playNext()
+            engine.stateFlow.value = engine.stateFlow.value.copy(isPlaying = true)
+            runCurrent()
+
+            awaitTrue("the second video on the TV") { tv.uris.size == 2 && !vm.castState.value.isConnecting }
+            assertEquals("2", vm.castState.value.itemId)
+            assertFalse(engine.stateFlow.value.isPlaying)
+        }
+    }
+
+    @Test fun playbackStartedOnThePhoneWhileCastingIsPaused() = runTest {
+        whileCasting { _, tv ->
+            engine.stateFlow.value = engine.stateFlow.value.copy(isPlaying = true)
+            runCurrent()
+
+            assertFalse(engine.stateFlow.value.isPlaying)
+            assertEquals(1, tv.uris.size)
+        }
+    }
+
+    @Test fun theSeekBarFollowsTheTvWhileCasting() = runTest {
+        whileCasting { vm, tv ->
+            tv.relTime = "00:00:42"
+            awaitTrue("the TV position") { vm.castState.value.positionMs == 42_000L }
+            runCurrent()
+
+            assertEquals(42_000L, vm.positionMs.value)
+        }
+    }
+
+    @Test fun stoppingTheCastLeavesThePhoneWhereTheTvGotTo() = runTest {
+        whileCasting { vm, tv ->
+            tv.relTime = "00:00:42"
+            awaitTrue("the TV position") { vm.castState.value.positionMs == 42_000L }
+            runCurrent()
+
+            vm.stopCasting()
+            runCurrent()
+
+            assertEquals(42_000L, engine.stateFlow.value.positionMs)
+        }
+    }
 
     @Test fun positionTicksDoNotEmitPlayerUiState() = runTest {
         val vm = player()

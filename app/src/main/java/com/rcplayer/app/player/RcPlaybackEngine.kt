@@ -1035,6 +1035,8 @@ class RcPlaybackEngine(
         }
     }
 
+    override fun pause() = runOnPlayerThread { exoPlayer.pause() }
+
     override fun seekTo(positionMs: Long) = runOnPlayerThread {
         seekToPlayerPosition(positionMs)
         publishPosition(positionMs)
