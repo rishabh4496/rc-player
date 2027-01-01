@@ -2,7 +2,10 @@ package com.rcplayer.app
 
 import android.Manifest
 import android.app.PictureInPictureParams
+import android.content.BroadcastReceiver
 import android.content.ContentResolver
+import android.content.Context
+import android.content.IntentFilter
 import android.net.Uri
 import android.provider.MediaStore
 import android.provider.OpenableColumns
@@ -16,8 +19,8 @@ import android.annotation.SuppressLint
 import android.os.Bundle
 import android.os.PowerManager
 import android.view.Display
-import android.view.KeyEvent
 import android.util.Rational
+import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -34,14 +37,28 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.media3.common.Player
 import com.rcplayer.app.core.model.HdrFormat
 import com.rcplayer.app.core.model.HdrUiState
 import com.rcplayer.app.core.model.OrientationPreference
 import com.rcplayer.app.core.model.PlayerSettings
+import com.rcplayer.app.platform.ACTION_PIP_PLAY_PAUSE
+import com.rcplayer.app.platform.EXTRA_PIP_CONTROL_ACTION
+import com.rcplayer.app.platform.PipParamsState
+import com.rcplayer.app.platform.PipPlayOperation
+import com.rcplayer.app.platform.PipPlaybackCommand
+import com.rcplayer.app.platform.PipVisibilityContext
 import com.rcplayer.app.platform.RcShortcutsManager
 import com.rcplayer.app.platform.ScreenMode
+import com.rcplayer.app.platform.buildPipPlayPauseRemoteAction
 import com.rcplayer.app.platform.externalVideoSource
+import com.rcplayer.app.platform.parsePipPlaybackCommand
+import com.rcplayer.app.platform.pipAspectRatio
 import com.rcplayer.app.platform.refreshModeFor
+import com.rcplayer.app.platform.resolvePipCommandExecution
+import com.rcplayer.app.platform.resolvePipPlayOperation
+import com.rcplayer.app.platform.shouldPauseOnPictureHidden
+import com.rcplayer.app.platform.shouldShowPipPauseAction
 import com.rcplayer.app.player.RcMediaSessionService
 import com.rcplayer.app.ui.navigation.RcNavHost
 import com.rcplayer.app.ui.theme.RcPlayerTheme
@@ -60,9 +77,33 @@ class MainActivity : ComponentActivity() {
 
     private var playerVisibleState by mutableStateOf(false)
     private var backgroundAudioAllowed = false
+    private var pipControlsRegistered = false
+    private var lastPipParamsState: PipParamsState? = null
     private var shortcutTargetState by mutableStateOf<String?>(null)
     private var shortcutHostIdState by mutableStateOf<String?>(null)
     private var openPlayerRequest by mutableStateOf(false)
+
+    private val pipActionReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent?) {
+            handlePipActionIntent(intent)
+        }
+    }
+
+    private val pipPlayerListener = object : Player.Listener {
+        override fun onEvents(player: Player, events: Player.Events) {
+            if (events.containsAny(
+                    Player.EVENT_PLAYBACK_STATE_CHANGED,
+                    Player.EVENT_PLAY_WHEN_READY_CHANGED,
+                    Player.EVENT_IS_PLAYING_CHANGED,
+                    Player.EVENT_PLAYBACK_SUPPRESSION_REASON_CHANGED,
+                    Player.EVENT_PLAYER_ERROR,
+                    Player.EVENT_VIDEO_SIZE_CHANGED,
+                )
+            ) {
+                updatePipParams()
+            }
+        }
+    }
 
     private val pickVideosLauncher = registerForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments(),
@@ -108,6 +149,7 @@ class MainActivity : ComponentActivity() {
             captureViewIntent(intent)
         }
         requestMediaReadPermissionIfNeeded()
+        registerPipControls()
 
         setContent {
             val settings by container.settingsStore.settingsFlow.collectAsStateWithLifecycle(
@@ -230,7 +272,7 @@ class MainActivity : ComponentActivity() {
             } else {
                 window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             }
-            updateAutoPipParams(playerVisible && isPlaying)
+            updatePipParams()
             // Start foreground MediaSessionService while app is visible (API 31+ forbids background FGS starts).
             if (isPlaying && backgroundAudioEnabled) {
                 RcMediaSessionService.ensureRunning(this@MainActivity)
@@ -274,12 +316,19 @@ class MainActivity : ComponentActivity() {
         if (!isInPictureInPictureMode || !screenOn) onPictureHidden()
     }
 
+    override fun onDestroy() {
+        unregisterPipControls()
+        super.onDestroy()
+    }
+
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         // Closing the floating window stops the activity while it still reports picture-in-picture,
         // then reports the change. Expanding it back to full screen leaves the activity started.
         if (!isInPictureInPictureMode && lifecycle.currentState == Lifecycle.State.CREATED) {
             onPictureHidden()
+        } else {
+            updatePipParams(force = true)
         }
     }
 
@@ -287,8 +336,13 @@ class MainActivity : ComponentActivity() {
         val engine = container.playbackEngine
         if (backgroundAudioAllowed) {
             engine.setBackgrounded(true)
-        } else if (engine.stateFlow.value.isPlaying) {
-            engine.playPause()
+        } else if (shouldPauseOnPictureHidden(
+                backgroundAudioEnabled = false,
+                isPlaying = engine.stateFlow.value.isPlaying,
+                playWhenReady = engine.exoPlayer.playWhenReady,
+            )
+        ) {
+            engine.pause()
             RcMediaSessionService.stopIfIdle(this)
         }
     }
@@ -343,37 +397,115 @@ class MainActivity : ComponentActivity() {
         return name ?: uri.lastPathSegment ?: "Video"
     }
 
-    private fun buildPipParams(autoEnter: Boolean): PictureInPictureParams {
-        val stats = container.playbackEngine.stateFlow.value.mediaStats
-        val ratio = if (stats.width > 0 && stats.height > 0) {
-            val raw = stats.width.toFloat() / stats.height.toFloat()
-            // Android PiP rejects aspect ratios outside [1/2.39, 2.39/1].
-            when {
-                raw < 0.45f -> Rational(9, 20)
-                raw > 2.35f -> Rational(21, 9)
-                else -> Rational(stats.width, stats.height)
+    private fun registerPipControls() {
+        if (!supportsPictureInPicture || pipControlsRegistered) return
+        ContextCompat.registerReceiver(
+            this,
+            pipActionReceiver,
+            IntentFilter(ACTION_PIP_PLAY_PAUSE),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+        container.playbackEngine.exoPlayer.addListener(pipPlayerListener)
+        pipControlsRegistered = true
+        updatePipParams(force = true)
+    }
+
+    private fun unregisterPipControls() {
+        if (!pipControlsRegistered) return
+        pipControlsRegistered = false
+        runCatching { unregisterReceiver(pipActionReceiver) }
+        container.playbackEngine.exoPlayer.removeListener(pipPlayerListener)
+    }
+
+    private fun handlePipActionIntent(intent: Intent?) {
+        val rawCommand = parsePipPlaybackCommand(
+            action = intent?.action,
+            controlExtra = intent?.getIntExtra(EXTRA_PIP_CONTROL_ACTION, 0) ?: 0,
+        )
+        val screenOn = getSystemService(PowerManager::class.java)?.isInteractive == true
+        val visibility = PipVisibilityContext(
+            isInPictureInPictureMode = isInPictureInPictureMode,
+            isActivityStarted = lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED),
+            isPlayerVisible = playerVisibleState,
+            isScreenInteractive = screenOn,
+        )
+        val command = resolvePipCommandExecution(
+            command = rawCommand,
+            visibility = visibility,
+            isActivityFinishingOrDestroyed = isFinishing || isDestroyed,
+        ) ?: return
+        val engine = container.playbackEngine
+        when (command) {
+            PipPlaybackCommand.PAUSE -> {
+                engine.pause()
+                if (!backgroundAudioAllowed) {
+                    RcMediaSessionService.stopIfIdle(this)
+                }
             }
-        } else {
-            Rational(16, 9)
+            PipPlaybackCommand.PLAY -> {
+                val player = engine.exoPlayer
+                when (
+                    resolvePipPlayOperation(
+                        playbackState = player.playbackState,
+                        playWhenReady = player.playWhenReady,
+                        playbackSuppressionReason = player.playbackSuppressionReason,
+                        hasError = player.playerError != null,
+                        hasQueue = player.mediaItemCount > 0,
+                    )
+                ) {
+                    PipPlayOperation.RETRY -> engine.retryCurrent()
+                    PipPlayOperation.REPLAY -> engine.selectQueueIndex(player.currentMediaItemIndex)
+                    PipPlayOperation.RESUME_SUPPRESSED -> player.play()
+                    PipPlayOperation.PLAY -> engine.playPause()
+                    PipPlayOperation.NONE -> Unit
+                }
+            }
         }
-        val builder = PictureInPictureParams.Builder().setAspectRatio(ratio)
+        updatePipParams()
+    }
+
+    private fun currentPipParamsState(): PipParamsState {
+        val player = container.playbackEngine.exoPlayer
+        val stats = container.playbackEngine.stateFlow.value.mediaStats
+        val showPause = shouldShowPipPauseAction(
+            playbackState = player.playbackState,
+            playWhenReady = player.playWhenReady,
+            playbackSuppressionReason = player.playbackSuppressionReason,
+            hasError = player.playerError != null,
+        )
+        return PipParamsState(
+            showPause = showPause,
+            autoEnter = playerVisibleState && showPause,
+            width = stats.width,
+            height = stats.height,
+        )
+    }
+
+    private fun buildPipParams(paramsState: PipParamsState): PictureInPictureParams {
+        val ratio = pipAspectRatio(paramsState.width, paramsState.height)
+        val builder = PictureInPictureParams.Builder()
+            .setAspectRatio(Rational(ratio.numerator, ratio.denominator))
+            .setActions(listOf(buildPipPlayPauseRemoteAction(this, paramsState.showPause)))
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            builder.setAutoEnterEnabled(autoEnter)
+            builder.setAutoEnterEnabled(paramsState.autoEnter)
             builder.setSeamlessResizeEnabled(true)
         }
         return builder.build()
     }
 
-    private fun updateAutoPipParams(autoEnter: Boolean) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && supportsPictureInPicture) {
-            runCatching { setPictureInPictureParams(buildPipParams(autoEnter)) }
-        }
+    private fun updatePipParams(force: Boolean = false) {
+        if (!supportsPictureInPicture) return
+        val next = currentPipParamsState()
+        if (!force && next == lastPipParamsState) return
+        runCatching { setPictureInPictureParams(buildPipParams(next)) }
+            .onSuccess { lastPipParamsState = next }
     }
 
     private fun enterPipMode() {
-        if (supportsPictureInPicture) {
-            runCatching { enterPictureInPictureMode(buildPipParams(autoEnter = true)) }
-        }
+        if (!supportsPictureInPicture) return
+        val next = currentPipParamsState()
+        runCatching { enterPictureInPictureMode(buildPipParams(next)) }
+            .onSuccess { lastPipParamsState = next }
     }
 
     private fun applyOrientationPreference(preference: OrientationPreference, playerVisible: Boolean) {
