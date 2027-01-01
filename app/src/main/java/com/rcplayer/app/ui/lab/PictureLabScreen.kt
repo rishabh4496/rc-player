@@ -250,6 +250,7 @@ fun SettingsPictureLabScreen(
                                 item(key = "tab_playback_options") {
                                     PlaybackAndNetworkCard(state, viewModel, onManageSmbShares)
                                 }
+                                item(key = "tab_licences") { LicencesCard() }
                             }
                         }
                     }

@@ -55,3 +55,9 @@ For a signed release build, provide a local `keystore.properties` (gitignored) o
 ```bash
 ./gradlew :app:assembleRelease
 ```
+
+## Licence
+
+RC Player is licensed under the [GNU General Public License v3.0](LICENSE). It bundles third-party
+software under its own licences; see [the notices](app/src/main/assets/THIRD_PARTY_NOTICES.txt) and
+[the licence texts](app/src/main/assets/licenses). The same texts are in the app under Settings.
