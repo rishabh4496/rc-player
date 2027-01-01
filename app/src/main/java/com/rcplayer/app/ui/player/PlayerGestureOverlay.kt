@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.media.AudioManager
+import android.provider.Settings
 import android.view.Window
 import com.rcplayer.app.core.model.PlayerSettings
 import androidx.compose.animation.AnimatedVisibility
@@ -28,7 +29,18 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Brightness6
+import androidx.compose.material.icons.rounded.FastForward
+import androidx.compose.material.icons.rounded.FastRewind
+import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.VolumeOff
+import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.ZoomIn
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -41,12 +53,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -113,6 +129,7 @@ fun PlayerGestureOverlay(
     val window = remember(context) { context.findWindow() }
     val audioManager = remember(context) { context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
     val density = LocalDensity.current
+    val haptics = LocalHapticFeedback.current
     val viewConfiguration = LocalViewConfiguration.current
     val coroutineScope = rememberCoroutineScope()
     val currentOnSingleTap by rememberUpdatedState(onSingleTap)
@@ -144,6 +161,7 @@ fun PlayerGestureOverlay(
     var pendingTapJob by remember { mutableStateOf<Job?>(null) }
     var pendingTapZone by remember { mutableStateOf(PlayerGestureMath.GestureZone.CENTER) }
     var pendingTapCount by remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    var accumulatedSeekSeconds by remember { androidx.compose.runtime.mutableIntStateOf(0) }
 
     fun showHud() {
         fadeJob?.cancel()
@@ -153,7 +171,7 @@ fun PlayerGestureOverlay(
     fun fadeHudAfterRelease() {
         fadeJob?.cancel()
         fadeJob = coroutineScope.launch {
-            delay(800)
+            delay(750)
             if (!fingerDown) {
                 hudVisible = false
                 readout = readout.copy(kind = HudKind.NONE, badge = "")
@@ -171,6 +189,7 @@ fun PlayerGestureOverlay(
         if (!sameTapSequence) {
             pendingTapZone = zone
             pendingTapCount = 1
+            accumulatedSeekSeconds = 0
             // Reveal the HUD on the first tap. The timeout only reserves a second tap
             // for a double-tap command, so basic controls respond immediately.
             currentOnSingleTap()
@@ -178,21 +197,35 @@ fun PlayerGestureOverlay(
             pendingTapCount += 1
             when (zone) {
                 PlayerGestureMath.GestureZone.CENTER -> {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     currentOnTogglePlayPause()
                     pendingTapCount = 0
+                    accumulatedSeekSeconds = 0
                 }
                 PlayerGestureMath.GestureZone.LEFT,
                 PlayerGestureMath.GestureZone.RIGHT -> {
-                    val seconds = currentSettings.doubleTapSeekSeconds.coerceAtLeast(1)
-                    val magnitudeMs = seconds * (pendingTapCount - 1L) * 1_000L
-                    val deltaMs = if (zone == PlayerGestureMath.GestureZone.LEFT) -magnitudeMs else magnitudeMs
-                    currentOnDoubleTapSeek(deltaMs)
+                    val stepSeconds = currentSettings.doubleTapSeekSeconds.coerceAtLeast(1)
+                    accumulatedSeekSeconds += stepSeconds
+                    // Pass only this tap's increment so repeated taps stack linearly (+10s per tap)
+                    // and always match the displayed total badge.
+                    val stepDeltaMs = if (zone == PlayerGestureMath.GestureZone.LEFT) {
+                        -stepSeconds * 1_000L
+                    } else {
+                        stepSeconds * 1_000L
+                    }
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    currentOnDoubleTapSeek(stepDeltaMs)
                     readout = readout.copy(
                         kind = HudKind.NONE,
-                        badge = if (zone == PlayerGestureMath.GestureZone.LEFT) "\u00AB ${magnitudeMs / 1_000}s" else "${magnitudeMs / 1_000}s \u00BB",
+                        badge = if (zone == PlayerGestureMath.GestureZone.LEFT) {
+                            "${accumulatedSeekSeconds}s"
+                        } else {
+                            "${accumulatedSeekSeconds}s"
+                        },
                         badgeZone = zone,
                     )
                     showHud()
+                    fadeHudAfterRelease()
                 }
             }
         }
@@ -200,6 +233,7 @@ fun PlayerGestureOverlay(
             pendingTapJob = coroutineScope.launch {
                 delay(650)
                 pendingTapCount = 0
+                accumulatedSeekSeconds = 0
             }
         }
     }
@@ -215,10 +249,7 @@ fun PlayerGestureOverlay(
                 effectiveGestures,
                 isWideLayout,
                 density,
-                durationMs,
-                isPlaying,
             ) {
-                if (!effectiveGestures) return@pointerInput
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = true, pass = PointerEventPass.Main)
                     if (!PlayerGestureMath.isInsideGestureBounds(
@@ -240,14 +271,16 @@ fun PlayerGestureOverlay(
                     val startPosition = currentPosition().coerceAtLeast(0L)
                     val verticalZone = PlayerGestureMath.verticalSwipeZone(startX, size.width.toFloat())
                     val tapZone = PlayerGestureMath.doubleTapZone(startX, size.width.toFloat())
-                    val longPressAllowed = gestureSettings.longPressSpeedEnabled && gesturePlaying &&
+                    val longPressAllowed = effectiveGestures && gestureSettings.longPressSpeedEnabled && gesturePlaying &&
                         tapZone == PlayerGestureMath.GestureZone.CENTER
                     val longPressDeadlineMs = System.currentTimeMillis() + viewConfiguration.longPressTimeoutMillis
                     var latestPosition = down.position
                     var targetPosition = startPosition
+                    var lastEmittedScrubMs = startPosition
                     var startBrightness = gestureSessionBrightness
                         ?: window?.attributes?.screenBrightness?.takeIf { it >= 0f }
-                        ?: 0.5f
+                        ?: readSystemBrightnessFraction(context)
+                    var lastAppliedBrightness: Float? = startBrightness
                     var startVolumeFraction = 0f
                     var lastStreamStep = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
                     var lastBoostDb = gestureAudioBoost.coerceIn(0, 15)
@@ -276,6 +309,7 @@ fun PlayerGestureOverlay(
                             if (mode == GestureMode.PENDING_DOWN && longPressAllowed) {
                                 mode = GestureMode.LONG_PRESS_SPEED
                                 speedBoostActive = true
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                 currentOnSpeedBoostStart(gestureSettings.longPressSpeed.coerceIn(1f, 4f))
                                 readout = HudReadout(HudKind.SPEED, "${gestureSettings.longPressSpeed.coerceIn(1f, 4f)}\u00D7 SPEED")
                                 showHud()
@@ -350,7 +384,9 @@ fun PlayerGestureOverlay(
                                 continue
                             }
                             when (mode) {
-                                GestureMode.PENDING_DOWN -> recordTap(tapZone)
+                                GestureMode.PENDING_DOWN -> {
+                                    if (effectiveGestures) recordTap(tapZone) else currentOnSingleTap()
+                                }
                                 GestureMode.HORIZONTAL_SEEK -> {
                                     currentOnScrubFinish(targetPosition)
                                     scrubActive = false
@@ -375,12 +411,14 @@ fun PlayerGestureOverlay(
                         if (mode == GestureMode.PENDING_DOWN && maxOf(abs(dx), abs(dy)) > viewConfiguration.touchSlop) {
                             val horizontal = PlayerGestureMath.isHorizontalSeek(dx, dy)
                             mode = when {
+                                !effectiveGestures -> GestureMode.IGNORED
                                 horizontal && gestureSettings.seekGestureEnabled && currentDuration > 0L -> GestureMode.HORIZONTAL_SEEK
                                 horizontal -> GestureMode.IGNORED
                                 verticalZone == PlayerGestureMath.GestureZone.LEFT && gestureSettings.brightnessGestureEnabled -> {
                                     startBrightness = gestureSessionBrightness
                                         ?: window?.attributes?.screenBrightness?.takeIf { it >= 0f }
-                                        ?: 0.5f
+                                        ?: readSystemBrightnessFraction(context)
+                                    lastAppliedBrightness = startBrightness
                                     GestureMode.VERTICAL_BRIGHTNESS
                                 }
                                 verticalZone == PlayerGestureMath.GestureZone.RIGHT && gestureSettings.volumeGestureEnabled -> {
@@ -396,6 +434,7 @@ fun PlayerGestureOverlay(
                                 else -> GestureMode.IGNORED
                             }
                             if (mode == GestureMode.HORIZONTAL_SEEK) {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 currentOnScrubStart()
                                 scrubActive = true
                                 val fineScrub = fineScrubFraction(dy, minSweepPx)
@@ -407,14 +446,18 @@ fun PlayerGestureOverlay(
                                     currentDuration,
                                     fineScrub,
                                 )
+                                lastEmittedScrubMs = targetPosition
                                 currentOnScrubUpdate(targetPosition)
                                 readout = HudReadout(HudKind.SEEK, formatSeekReadout(startPosition, targetPosition, fineScrub))
                             }
                             if (mode == GestureMode.VERTICAL_BRIGHTNESS) {
                                 val brightness = PlayerGestureMath.brightnessForSwipe(startBrightness, dy, size.height.toFloat(), minSweepPx)
-                                currentOnBrightnessChange(brightness)
-                                window?.let { target ->
-                                    target.attributes = target.attributes.apply { screenBrightness = brightness ?: -1f }
+                                if (brightnessChangedEnough(lastAppliedBrightness, brightness)) {
+                                    lastAppliedBrightness = brightness
+                                    currentOnBrightnessChange(brightness)
+                                    window?.let { target ->
+                                        target.attributes = target.attributes.apply { screenBrightness = brightness ?: -1f }
+                                    }
                                 }
                                 readout = HudReadout(
                                     HudKind.BRIGHTNESS,
@@ -463,14 +506,20 @@ fun PlayerGestureOverlay(
                                         currentDuration,
                                         fineScrub,
                                     )
-                                    currentOnScrubUpdate(targetPosition)
+                                    if (abs(targetPosition - lastEmittedScrubMs) >= 40L) {
+                                        lastEmittedScrubMs = targetPosition
+                                        currentOnScrubUpdate(targetPosition)
+                                    }
                                     readout = HudReadout(HudKind.SEEK, formatSeekReadout(startPosition, targetPosition, fineScrub))
                                 }
                                 GestureMode.VERTICAL_BRIGHTNESS -> {
                                     val brightness = PlayerGestureMath.brightnessForSwipe(startBrightness, dy, size.height.toFloat(), minSweepPx)
-                                    currentOnBrightnessChange(brightness)
-                                    window?.let { target ->
-                                        target.attributes = target.attributes.apply { screenBrightness = brightness ?: -1f }
+                                    if (brightnessChangedEnough(lastAppliedBrightness, brightness)) {
+                                        lastAppliedBrightness = brightness
+                                        currentOnBrightnessChange(brightness)
+                                        window?.let { target ->
+                                            target.attributes = target.attributes.apply { screenBrightness = brightness ?: -1f }
+                                        }
                                     }
                                     readout = HudReadout(
                                         HudKind.BRIGHTNESS,
@@ -522,104 +571,145 @@ fun PlayerGestureOverlay(
     ) {
         AnimatedVisibility(
             visible = hudVisible && readout.kind != HudKind.NONE,
-            enter = fadeIn(tween(100)),
-            exit = fadeOut(tween(220)),
+            enter = fadeIn(tween(110)) + scaleIn(initialScale = 0.92f, animationSpec = spring(stiffness = Spring.StiffnessMedium)),
+            exit = fadeOut(tween(180)) + scaleOut(targetScale = 0.94f, animationSpec = tween(180)),
             modifier = Modifier.align(Alignment.TopCenter).padding(top = 24.dp),
         ) {
             when (readout.kind) {
-                HudKind.SEEK, HudKind.SPEED, HudKind.ZOOM -> GesturePill(readout.label)
+                HudKind.SEEK -> GesturePill(readout.label)
+                HudKind.SPEED -> GesturePill(readout.label, icon = Icons.Rounded.Speed)
+                HudKind.ZOOM -> GesturePill(readout.label, icon = Icons.Rounded.ZoomIn)
                 else -> Unit
             }
         }
 
         AnimatedVisibility(
             visible = hudVisible && readout.kind == HudKind.BRIGHTNESS,
-            enter = fadeIn(tween(100)),
-            exit = fadeOut(tween(220)),
-            modifier = Modifier.align(Alignment.CenterStart).padding(start = 24.dp),
+            enter = fadeIn(tween(100)) + scaleIn(initialScale = 0.92f, animationSpec = spring(stiffness = Spring.StiffnessMedium)),
+            exit = fadeOut(tween(200)),
+            modifier = Modifier.align(Alignment.CenterStart).padding(start = 28.dp),
         ) {
-            VerticalFaderPill("☼", readout.label, readout.fraction, false)
+            VerticalFaderPill(Icons.Rounded.Brightness6, readout.label, readout.fraction, false)
         }
 
         AnimatedVisibility(
             visible = hudVisible && readout.kind == HudKind.VOLUME,
-            enter = fadeIn(tween(100)),
-            exit = fadeOut(tween(220)),
-            modifier = Modifier.align(Alignment.CenterEnd).padding(end = 24.dp),
+            enter = fadeIn(tween(100)) + scaleIn(initialScale = 0.92f, animationSpec = spring(stiffness = Spring.StiffnessMedium)),
+            exit = fadeOut(tween(200)),
+            modifier = Modifier.align(Alignment.CenterEnd).padding(end = 28.dp),
         ) {
-            VerticalFaderPill("♪", readout.label, readout.fraction, readout.isBoost)
+            val volIcon = if (readout.fraction <= 0.001f) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp
+            VerticalFaderPill(volIcon, readout.label, readout.fraction, readout.isBoost)
         }
 
         AnimatedVisibility(
             visible = hudVisible && readout.badge.isNotEmpty(),
-            enter = fadeIn(tween(140)) + scaleIn(initialScale = 0.86f, animationSpec = tween(180)),
-            exit = fadeOut(tween(180)) + scaleOut(targetScale = 0.82f, animationSpec = tween(180)),
+            enter = fadeIn(tween(110)) + scaleIn(initialScale = 0.84f, animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium)),
+            exit = fadeOut(tween(180)) + scaleOut(targetScale = 0.88f, animationSpec = tween(180)),
             modifier = Modifier
                 .align(if (readout.badgeZone == PlayerGestureMath.GestureZone.LEFT) Alignment.CenterStart else Alignment.CenterEnd)
-                .padding(horizontal = 76.dp),
+                .padding(horizontal = 64.dp),
         ) {
-            GesturePill(readout.badge)
+            val icon = if (readout.badgeZone == PlayerGestureMath.GestureZone.LEFT) {
+                Icons.Rounded.FastRewind
+            } else {
+                Icons.Rounded.FastForward
+            }
+            GesturePill(readout.badge, icon = icon)
         }
     }
 }
 
 @Composable
-private fun GesturePill(label: String) {
+private fun GesturePill(label: String, icon: ImageVector? = null) {
     val palette = RcTheme.palette
-    val style = RcTheme.style
-    val density = LocalDensity.current.density
-    val tilt by animateFloatAsState(
-        targetValue = style.pressTiltDegrees * 0.22f,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium),
-        label = "gesture HUD spatial settle",
-    )
+    val pillShape = RoundedCornerShape(28.dp)
     Row(
         modifier = Modifier
-            .graphicsLayer {
-                rotationY = tilt
-                rotationX = -tilt * 0.25f
-                cameraDistance = 26f * density
-            }
-            .shadow(style.cardElevation.coerceAtLeast(12.dp), RcTheme.style.corner(24.dp))
-            .clip(RcTheme.style.corner(24.dp))
-            .background(palette.card.copy(alpha = 0.96f))
-            .border(1.dp, palette.accent.copy(alpha = 0.34f), RcTheme.style.corner(24.dp))
-            .padding(horizontal = 17.dp, vertical = 10.dp),
+            .shadow(16.dp, pillShape, ambientColor = Color.Black.copy(alpha = 0.55f), spotColor = Color.Black.copy(alpha = 0.55f))
+            .clip(pillShape)
+            .background(
+                Brush.verticalGradient(
+                    listOf(Color(0xD6141822), Color(0xCC0A0D14)),
+                ),
+            )
+            .border(
+                0.85.dp,
+                Brush.verticalGradient(
+                    listOf(Color.White.copy(alpha = 0.30f), palette.accent.copy(alpha = 0.20f), Color.White.copy(alpha = 0.06f)),
+                ),
+                pillShape,
+            )
+            .padding(horizontal = 18.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text(label, color = palette.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Monospace)
+        if (icon != null) {
+            Icon(icon, contentDescription = null, tint = palette.accent, modifier = Modifier.size(19.dp))
+        }
+        Text(
+            label,
+            color = Color.White,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.SemiBold,
+            fontFamily = FontFamily.Monospace,
+        )
     }
 }
 
 @Composable
-private fun VerticalFaderPill(icon: String, label: String, fraction: Float, boost: Boolean) {
-    val tint = if (boost) Color(0xFFFFB24A) else Color(0xFFB8D9FF)
+private fun VerticalFaderPill(icon: ImageVector, label: String, fraction: Float, boost: Boolean) {
+    val palette = RcTheme.palette
+    val tint = if (boost) palette.warning else palette.accent
+    val animatedFraction by animateFloatAsState(
+        targetValue = fraction.coerceIn(0f, 1f),
+        animationSpec = spring(stiffness = Spring.StiffnessMedium, dampingRatio = Spring.DampingRatioNoBouncy),
+        label = "fader fill",
+    )
+    val pillShape = RoundedCornerShape(26.dp)
     Column(
         modifier = Modifier
-            .shadow(12.dp, RcTheme.style.corner(24.dp))
-            .clip(RcTheme.style.corner(24.dp))
-            .background(Color(0xD914171B))
-            .border(1.dp, Color.White.copy(alpha = 0.13f), RcTheme.style.corner(24.dp))
-            .padding(horizontal = 12.dp, vertical = 13.dp),
+            .shadow(16.dp, pillShape, ambientColor = Color.Black.copy(alpha = 0.55f), spotColor = Color.Black.copy(alpha = 0.55f))
+            .clip(pillShape)
+            .background(Brush.verticalGradient(listOf(Color(0xD6141822), Color(0xCC0A0D14))))
+            .border(
+                0.85.dp,
+                Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.28f), Color.White.copy(alpha = 0.06f))),
+                pillShape,
+            )
+            .padding(horizontal = 13.dp, vertical = 14.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Text(icon, color = tint, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(19.dp))
         Spacer(Modifier.height(10.dp))
-        Canvas(Modifier.width(8.dp).height(76.dp)) {
+        Canvas(Modifier.width(7.dp).height(88.dp)) {
             val corner = androidx.compose.ui.geometry.CornerRadius(size.width / 2f)
-            drawRoundRect(Color.White.copy(alpha = 0.13f), cornerRadius = corner)
-            val fillHeight = size.height * fraction.coerceIn(0f, 1f)
-            drawRoundRect(
-                tint,
-                topLeft = androidx.compose.ui.geometry.Offset(0f, size.height - fillHeight),
-                size = androidx.compose.ui.geometry.Size(size.width, fillHeight),
-                cornerRadius = corner,
-            )
+            drawRoundRect(Color.White.copy(alpha = 0.14f), cornerRadius = corner)
+            val fillHeight = size.height * animatedFraction
+            if (fillHeight > 0.5f) {
+                drawRoundRect(
+                    Brush.verticalGradient(listOf(Color.White, tint)),
+                    topLeft = androidx.compose.ui.geometry.Offset(0f, size.height - fillHeight),
+                    size = androidx.compose.ui.geometry.Size(size.width, fillHeight),
+                    cornerRadius = corner,
+                )
+            }
         }
         Spacer(Modifier.height(10.dp))
-        Text(label, color = tint, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Monospace)
+        Text(label, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Monospace)
     }
+}
+
+private fun readSystemBrightnessFraction(context: Context): Float = runCatching {
+    val raw = Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS, 128)
+    (raw / 255f).coerceIn(0.05f, 1f)
+}.getOrDefault(0.5f)
+
+private fun brightnessChangedEnough(previous: Float?, next: Float?): Boolean = when {
+    previous == null && next == null -> false
+    previous == null || next == null -> true
+    else -> abs(previous - next) >= 0.004f
 }
 
 private fun Context.findWindow(): Window? = when (this) {

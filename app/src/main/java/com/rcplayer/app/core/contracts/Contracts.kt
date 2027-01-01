@@ -118,6 +118,12 @@ interface PlaybackEngine {
     val positionMsFlow: StateFlow<Long>
         get() = kotlinx.coroutines.flow.MutableStateFlow(stateFlow.value.positionMs)
 
+    /**
+     * Where the player is in [itemId] right now, or null when it is on another video. [stateFlow]
+     * and [positionMsFlow] can each be a step behind during a change of video. Main thread only.
+     */
+    fun livePositionMs(itemId: String): Long? = positionMsFlow.value
+
     fun loadQueue(items: List<VideoItem>, startIndex: Int, startPositionMs: Long = 0L)
     fun playPause()
     fun seekTo(positionMs: Long)
@@ -131,6 +137,8 @@ interface PlaybackEngine {
     fun selectQueueIndex(index: Int)
     /** Pauses, and does nothing if already paused; [playPause] would resume instead. */
     fun pause() { if (stateFlow.value.isPlaying) playPause() }
+    /** Stops playback completely and clears active media so audio and video cannot continue in the background. */
+    fun stopPlayback() { pause() }
     fun setSpeed(speed: Float)
     fun setResizeMode(mode: ResizeMode)
     fun selectAudioTrack(option: TrackOption)
@@ -141,7 +149,10 @@ interface PlaybackEngine {
     fun setAiEnhancementNative(model: AiModelSpec?, modelFiles: List<String>, strengthPercent: Int) {
         setAiEnhancement(model, null, strengthPercent)
     }
+    /** The real-time shader that takes over when the selected neural model cannot keep up with playback. */
+    fun setAiLiveStandIn(model: AiModelSpec?, shaderSource: String?) {}
     fun setVideoEnhancements(vividEnabled: Boolean, sharpenEnabled: Boolean, sharpnessPercent: Int, upscaleEnabled: Boolean) {}
+    fun setVideoEffectsBypassedByUi(bypassed: Boolean) {}
     fun setComparisonDivider(position: Float) {}
     fun setComparisonMode(mode: ComparisonMode) {}
     fun setComparisonDividerY(position: Float) {}

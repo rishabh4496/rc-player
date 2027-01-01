@@ -213,6 +213,9 @@ data class PlaybackState(
     val activeAiModelId: String? = null,
     val aiStatusBadge: String = "AI · OFF",
     val aiErrorMessage: String? = null,
+    val aiInferenceSlow: Boolean = false,
+    /** Name of the shader enhancing live in place of a neural model that is too slow, or null. */
+    val aiStandInName: String? = null,
     val vividEnabled: Boolean = false,
     val sharpenEnabled: Boolean = false,
     val sharpnessPercent: Int = 50,

@@ -37,7 +37,8 @@ object VideoEffectPolicy {
             attachEnhance = attachEnhance,
             upscale = attachEnhance && upscaleEnabled,
             remaster = remaster,
-            attachComparison = comparisonActive || aiModelId != null || attachEnhance,
+            // Only pay the raw-frame capture + comparison pass cost when Split/Quad comparison is active.
+            attachComparison = comparisonActive,
         )
     }
 

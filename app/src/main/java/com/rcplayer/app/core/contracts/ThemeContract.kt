@@ -143,16 +143,16 @@ fun styleTokensFor(style: RcUiStyle): RcStyleTokens = when (style) {
  */
 fun RcPalette.adaptedTo(style: RcStyleTokens): RcPalette = when (style.surface) {
     RcSurfaceKind.FROSTED -> copy(
-        canvasStart = lerp(Color(0xFF111A33), accent, 0.08f),
-        canvasEnd = Color(0xFF070A17),
-        card = Color(0xFF1A2138), cardElevated = Color(0xFF262F4A),
-        textMuted = lerp(textMuted, Color.White, 0.5f),
+        canvasStart = lerp(Color(0xFF0A0E18), accent, 0.05f),
+        canvasEnd = Color(0xFF05060B),
+        card = Color(0xFF121622), cardElevated = Color(0xFF1C2233),
+        textMuted = lerp(textMuted, Color.White, 0.55f),
     )
     RcSurfaceKind.LIQUID -> copy(
-        canvasStart = lerp(Color(0xFF17122E), secondaryAccent, 0.12f),
-        canvasEnd = Color(0xFF060814),
-        card = Color(0xFF1C1F33), cardElevated = Color(0xFF2A2E46),
-        textMuted = lerp(textMuted, Color.White, 0.5f),
+        canvasStart = lerp(Color(0xFF0C0E1B), secondaryAccent, 0.06f),
+        canvasEnd = Color(0xFF04050A),
+        card = Color(0xFF131624), cardElevated = Color(0xFF1E2236),
+        textMuted = lerp(textMuted, Color.White, 0.55f),
     )
     RcSurfaceKind.TONAL -> copy(
         canvasStart = lerp(Color(0xFF121216), accent, 0.05f),

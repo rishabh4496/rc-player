@@ -24,4 +24,12 @@ class RcMediaSessionServiceTest {
     fun shouldNotKeepServiceAlive_whenPausedAndBackgroundAudioDisabled() {
         assertFalse(RcMediaSessionService.shouldKeepServiceAlive(isPlaying = false, backgroundAudioEnabled = false))
     }
+
+    @Test
+    fun shouldRunNotificationService_whenActiveMediaIsPlayingOrBuffering() {
+        assertTrue(RcMediaSessionService.shouldRunNotificationService(hasActiveItem = true, isPlaying = true, isBuffering = false))
+        assertTrue(RcMediaSessionService.shouldRunNotificationService(hasActiveItem = true, isPlaying = false, isBuffering = true))
+        assertFalse(RcMediaSessionService.shouldRunNotificationService(hasActiveItem = true, isPlaying = false, isBuffering = false))
+        assertFalse(RcMediaSessionService.shouldRunNotificationService(hasActiveItem = false, isPlaying = true, isBuffering = false))
+    }
 }

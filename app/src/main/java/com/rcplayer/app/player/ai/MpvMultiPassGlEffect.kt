@@ -25,6 +25,10 @@ class MpvMultiPassGlEffect(
     private val splitProvider: () -> Float = { 0f },
     internal val onFirstFrameDrawn: (() -> Unit)? = null,
     private val externalComparisonManaged: Boolean = false,
+    private val bypassProvider: () -> Boolean = { false },
+    private val totalRamMbProvider: () -> Long = { 8192L },
+    private val sourceFpsProvider: () -> Float = { 0f },
+    private val onOverloaded: (() -> Unit)? = null,
 ) : GlEffect {
     override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram =
         MpvMultiPassShaderProgram(
@@ -35,6 +39,10 @@ class MpvMultiPassGlEffect(
             onRuntimeError = onRuntimeError,
             onFirstFrameDrawn = onFirstFrameDrawn,
             externalComparisonManaged = externalComparisonManaged,
+            bypassProvider = bypassProvider,
+            totalRamMbProvider = totalRamMbProvider,
+            sourceFpsProvider = sourceFpsProvider,
+            onOverloaded = onOverloaded,
         )
 }
 
@@ -96,6 +104,10 @@ internal class MpvMultiPassShaderProgram(
     private val onRuntimeError: (String) -> Unit,
     private val onFirstFrameDrawn: (() -> Unit)? = null,
     private val externalComparisonManaged: Boolean = false,
+    private val bypassProvider: () -> Boolean = { false },
+    private val totalRamMbProvider: () -> Long = { 8192L },
+    private val sourceFpsProvider: () -> Float = { 0f },
+    private val onOverloaded: (() -> Unit)? = null,
 ) : BaseGlShaderProgram(useHdr, 1) {
     private val luma = shader.hookTarget == AiHookTarget.LUMA
     private val programs = mutableListOf<GlProgramHandle>()
@@ -109,11 +121,13 @@ internal class MpvMultiPassShaderProgram(
     private lateinit var input: Size
     private lateinit var output: Size
     private lateinit var blend: GlProgramHandle
+    private lateinit var passthrough: GlProgramHandle
     private var prePass: GlProgramHandle? = null
     private var lumaTarget: GlTexture? = null
     private var neural = emptyList<GlProgramHandle>()
     private var destinations = emptyList<GlTexture>()
     private var firstFrameNotified = false
+    private val frameRate = SustainedFrameRateMonitor()
     private var useHalfFloatTargets = false
 
     private inline fun <T> checked(block: () -> T): T = try {
@@ -132,8 +146,10 @@ internal class MpvMultiPassShaderProgram(
         try {
             clearTargets()
             input = Size(inputWidth, inputHeight)
-            val (width, height) = computeCappedMpvDimensions(
-                inputWidth, inputHeight, shader.outputWidthScale, shader.outputHeightScale,
+            val renderer = glGetString(GL_RENDERER).orEmpty()
+            val profile = AiHardwareOptimizer.classify(renderer, totalRamMb = totalRamMbProvider())
+            val (width, height) = AiHardwareOptimizer.computeMpvOutputDimensions(
+                inputWidth, inputHeight, shader.outputWidthScale, shader.outputHeightScale, shader.passes.size, profile,
             )
             output = Size(width, height)
             val extensions = glGetString(GL_EXTENSIONS).orEmpty()
@@ -142,14 +158,20 @@ internal class MpvMultiPassShaderProgram(
             if (programs.isEmpty()) {
                 createQuad()
                 if (luma) prePass = link(LUMA_PRE)
-                neural = shader.passes.map { link(it.glEs300FragmentSource) }
+                neural = shader.passes.map { pass ->
+                    if (profile.preferMediumpAlu) {
+                        try { link(MpvShaderParser.toMediumpFragmentSource(pass.glEs300FragmentSource)) }
+                        catch (_: Exception) { link(pass.glEs300FragmentSource) }
+                    } else link(pass.glEs300FragmentSource)
+                }
                 blend = link(if (luma) LUMA_BLEND else MAIN_BLEND)
+                passthrough = link(PASSTHROUGH)
             }
             val targetSlots = shader.targetSlots()
             val uniqueTargets = targetSlots.distinct().sumOf { slot ->
                 val pass = shader.passes[targetSlots.indexOf(slot)]
-                val dimensions = computeCappedMpvDimensions(
-                    inputWidth, inputHeight, pass.widthScale, pass.heightScale,
+                val dimensions = AiHardwareOptimizer.computeMpvWorkingDimensions(
+                    inputWidth, inputHeight, pass.widthScale, pass.heightScale, shader.passes.size, profile,
                 )
                 dimensions.first.toLong() * dimensions.second * 8L
             }
@@ -157,13 +179,13 @@ internal class MpvMultiPassShaderProgram(
             require(uniqueTargets + lumaBytes <= MpvShaderParser.MAX_INTERMEDIATE_TARGET_BYTES) {
                 "GPU shader intermediates exceed the ${MpvShaderParser.MAX_INTERMEDIATE_TARGET_BYTES / (1024 * 1024)} MiB allocation limit"
             }
-            if (luma) lumaTarget = allocate(inputWidth, inputHeight)
+            if (luma) lumaTarget = allocate(inputWidth, inputHeight, preferHalfFloat = false)
             val pool = mutableMapOf<Int, GlTexture>()
             destinations = targetSlots.mapIndexed { index, slot ->
                 val pass = shader.passes[index]
                 pool.getOrPut(slot) {
-                    val dimensions = computeCappedMpvDimensions(
-                        inputWidth, inputHeight, pass.widthScale, pass.heightScale,
+                    val dimensions = AiHardwareOptimizer.computeMpvWorkingDimensions(
+                        inputWidth, inputHeight, pass.widthScale, pass.heightScale, shader.passes.size, profile,
                     )
                     allocate(dimensions.first, dimensions.second)
                 }
@@ -191,6 +213,12 @@ internal class MpvMultiPassShaderProgram(
             var maxUsedUnits = 2
             glBindVertexArray(vao[0])
             try {
+                if (bypassProvider()) {
+                    frameRate.reset()
+                    draw(passthrough, destination) { bind("uInput", 0, original) }
+                    GlUtil.checkGlError()
+                    return@checked
+                }
                 textures.clear()
                 textures["MAIN"] = original
                 prePass?.let { program ->
@@ -243,6 +271,12 @@ internal class MpvMultiPassShaderProgram(
             firstFrameNotified = true
             onFirstFrameDrawn?.invoke()
         }
+        if (!bypassProvider() && frameRate.onFrame(presentationTimeUs, sourceFpsProvider())) onOverloaded?.invoke()
+    }
+
+    override fun flush() {
+        frameRate.reset()
+        super.flush()
     }
 
     private fun unbindTextureUnits(count: Int) {
@@ -260,7 +294,7 @@ internal class MpvMultiPassShaderProgram(
         glDrawArrays(GL_TRIANGLE_STRIP, 0, 4)
     }
 
-    private fun allocate(width: Int, height: Int): GlTexture {
+    private fun allocate(width: Int, height: Int, preferHalfFloat: Boolean = true): GlTexture {
         val ids = IntArray(2)
         glGenTextures(1, ids, 0)
         glGenFramebuffers(1, ids, 1)
@@ -288,7 +322,7 @@ internal class MpvMultiPassShaderProgram(
             }
             return ok && glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE
         }
-        if (useHalfFloatTargets && tryAttach(GL_RGBA16F, GL_HALF_FLOAT)) {
+        if (preferHalfFloat && useHalfFloatTargets && tryAttach(GL_RGBA16F, GL_HALF_FLOAT)) {
             GlUtil.checkGlError()
             return target
         }
@@ -387,6 +421,14 @@ void main() {
     vTexCoord = aTex;
     gl_Position = vec4(aPos, 0.0, 1.0);
 }
+"""
+
+private const val PASSTHROUGH = """#version 300 es
+precision highp float;
+in vec2 vTexCoord;
+out vec4 fragColor;
+uniform sampler2D uInput;
+void main() { fragColor = texture(uInput, vTexCoord); }
 """
 
 private const val HEADER = """#version 300 es

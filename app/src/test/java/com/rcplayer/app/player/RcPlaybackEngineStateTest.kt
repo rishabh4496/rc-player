@@ -627,4 +627,26 @@ class RcPlaybackEngineStateTest {
             ),
         )
     }
+
+    @Test fun accumulatedSeekStacksRapidTapsAndClampsToDuration() {
+        assertEquals(25_000L, computeAccumulatedSeekTarget(15_000L, null, 10_000L, 120_000L))
+        assertEquals(35_000L, computeAccumulatedSeekTarget(15_000L, 25_000L, 10_000L, 120_000L))
+        assertEquals(120_000L, computeAccumulatedSeekTarget(115_000L, 118_000L, 10_000L, 120_000L))
+        assertEquals(0L, computeAccumulatedSeekTarget(4_000L, 3_000L, -10_000L, 120_000L))
+    }
+
+    @Test fun mediaMetadataCarriesVideoTitleAndSourceSubtitleForNotifications() {
+        val item = com.rcplayer.app.core.model.VideoItem(
+            id = "v-1",
+            title = "Blade Runner 2049",
+            uri = "content://media/external/video/1",
+            sourceType = com.rcplayer.app.core.model.MediaSourceType.LOCAL,
+            resolutionLabel = "4K",
+        )
+        val metadata = buildMediaMetadata(item)
+        assertEquals("Blade Runner 2049", metadata.title?.toString())
+        assertEquals("Blade Runner 2049", metadata.displayTitle?.toString())
+        assertEquals("4K · LOCAL", metadata.artist?.toString())
+        assertEquals("LOCAL", metadata.subtitle?.toString())
+    }
 }

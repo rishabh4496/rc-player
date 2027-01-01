@@ -128,10 +128,12 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private val videoPermissionLauncher = registerForActivityResult(
-        ActivityResultContracts.RequestPermission(),
-    ) { granted ->
-        if (granted) {
+    private val runtimePermissionsLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) { results ->
+        val mediaGranted = results[Manifest.permission.READ_MEDIA_VIDEO] == true ||
+            results[Manifest.permission.READ_EXTERNAL_STORAGE] == true
+        if (mediaGranted) {
             container.libraryViewModel.refresh()
         }
     }
@@ -185,6 +187,7 @@ class MainActivity : ComponentActivity() {
                     openPlayerRequest = openPlayerRequest,
                     onPlayerRequestConsumed = { openPlayerRequest = false },
                     onStartPlayback = { container.startPlaybackFromQueue() },
+                    onStopPlayback = { container.stopPlayback() },
                     onRequestToggleOrientation = { toggleOrientationManually() },
                     onPlayerVisibilityChanged = { visible -> playerVisibleState = visible },
                     initialShortcutTarget = shortcutTargetState,
@@ -231,12 +234,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S &&
-            playerVisibleState &&
-            container.playbackEngine.stateFlow.value.isPlaying
-        ) {
-            enterPipMode()
-        }
+        // PiP is entered explicitly via the player PiP action; pressing Home pauses/stops unless
+        // Background Audio is enabled so playback never runs unexpectedly in the background.
     }
 
     @Composable
@@ -244,11 +243,16 @@ class MainActivity : ComponentActivity() {
         val hdrFlow = remember(container) {
             container.playbackEngine.stateFlow.map { it.hdrUiState }.distinctUntilChanged()
         }
-        val playingFlow = remember(container) {
-            container.playbackEngine.stateFlow.map { it.isPlaying }.distinctUntilChanged()
+        val playbackActivityFlow = remember(container) {
+            container.playbackEngine.stateFlow
+                .map { Triple(it.currentItem != null, it.isPlaying, it.isBuffering) }
+                .distinctUntilChanged()
         }
         val hdrUiState by hdrFlow.collectAsStateWithLifecycle(initialValue = HdrUiState.sdrFallback())
-        val isPlaying by playingFlow.collectAsStateWithLifecycle(initialValue = false)
+        val playbackActivity by playbackActivityFlow.collectAsStateWithLifecycle(
+            initialValue = Triple(false, false, false),
+        )
+        val (hasActiveItem, isPlaying, isBuffering) = playbackActivity
 
         LaunchedEffect(hdrUiState, playerVisible) {
             val hdrActive = playerVisible &&
@@ -270,17 +274,20 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        LaunchedEffect(isPlaying, playerVisible, backgroundAudioEnabled) {
+        LaunchedEffect(hasActiveItem, isPlaying, isBuffering, playerVisible, backgroundAudioEnabled) {
             if (playerVisible && isPlaying) {
                 window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             } else {
                 window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             }
             updatePipParams()
-            // Start foreground MediaSessionService while app is visible (API 31+ forbids background FGS starts).
-            if (isPlaying && backgroundAudioEnabled) {
+            // Always show a live Media3 playback notification while active media plays or buffers,
+            // and remove it cleanly as soon as playback is stopped or idle.
+            if (RcMediaSessionService.shouldRunNotificationService(hasActiveItem, isPlaying, isBuffering)) {
                 RcMediaSessionService.ensureRunning(this@MainActivity)
-            } else if (!isPlaying) {
+            } else if (!hasActiveItem) {
+                RcMediaSessionService.stopNow(this@MainActivity)
+            } else if (!backgroundAudioEnabled) {
                 RcMediaSessionService.stopIfIdle(this@MainActivity)
             }
         }
@@ -310,11 +317,13 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        container.playbackEngine.setHostVisible(true)
         container.playbackEngine.setBackgrounded(false)
     }
 
     override fun onStop() {
         super.onStop()
+        if (!isChangingConfigurations) container.playbackEngine.setHostVisible(false)
         // A floating window on a lit screen is still being watched. Behind a dark screen it is not.
         val screenOn = getSystemService(PowerManager::class.java).isInteractive
         if (!isInPictureInPictureMode || !screenOn) onPictureHidden()
@@ -338,20 +347,29 @@ class MainActivity : ComponentActivity() {
 
     private fun onPictureHidden() {
         val engine = container.playbackEngine
-        if (backgroundAudioAllowed) {
+        val state = engine.stateFlow.value
+        if (backgroundAudioAllowed && (state.isPlaying || engine.exoPlayer.playWhenReady)) {
             engine.setBackgrounded(true)
+            RcMediaSessionService.ensureRunning(this)
         } else if (shouldPauseOnPictureHidden(
                 backgroundAudioEnabled = false,
-                isPlaying = engine.stateFlow.value.isPlaying,
+                isPlaying = state.isPlaying,
                 playWhenReady = engine.exoPlayer.playWhenReady,
             )
         ) {
             engine.pause()
-            RcMediaSessionService.stopIfIdle(this)
+            RcMediaSessionService.stopNow(this)
+        } else if (!state.isPlaying) {
+            RcMediaSessionService.stopNow(this)
         }
     }
 
     private fun captureShortcutIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra(RcMediaSessionService.EXTRA_OPEN_PLAYER, false) == true &&
+            container.playbackEngine.stateFlow.value.currentItem != null
+        ) {
+            openPlayerRequest = true
+        }
         val target = intent?.getStringExtra(RcShortcutsManager.EXTRA_NAV_TARGET) ?: return
         shortcutTargetState = target
         shortcutHostIdState = intent.getStringExtra(RcShortcutsManager.EXTRA_HOST_ID)
@@ -510,7 +528,7 @@ class MainActivity : ComponentActivity() {
         )
         return PipParamsState(
             showPause = showPause,
-            autoEnter = playerVisibleState && showPause,
+            autoEnter = false,
             width = stats.width,
             height = stats.height,
         )
@@ -563,14 +581,23 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun requestMediaReadPermissionIfNeeded() {
-        val permission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            Manifest.permission.READ_MEDIA_VIDEO
-        } else {
-            Manifest.permission.READ_EXTERNAL_STORAGE
+        val needed = buildList {
+            val mediaPermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                Manifest.permission.READ_MEDIA_VIDEO
+            } else {
+                Manifest.permission.READ_EXTERNAL_STORAGE
+            }
+            if (ContextCompat.checkSelfPermission(this@MainActivity, mediaPermission) != PackageManager.PERMISSION_GRANTED) {
+                add(mediaPermission)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            ) {
+                add(Manifest.permission.POST_NOTIFICATIONS)
+            }
         }
-        val granted = ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
-        if (!granted) {
-            videoPermissionLauncher.launch(permission)
+        if (needed.isNotEmpty()) {
+            runtimePermissionsLauncher.launch(needed.toTypedArray())
         }
     }
 }

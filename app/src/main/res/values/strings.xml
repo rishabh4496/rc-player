@@ -3,4 +3,5 @@
     <string name="app_name">RC Player</string>
     <string name="pip_action_play">Play</string>
     <string name="pip_action_pause">Pause</string>
+    <string name="notification_channel_playback">Media playback</string>
 </resources>

@@ -41,28 +41,25 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.MergeType
-import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.ChevronRight
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Computer
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.NetworkCheck
-import androidx.compose.material.icons.filled.PushPin
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Star
-import androidx.compose.material.icons.filled.StarOutline
-import androidx.compose.material.icons.filled.Sync
-import androidx.compose.material.icons.filled.Tab
-import androidx.compose.material.icons.filled.Videocam
-import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.filled.VisibilityOff
-import androidx.compose.material.icons.filled.WifiFind
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.MergeType
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Computer
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.Tab
+import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material.icons.rounded.WifiFind
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material3.AlertDialog
 import com.rcplayer.app.ui.components.RcButton as Button
@@ -97,7 +94,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -127,7 +123,6 @@ import com.rcplayer.app.ui.components.BrowserResults
 import com.rcplayer.app.ui.library.MediaCard
 import com.rcplayer.app.ui.library.MediaFilter
 import com.rcplayer.app.ui.library.VideoTitle
-import com.rcplayer.app.ui.library.fullRow
 import java.util.UUID
 import kotlinx.coroutines.delay
 
@@ -481,7 +476,7 @@ private fun NetworkTopBar(
         leading = if (showBack) {
             {
                 IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = p.textPrimary)
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = p.textPrimary)
                 }
             }
         } else {
@@ -509,7 +504,7 @@ private fun NetworkTopBar(
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Icon(
-                    imageVector = Icons.Default.WifiFind,
+                    imageVector = Icons.Rounded.WifiFind,
                     contentDescription = "Scan Wi-Fi",
                     tint = if (isScanning) p.accent else p.textPrimary,
                 )
@@ -528,7 +523,7 @@ private fun NetworkTopBar(
             modifier = Modifier.size(48.dp),
         ) {
             Icon(
-                imageVector = Icons.Default.Add,
+                imageVector = Icons.Rounded.Add,
                 contentDescription = "Add host",
                 tint = p.accent,
             )
@@ -638,7 +633,7 @@ private fun UtilityBreadcrumbBar(
             modifier = Modifier.size(48.dp),
         ) {
             Icon(
-                imageVector = if (searching) Icons.Default.Close else Icons.Default.Search,
+                imageVector = if (searching) Icons.Rounded.Close else Icons.Rounded.Search,
                 contentDescription = if (searching) "Close search" else "Search folder",
                 tint = if (searching) p.accent else p.textPrimary,
             )
@@ -690,13 +685,13 @@ private fun NetworkEntryRow(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Box(
-                    modifier = Modifier.size(if (viewMode == BrowserViewMode.SMALL_ICONS) 34.dp else 48.dp)
-                        .clip(RcTheme.style.innerShape)
-                        .background((if (entry.isDirectory) p.accent else p.secondaryAccent).copy(alpha = 0.14f)),
+                    modifier = Modifier.size(if (viewMode == BrowserViewMode.SMALL_ICONS) 34.dp else 44.dp)
+                        .clip(CircleShape)
+                        .background((if (entry.isDirectory) p.accent else p.secondaryAccent).copy(alpha = 0.10f)),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        imageVector = if (entry.isDirectory) Icons.Default.Folder else Icons.Default.Videocam,
+                        imageVector = if (entry.isDirectory) Icons.Rounded.Folder else Icons.Rounded.Videocam,
                         contentDescription = null,
                         tint = if (entry.isDirectory) p.accent else p.secondaryAccent,
                         modifier = Modifier.size(if (viewMode == BrowserViewMode.SMALL_ICONS) 18.dp else 24.dp),
@@ -720,24 +715,24 @@ private fun NetworkEntryRow(
                 detailsMode -> 72.dp
                 else -> 58.dp
             })
-            .rcSurface(shape)
             .clickable(onClick = open)
+            .border(0.5.dp, p.border.copy(alpha = 0.28f), shape)
             .padding(start = 12.dp, end = if (entry.isDirectory) 12.dp else 4.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Box(
             modifier = Modifier
-                .size(if (contentMode) 52.dp else 38.dp)
-                .clip(RcTheme.style.innerShape)
-                .background((if (entry.isDirectory) p.accent else p.secondaryAccent).copy(alpha = 0.14f)),
+                .size(if (contentMode) 44.dp else 36.dp)
+                .clip(CircleShape)
+                .background((if (entry.isDirectory) p.accent else p.secondaryAccent).copy(alpha = 0.10f)),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
-                imageVector = if (entry.isDirectory) Icons.Default.Folder else Icons.Default.Videocam,
+                imageVector = if (entry.isDirectory) Icons.Rounded.Folder else Icons.Rounded.Videocam,
                 contentDescription = null,
                 tint = if (entry.isDirectory) p.accent else p.secondaryAccent,
-                modifier = Modifier.size(if (contentMode) 28.dp else 20.dp),
+                modifier = Modifier.size(if (contentMode) 24.dp else 19.dp),
             )
         }
         Column(
@@ -748,14 +743,14 @@ private fun NetworkEntryRow(
             NetworkEntryDetail(entry, viewMode)
         }
         if (entry.isDirectory) {
-            Icon(Icons.Default.ChevronRight, contentDescription = null, tint = p.textMuted, modifier = Modifier.size(20.dp))
+            Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = p.textMuted, modifier = Modifier.size(20.dp))
         } else {
             IconButton(
                 onClick = onEnqueue,
                 modifier = Modifier.size(48.dp),
             ) {
                 Icon(
-                    imageVector = Icons.AutoMirrored.Filled.PlaylistAdd,
+                    imageVector = Icons.AutoMirrored.Rounded.PlaylistAdd,
                     contentDescription = "Add ${entry.name} to queue",
                     tint = p.accent,
                 )
@@ -893,7 +888,7 @@ private fun EmptyNetworkState(
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        imageVector = Icons.Default.WifiFind,
+                        imageVector = Icons.Rounded.WifiFind,
                         contentDescription = null,
                         tint = p.accent,
                         modifier = Modifier.size(26.dp),
@@ -924,7 +919,7 @@ private fun EmptyNetworkState(
                             contentColor = p.onAccent,
                         ),
                     ) {
-                        Icon(Icons.Default.WifiFind, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Rounded.WifiFind, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("Scan Wi-Fi", fontWeight = FontWeight.Bold, fontSize = 13.sp)
                     }
@@ -940,7 +935,7 @@ private fun EmptyNetworkState(
                     onClick = onAddHost,
                     modifier = Modifier.heightIn(min = 48.dp),
                 ) {
-                    Icon(Icons.Default.Add, contentDescription = null, tint = p.accent, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Rounded.Add, contentDescription = null, tint = p.accent, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(4.dp))
                     Text("Add Host", color = p.accent, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                 }
@@ -1056,7 +1051,7 @@ private fun DiscoverySheetContent(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Icon(
-                    imageVector = Icons.Default.WifiFind,
+                    imageVector = Icons.Rounded.WifiFind,
                     contentDescription = null,
                     tint = p.textMuted,
                     modifier = Modifier.size(32.dp),
@@ -1159,7 +1154,7 @@ private fun TabNoticeBanner(
             overflow = TextOverflow.Ellipsis,
         )
         IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
-            Icon(Icons.Default.Close, contentDescription = "Dismiss", tint = p.textMuted, modifier = Modifier.size(16.dp))
+            Icon(Icons.Rounded.Close, contentDescription = "Dismiss", tint = p.textMuted, modifier = Modifier.size(16.dp))
         }
     }
 }
@@ -1179,7 +1174,7 @@ private fun AutoMergeBanner(notice: String, onDismiss: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Icon(Icons.Default.Sync, contentDescription = null, tint = p.accent, modifier = Modifier.size(16.dp))
+        Icon(Icons.Rounded.Sync, contentDescription = null, tint = p.accent, modifier = Modifier.size(16.dp))
         Text(
             text = notice,
             modifier = Modifier.weight(1f),
@@ -1189,7 +1184,7 @@ private fun AutoMergeBanner(notice: String, onDismiss: () -> Unit) {
             overflow = TextOverflow.Ellipsis,
         )
         IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
-            Icon(Icons.Default.Close, contentDescription = "Dismiss", tint = p.textMuted, modifier = Modifier.size(18.dp))
+            Icon(Icons.Rounded.Close, contentDescription = "Dismiss", tint = p.textMuted, modifier = Modifier.size(18.dp))
         }
     }
 }
@@ -1216,7 +1211,7 @@ private fun DiscoveredHostCard(
     MediaCard(highlighted = matched != null) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Icon(
-                imageVector = Icons.Default.Computer,
+                imageVector = Icons.Rounded.Computer,
                 contentDescription = null,
                 tint = if (matched != null) p.success else p.accent,
                 modifier = Modifier.size(22.dp),
@@ -1336,7 +1331,7 @@ private fun BrowserTabStrip(
                     modifier = Modifier.size(48.dp),
                 ) {
                     Icon(
-                        imageVector = Icons.Default.Close,
+                        imageVector = Icons.Rounded.Close,
                         contentDescription = "Close tab",
                         tint = p.textMuted,
                         modifier = Modifier.size(16.dp),
@@ -1353,7 +1348,7 @@ private fun BrowserTabStrip(
                     .background(p.accent.copy(alpha = 0.12f))
                     .border(0.75.dp, p.accent.copy(alpha = 0.4f), CircleShape),
             ) {
-                Icon(Icons.Default.Add, contentDescription = "New tab", tint = p.accent, modifier = Modifier.size(20.dp))
+                Icon(Icons.Rounded.Add, contentDescription = "New tab", tint = p.accent, modifier = Modifier.size(20.dp))
             }
         }
     }
@@ -1682,7 +1677,7 @@ internal fun HostEditor(
                                             modifier = Modifier.size(48.dp),
                                         ) {
                                             Icon(
-                                                Icons.Default.Close,
+                                                Icons.Rounded.Close,
                                                 contentDescription = "Remove IP",
                                                 tint = p.textMuted,
                                                 modifier = Modifier.size(16.dp),
@@ -1721,7 +1716,7 @@ internal fun HostEditor(
                             modifier = Modifier.heightIn(min = 48.dp),
                         ) {
                             Icon(
-                                Icons.AutoMirrored.Filled.MergeType,
+                                Icons.AutoMirrored.Rounded.MergeType,
                                 contentDescription = null,
                                 tint = p.secondaryAccent,
                                 modifier = Modifier.size(18.dp),
@@ -1870,7 +1865,7 @@ private fun HostField(label: String, value: String, type: KeyboardType = Keyboar
             {
                 IconButton(onClick = { reveal = !reveal }, modifier = Modifier.size(48.dp)) {
                     Icon(
-                        if (reveal) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                        if (reveal) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
                         contentDescription = if (reveal) "Hide password" else "Show password",
                         tint = p.textMuted,
                     )

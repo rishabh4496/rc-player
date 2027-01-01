@@ -70,4 +70,50 @@ class LibraryMergeTest {
         val result = mergeLibrary(listOf(a), listOf(a, b), listOf(played), mapOf("a" to 20L, "b" to 30L))
         assertEquals(listOf(played.copy(lastPositionMs = 20), b.copy(lastPositionMs = 30)), result)
     }
+
+    @Test fun mediaDocumentVideoIdsMatchMediaStoreIds() {
+        assertEquals(
+            42L,
+            mediaStoreVideoIdForDocument(
+                "com.android.providers.media.documents",
+                "video:42",
+            ),
+        )
+        assertNull(mediaStoreVideoIdForDocument("com.android.externalstorage.documents", "primary:Movies/a.mp4"))
+        assertNull(mediaStoreVideoIdForDocument("com.android.providers.media.documents", "image:42"))
+        assertNull(mediaStoreVideoIdForDocument("com.android.providers.media.documents", "video:not-a-number"))
+    }
+
+    @Test fun externalStorageDocumentIdsResolveToTheirContainingFolder() {
+        assertEquals(
+            "Movies/RCPlayerSamples/",
+            externalStorageRelativePathForDocument(
+                "com.android.externalstorage.documents",
+                "primary:Movies/RCPlayerSamples/clip.mp4",
+            ),
+        )
+        assertNull(externalStorageRelativePathForDocument("com.android.externalstorage.documents", "primary:clip.mp4"))
+        assertNull(externalStorageRelativePathForDocument("com.android.providers.media.documents", "primary:Movies/clip.mp4"))
+    }
+
+    @Test fun pickedDocumentMergeKeepsScannedMetadataWithoutDuplicate() {
+        val scanned = VideoItem(
+            id = "content://media/external/video/media/42",
+            title = "clip.mp4",
+            uri = "content://media/external/video/media/42",
+            sourceType = MediaSourceType.LOCAL,
+            durationMs = 15_000,
+            sizeBytes = 4_096,
+            dateAddedEpochMs = 100,
+        )
+        val picked = scanned.copy(
+            uri = "content://com.android.providers.media.documents/document/video%3A42",
+            durationMs = 0,
+            dateAddedEpochMs = 200,
+        )
+
+        val result = mergeLibrary(listOf(scanned), listOf(picked), emptyList(), emptyMap())
+
+        assertEquals(listOf(scanned), result)
+    }
 }

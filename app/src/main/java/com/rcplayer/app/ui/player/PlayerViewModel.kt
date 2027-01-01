@@ -219,6 +219,25 @@ class PlayerViewModel(
     fun togglePlayPause() {
         if (castState.value.isCasting) castController?.togglePlayback() else playbackEngine.playPause()
     }
+    fun pausePlayback() {
+        if (!castState.value.isCasting) playbackEngine.pause()
+    }
+    fun stopPlayback() {
+        stopSpeedBoost()
+        sleepTimerJob?.cancel()
+        stopCasting()
+        playbackEngine.stopPlayback()
+        state.update {
+            it.copy(
+                scrubPositionMs = null,
+                scrubPreviewBytes = null,
+                sleepTimerRemainingSec = null,
+                sleepTimerDurationMinutes = null,
+                sleepTimerEndOfVideo = false,
+                isQueueDrawerOpen = false,
+            )
+        }
+    }
     fun seekTo(positionMs: Long) {
         if (castState.value.isCasting) castController?.seekTo(positionMs) else playbackEngine.seekTo(positionMs)
     }
@@ -326,7 +345,8 @@ class PlayerViewModel(
     fun beginScrub() {
         val castPosition = castState.value.takeIf { it.isCasting }?.positionMs
         if (castPosition == null) playbackEngine.beginScrub()
-        state.update { it.copy(scrubPositionMs = castPosition ?: it.playback.positionMs, scrubPreviewBytes = null) }
+        val livePosition = castPosition ?: playbackEngine.positionMsFlow.value.coerceAtLeast(0L)
+        state.update { it.copy(scrubPositionMs = livePosition, scrubPreviewBytes = null) }
     }
 
     fun updateScrub(positionMs: Long) {
@@ -627,6 +647,7 @@ class PlayerViewModel(
     }
 
     fun setAiStrengthPercent(percent: Int) = setAiStrength(percent)
+    fun setPlayerPanelOpen(open: Boolean) = playbackEngine.setVideoEffectsBypassedByUi(open)
     fun setVividEnabled(enabled: Boolean) {
         scope.launch { settingsStore.setVividEnabled(enabled) }
     }

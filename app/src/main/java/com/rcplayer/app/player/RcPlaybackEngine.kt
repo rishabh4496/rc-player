@@ -10,6 +10,7 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Metadata
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
@@ -28,6 +29,7 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.DecoderCounters
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter
 import androidx.media3.exoplayer.mediacodec.MediaCodecInfo
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
@@ -57,6 +59,7 @@ import com.rcplayer.app.core.model.ResizeMode
 import com.rcplayer.app.core.model.SmbOperationException
 import com.rcplayer.app.core.model.TrackOption
 import com.rcplayer.app.core.model.VideoItem
+import com.rcplayer.app.player.ai.AiHardwareOptimizer
 import com.rcplayer.app.player.ai.EnhanceEffect
 import com.rcplayer.app.player.ai.ComparisonGlEffect
 import com.rcplayer.app.player.ai.MpvMultiPassGlEffect
@@ -69,6 +72,7 @@ import com.rcplayer.app.platform.isHlsLink
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
@@ -227,6 +231,31 @@ internal fun decoderFrameCounts(counters: DecoderCounters): Pair<Long, Long> {
 
 internal fun bandwidthEstimateKbps(bitrateEstimate: Long): Int =
     (bitrateEstimate.coerceAtLeast(0L) / 1_000L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+
+@OptIn(UnstableApi::class)
+internal fun buildMediaMetadata(item: VideoItem): MediaMetadata {
+    val subtitle = listOfNotNull(item.resolutionLabel, item.sourceType.name)
+        .joinToString(" · ")
+        .ifBlank { "RC Player" }
+    return MediaMetadata.Builder()
+        .setTitle(item.title)
+        .setDisplayTitle(item.title)
+        .setArtist(subtitle)
+        .setSubtitle(item.sourceType.name)
+        .setMediaType(MediaMetadata.MEDIA_TYPE_VIDEO)
+        .build()
+}
+
+internal fun computeAccumulatedSeekTarget(
+    currentPositionMs: Long,
+    pendingTargetMs: Long?,
+    deltaMs: Long,
+    durationMs: Long,
+): Long {
+    val base = (pendingTargetMs ?: currentPositionMs).coerceAtLeast(0L)
+    val raw = base + deltaMs
+    return if (durationMs > 0L) raw.coerceIn(0L, durationMs) else raw.coerceAtLeast(0L)
+}
 
 internal class VideoEffectGenerationState {
     var currentGeneration: Long = 0L
@@ -395,6 +424,10 @@ internal fun buildVideoEffectChain(
     comparisonStateProvider: () -> ComparisonRenderState = { ComparisonRenderState() },
     casSharpnessProvider: () -> Float = { 0.45f },
     onShaderPassMs: ((Float) -> Unit)? = null,
+    bypassProvider: () -> Boolean = { false },
+    totalRamMbProvider: () -> Long = { 8192L },
+    sourceFpsProvider: () -> Float = { 0f },
+    onShaderOverloaded: () -> Unit = {},
 ): List<androidx.media3.common.Effect> {
     val activeAiModel = aiModel?.takeIf { model ->
         plan.aiModelId != null && when (model.runtime) {
@@ -425,6 +458,8 @@ internal fun buildVideoEffectChain(
                         // NCNN is asynchronous. The downstream EnhanceEffect can draw immediately
                         // before NCNN has produced a fresh frame, so only NCNN can confirm AI active.
                         onFirstFrameDrawn = onFinalEffectFirstFrameDrawn,
+                        bypassProvider = bypassProvider,
+                        totalRamMbProvider = totalRamMbProvider,
                     ),
                 )
             } else {
@@ -437,6 +472,10 @@ internal fun buildVideoEffectChain(
                         splitProvider = splitProvider,
                         externalComparisonManaged = comparisonHolder != null,
                         onFirstFrameDrawn = if (aiIsFinalEffect) onFinalEffectFirstFrameDrawn else null,
+                        bypassProvider = bypassProvider,
+                        totalRamMbProvider = totalRamMbProvider,
+                        sourceFpsProvider = sourceFpsProvider,
+                        onOverloaded = onShaderOverloaded,
                     ),
                 )
             }
@@ -452,6 +491,7 @@ internal fun buildVideoEffectChain(
                     onRuntimeError = onEnhanceRuntimeError,
                     onFirstFrameDrawn = if (ncnnAiIsAttached) null else onFinalEffectFirstFrameDrawn,
                     externalComparisonManaged = comparisonHolder != null,
+                    bypassProvider = bypassProvider,
                 ),
             )
         }
@@ -489,11 +529,22 @@ class RcPlaybackEngine(
     private var parsedAiShader: ParsedMpvShader? = null
     private var requestedNativeModelFiles: List<String> = emptyList()
     private var aiErrorMessage: String? = null
+    private var aiInferenceSlow = false
+    private var liveStandIn: Pair<AiModelSpec, ParsedMpvShader>? = null
+    /** Set after the selected neural model misses realtime; it stays set until another model is chosen. */
+    private var standInActive = false
     private var requestedSpeed: Float = 1.0f
     private var videoEffectsPipelineInitialized = false
     private var backgrounded = false
+    private var hostVisible = true
+    /** Frames per second the video needs right now, read by the GL thread; 0 while not judgeable. */
+    @Volatile
+    private var judgedFps = 0f
     private var disabledTrackTypesInForeground: Set<Int> = emptySet()
     private val appContext = context.applicationContext
+    private val totalRamMb = AiHardwareOptimizer.detectTotalRamMb(appContext)
+    private val fastPassthroughActive = AtomicBoolean(false)
+    private val playerPanelBypassActive = AtomicBoolean(false)
     private val audioEffects = AudioEffectsController(appContext)
     private val audioDelayMs = AtomicInteger(0)
     private val subtitleDelayMs = AtomicInteger(0)
@@ -529,6 +580,9 @@ class RcPlaybackEngine(
         ),
     )
     override val stateFlow = state.asStateFlow()
+
+    override fun livePositionMs(itemId: String): Long? =
+        exoPlayer.currentPosition.coerceAtLeast(0L).takeIf { exoPlayer.currentMediaItem?.mediaId == itemId }
 
     private val renderersFactory = object : AudioDelayRenderersFactory(context, audioDelayMs::get) {
         override fun getCodecAdapterFactory(): MediaCodecAdapter.Factory = HdrMediaCodecAdapterFactory(
@@ -589,7 +643,7 @@ class RcPlaybackEngine(
         )
         .setLoadControl(
             DefaultLoadControl.Builder()
-                .setBufferDurationsMs(30_000, 60_000, 1_500, 3_500)
+                .setBufferDurationsMs(20_000, 50_000, 600, 1_800)
                 .setTargetBufferBytes(64 * 1024 * 1024)
                 .setPrioritizeTimeOverSizeThresholds(true)
                 .setBackBuffer(15_000, false)
@@ -602,6 +656,30 @@ class RcPlaybackEngine(
     private var scrubOriginMs = 0L
     private var pendingScrubPositionMs = 0L
     private var lastScrubSeekMs = 0L
+    private var pendingTapSeekTargetMs: Long? = null
+    private var pendingTapSeekExpiresAtMs: Long = 0L
+    private var lastTapSeekDispatchMs: Long = 0L
+    private val clearTapSeekTarget = Runnable {
+        pendingTapSeekTargetMs = null
+        if (!scrubbing) {
+            exoPlayer.setSeekParameters(SeekParameters.DEFAULT)
+        }
+    }
+    private val clearFastPassthrough = Runnable {
+        if (!scrubbing) {
+            fastPassthroughActive.set(false)
+        }
+    }
+    private fun triggerFastSeekPassthrough() {
+        fastPassthroughActive.set(true)
+        handler.removeCallbacks(clearFastPassthrough)
+        handler.postDelayed(clearFastPassthrough, SEEK_PASSTHROUGH_SETTLE_MS)
+    }
+    private val dispatchTapSeek = Runnable {
+        val target = pendingTapSeekTargetMs ?: return@Runnable
+        seekToPlayerPosition(target)
+        lastTapSeekDispatchMs = android.os.SystemClock.elapsedRealtime()
+    }
     private val scrubSeek = Runnable {
         if (scrubbing) {
             seekToPlayerPosition(pendingScrubPositionMs)
@@ -675,12 +753,14 @@ class RcPlaybackEngine(
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 if (scrubbing) finishScrubbing()
+                dropPendingTapSeek()
                 chaptersByStartMs.clear()
                 state.update { it.copy(abLoopStartMs = null, abLoopEndMs = null, chapters = emptyList()) }
                 reapplyRequestedSpeed()
                 publishPosition()
-                if (aiErrorMessage?.contains("slower than playback") == true) {
+                if (aiInferenceSlow && !standInActive) {
                     aiErrorMessage = null
+                    aiInferenceSlow = false
                     updateVideoEffects(forceRecover = true)
                 }
             }
@@ -765,7 +845,10 @@ class RcPlaybackEngine(
     }
 
     private fun publishPosition(positionMs: Long = exoPlayer.currentPosition.coerceAtLeast(0L)) {
-        _positionMsFlow.value = positionMs.coerceAtLeast(0L)
+        val displayed = pendingTapSeekTargetMs?.takeIf {
+            android.os.SystemClock.elapsedRealtime() < pendingTapSeekExpiresAtMs
+        } ?: positionMs
+        _positionMsFlow.value = displayed.coerceAtLeast(0L)
     }
 
     private fun reapplyRequestedSpeed() {
@@ -775,7 +858,10 @@ class RcPlaybackEngine(
     private fun syncState() {
         val index = exoPlayer.currentMediaItemIndex
         val next = queue.getOrNull(index + 1)
-        val position = exoPlayer.currentPosition.coerceAtLeast(0L)
+        val rawPosition = exoPlayer.currentPosition.coerceAtLeast(0L)
+        val position = pendingTapSeekTargetMs?.takeIf {
+            android.os.SystemClock.elapsedRealtime() < pendingTapSeekExpiresAtMs
+        } ?: rawPosition
         _positionMsFlow.value = position
         state.update {
             it.copy(
@@ -791,6 +877,10 @@ class RcPlaybackEngine(
     }
 
     private fun updateProgress() {
+        judgedFps = exoPlayer.videoFormat?.frameRate
+            ?.takeIf { it > 0f && exoPlayer.isPlaying && exoPlayer.playbackParameters.speed <= 1.01f }
+            ?.let { it * exoPlayer.playbackParameters.speed }
+            ?: 0f
         val position = exoPlayer.currentPosition.coerceAtLeast(0L)
         publishPosition(position)
         val loopTarget = computeAbLoopSeekTarget(
@@ -875,6 +965,11 @@ class RcPlaybackEngine(
 
     private fun Format.codecLabel(): String? = codecs?.takeIf { it.isNotBlank() }
         ?: sampleMimeType?.takeIf { it.isNotBlank() }
+
+    fun setHostVisible(visible: Boolean) = runOnPlayerThread { hostVisible = visible }
+
+    /** Newly loaded media starts by itself only on screen, or while background audio is carrying on. */
+    private fun autoPlayAllowed() = hostVisible || backgrounded
 
     /**
      * While only audio can be heard, stop decoding picture and subtitles, which also lets the
@@ -993,10 +1088,14 @@ class RcPlaybackEngine(
 
     override fun loadQueue(items: List<VideoItem>, startIndex: Int, startPositionMs: Long) = runOnPlayerThread {
         if (scrubbing) finishScrubbing()
+        dropPendingTapSeek()
         queue = items.toList()
         activeVideoTrack = null
         decodedHdrOutput.set(null)
-        if (aiErrorMessage?.contains("slower than playback") == true) aiErrorMessage = null
+        if (aiInferenceSlow && !standInActive) {
+            aiErrorMessage = null
+            aiInferenceSlow = false
+        }
         lastErrorWasVideoEffect = false
         effectState.clearFailedPlan()
         state.update { it.copy(errorMessage = null) }
@@ -1015,6 +1114,7 @@ class RcPlaybackEngine(
             MediaItem.Builder()
                 .setMediaId(item.id)
                 .setUri(item.uri)
+                .setMediaMetadata(buildMediaMetadata(item))
                 // Links ending in .m3u8 are named as HLS so Media3 uses its HLS source.
                 .setMimeType(MimeTypes.APPLICATION_M3U8.takeIf { isHlsLink(item.uri) })
                 .setSubtitleConfigurations(listOfNotNull(item.subtitleUri?.let { subtitleConfiguration(it) }))
@@ -1025,7 +1125,7 @@ class RcPlaybackEngine(
         reapplyRequestedSpeed()
         publishPosition(startPositionMs)
         exoPlayer.prepare()
-        exoPlayer.play()
+        exoPlayer.playWhenReady = autoPlayAllowed()
         syncState()
     }
 
@@ -1040,20 +1140,103 @@ class RcPlaybackEngine(
 
     override fun pause() = runOnPlayerThread { exoPlayer.pause() }
 
+    override fun stopPlayback() = runOnPlayerThread {
+        handler.removeCallbacks(progress)
+        handler.removeCallbacks(scrubSeek)
+        handler.removeCallbacks(dispatchTapSeek)
+        handler.removeCallbacks(clearTapSeekTarget)
+        handler.removeCallbacks(clearFastPassthrough)
+        fastPassthroughActive.set(false)
+        pendingTapSeekTargetMs = null
+        pendingTapSeekExpiresAtMs = 0L
+        if (scrubbing) {
+            scrubbing = false
+            exoPlayer.setScrubbingModeEnabled(false)
+        }
+        exoPlayer.setSeekParameters(SeekParameters.DEFAULT)
+        exoPlayer.pause()
+        exoPlayer.stop()
+        exoPlayer.clearMediaItems()
+        queue = emptyList()
+        activeVideoTrack = null
+        decodedHdrOutput.set(null)
+        chaptersByStartMs.clear()
+        lastErrorWasVideoEffect = false
+        effectState.resetFirstFrameConfirmation()
+        _positionMsFlow.value = 0L
+        state.update {
+            it.copy(
+                currentItem = null,
+                isPlaying = false,
+                isBuffering = false,
+                isScrubbing = false,
+                positionMs = 0L,
+                durationMs = 0L,
+                errorMessage = null,
+                abLoopStartMs = null,
+                abLoopEndMs = null,
+                chapters = emptyList(),
+            )
+        }
+    }
+
     override fun seekTo(positionMs: Long) = runOnPlayerThread {
-        seekToPlayerPosition(positionMs)
-        publishPosition(positionMs)
+        handler.removeCallbacks(dispatchTapSeek)
+        handler.removeCallbacks(clearTapSeekTarget)
+        triggerFastSeekPassthrough()
+        val clamped = clampPosition(positionMs)
+        pendingTapSeekTargetMs = null
+        pendingTapSeekExpiresAtMs = 0L
+        exoPlayer.setSeekParameters(SeekParameters.EXACT)
+        seekToPlayerPosition(clamped)
+        publishPosition(clamped)
+        handler.postDelayed(clearTapSeekTarget, TAP_SEEK_ACCUMULATION_WINDOW_MS)
         syncState()
     }
 
-    override fun seekBy(deltaMs: Long) = runOnPlayerThread { seekTo(exoPlayer.currentPosition + deltaMs) }
+    override fun seekBy(deltaMs: Long) = runOnPlayerThread {
+        handler.removeCallbacks(scrubSeek)
+        if (scrubbing) finishScrubbing()
+        triggerFastSeekPassthrough()
+        val now = android.os.SystemClock.elapsedRealtime()
+        val activePending = pendingTapSeekTargetMs?.takeIf { now < pendingTapSeekExpiresAtMs }
+        val duration = exoPlayer.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
+        val target = computeAccumulatedSeekTarget(
+            currentPositionMs = exoPlayer.currentPosition.coerceAtLeast(0L),
+            pendingTargetMs = activePending,
+            deltaMs = deltaMs,
+            durationMs = duration,
+        )
+        pendingTapSeekTargetMs = target
+        pendingTapSeekExpiresAtMs = now + TAP_SEEK_ACCUMULATION_WINDOW_MS
+        exoPlayer.setSeekParameters(SeekParameters.CLOSEST_SYNC)
+        _positionMsFlow.value = target
+        state.update { it.copy(positionMs = target) }
+        handler.removeCallbacks(clearTapSeekTarget)
+        handler.postDelayed(clearTapSeekTarget, TAP_SEEK_ACCUMULATION_WINDOW_MS)
+
+        val elapsed = now - lastTapSeekDispatchMs
+        handler.removeCallbacks(dispatchTapSeek)
+        if (activePending == null || elapsed >= TAP_SEEK_COALESCE_MS) {
+            dispatchTapSeek.run()
+        } else {
+            handler.postDelayed(dispatchTapSeek, TAP_SEEK_COALESCE_MS - elapsed)
+        }
+    }
 
     override fun beginScrub() = runOnPlayerThread {
         handler.removeCallbacks(scrubSeek)
+        handler.removeCallbacks(dispatchTapSeek)
+        handler.removeCallbacks(clearTapSeekTarget)
+        pendingTapSeekTargetMs = null
+        pendingTapSeekExpiresAtMs = 0L
         scrubOriginMs = exoPlayer.currentPosition.coerceAtLeast(0L)
         pendingScrubPositionMs = scrubOriginMs
         lastScrubSeekMs = android.os.SystemClock.elapsedRealtime()
         scrubbing = true
+        fastPassthroughActive.set(true)
+        handler.removeCallbacks(clearFastPassthrough)
+        exoPlayer.setSeekParameters(SeekParameters.CLOSEST_SYNC)
         exoPlayer.setScrubbingModeEnabled(true)
         state.update { it.copy(isScrubbing = true) }
         publishPosition(scrubOriginMs)
@@ -1061,6 +1244,8 @@ class RcPlaybackEngine(
 
     override fun updateScrub(positionMs: Long) = runOnPlayerThread {
         if (!scrubbing) beginScrub()
+        fastPassthroughActive.set(true)
+        handler.removeCallbacks(clearFastPassthrough)
         pendingScrubPositionMs = clampPosition(positionMs)
         publishPosition(pendingScrubPositionMs)
         val elapsed = android.os.SystemClock.elapsedRealtime() - lastScrubSeekMs
@@ -1080,16 +1265,31 @@ class RcPlaybackEngine(
         }
         handler.removeCallbacks(scrubSeek)
         pendingScrubPositionMs = clampPosition(positionMs)
+        // Disable scrub mode before the final seek so ExoPlayer lands cleanly and resumes immediately.
+        scrubbing = false
+        exoPlayer.setScrubbingModeEnabled(false)
+        exoPlayer.setSeekParameters(SeekParameters.EXACT)
         seekToPlayerPosition(pendingScrubPositionMs)
-        finishScrubbing()
+        state.update { it.copy(isScrubbing = false) }
+        publishPosition(pendingScrubPositionMs)
+        handler.removeCallbacks(clearTapSeekTarget)
+        handler.postDelayed(clearTapSeekTarget, TAP_SEEK_ACCUMULATION_WINDOW_MS)
+        handler.removeCallbacks(clearFastPassthrough)
+        handler.postDelayed(clearFastPassthrough, SEEK_PASSTHROUGH_SETTLE_MS)
         syncState()
     }
 
     override fun cancelScrub() = runOnPlayerThread {
         if (!scrubbing) return@runOnPlayerThread
         handler.removeCallbacks(scrubSeek)
+        scrubbing = false
+        exoPlayer.setScrubbingModeEnabled(false)
+        exoPlayer.setSeekParameters(SeekParameters.DEFAULT)
         seekToPlayerPosition(scrubOriginMs)
-        finishScrubbing()
+        state.update { it.copy(isScrubbing = false) }
+        publishPosition(scrubOriginMs)
+        handler.removeCallbacks(clearFastPassthrough)
+        handler.postDelayed(clearFastPassthrough, SEEK_PASSTHROUGH_SETTLE_MS)
         syncState()
     }
 
@@ -1100,9 +1300,21 @@ class RcPlaybackEngine(
 
     private fun seekToPlayerPosition(positionMs: Long) = exoPlayer.seekTo(clampPosition(positionMs))
 
+    /** A coalesced tap seek targets one video; it must not land on whichever plays next. */
+    private fun dropPendingTapSeek() {
+        handler.removeCallbacks(dispatchTapSeek)
+        handler.removeCallbacks(clearTapSeekTarget)
+        pendingTapSeekTargetMs = null
+        pendingTapSeekExpiresAtMs = 0L
+    }
+
     private fun finishScrubbing() {
+        handler.removeCallbacks(scrubSeek)
+        handler.removeCallbacks(clearFastPassthrough)
+        handler.postDelayed(clearFastPassthrough, SEEK_PASSTHROUGH_SETTLE_MS)
         scrubbing = false
         exoPlayer.setScrubbingModeEnabled(false)
+        exoPlayer.setSeekParameters(SeekParameters.DEFAULT)
         state.update { it.copy(isScrubbing = false) }
         publishPosition()
     }
@@ -1112,6 +1324,7 @@ class RcPlaybackEngine(
 
     override fun selectQueueIndex(index: Int) = runOnPlayerThread {
         if (index !in queue.indices) return@runOnPlayerThread
+        dropPendingTapSeek()
         lastErrorWasVideoEffect = false
         state.update { it.copy(errorMessage = null) }
         exoPlayer.seekToDefaultPosition(index)
@@ -1272,14 +1485,32 @@ class RcPlaybackEngine(
         applyAiEnhancement(model, null, modelFiles, strengthPercent)
     }
 
+    override fun setAiLiveStandIn(model: AiModelSpec?, shaderSource: String?) = runOnPlayerThread {
+        if (liveStandIn?.first?.id == model?.id) return@runOnPlayerThread
+        liveStandIn = if (model != null && !shaderSource.isNullOrBlank()) {
+            runCatching { model to MpvShaderParser.parse(shaderSource) }.getOrNull()
+        } else {
+            null
+        }
+        if (standInActive) {
+            standInActive = liveStandIn != null
+            updateVideoEffects()
+        }
+    }
+
     private fun applyAiEnhancement(
         model: AiModelSpec?,
         shaderSource: String?,
         modelFiles: List<String>,
         strengthPercent: Int,
     ) {
+        if (model?.id != requestedAiModel?.id && standInActive) {
+            standInActive = false
+            aiErrorMessage = null
+            aiInferenceSlow = false
+        }
         val keepSlowPauseVisible = shouldRetainAiSlowPause(
-            slowPauseIsActive = aiErrorMessage?.contains("slower than playback") == true,
+            slowPauseIsActive = aiInferenceSlow,
             model = model,
             requestedModelId = requestedAiModel?.id,
             modelFiles = modelFiles,
@@ -1289,7 +1520,10 @@ class RcPlaybackEngine(
         // Effects read the strength on every drawn frame, so a moving video needs no rebuild.
         // Only a still frame must be rebuilt to redraw with the new value.
         val redrawStill = aiStrength.getAndSet(strength) != strength && !exoPlayer.isPlaying
-        if (!keepSlowPauseVisible) aiErrorMessage = null
+        if (!keepSlowPauseVisible) {
+            aiErrorMessage = null
+            aiInferenceSlow = false
+        }
         if (model == null) {
             requestedAiModel = null
             parsedAiShader = null
@@ -1349,6 +1583,10 @@ class RcPlaybackEngine(
         updateVideoEffects()
     }
 
+    override fun setVideoEffectsBypassedByUi(bypassed: Boolean) {
+        playerPanelBypassActive.set(bypassed)
+    }
+
     override fun setVideoEnhancements(
         vividEnabled: Boolean,
         sharpenEnabled: Boolean,
@@ -1401,8 +1639,9 @@ class RcPlaybackEngine(
 
     private fun handleEffectFirstFrameDrawn(generation: Long) {
         if (effectState.onFirstFrameDrawn(generation, videoFormat)) {
-            if (effectState.appliedPlan.aiModelId != null) {
+            if (effectState.appliedPlan.aiModelId != null && !standInActive) {
                 aiErrorMessage = null
+                aiInferenceSlow = false
             }
             updateEnhancementState(videoFormat != HdrFormat.SDR)
         }
@@ -1410,24 +1649,57 @@ class RcPlaybackEngine(
 
     private fun handleAiEffectRuntimeError(generation: Long, message: String) {
         effectState.onAiRuntimeError(generation) ?: return
+        if (standInActive) {
+            // The substitute failed, not the model the user chose. Drop only the substitute.
+            liveStandIn = null
+            standInActive = false
+            aiErrorMessage = null
+            aiInferenceSlow = false
+            updateVideoEffects(forceRecover = true)
+            return
+        }
         requestedAiModel = null
         parsedAiShader = null
         requestedNativeModelFiles = emptyList()
         aiErrorMessage = message
+        aiInferenceSlow = false
         updateVideoEffects(forceRecover = true)
     }
 
     private fun handleAiInferenceTooSlow(generation: Long) {
         if (!effectState.isCurrentGeneration(generation) || requestedAiModel?.runtime != AiModelRuntime.NCNN) return
         effectState.resetFirstFrameConfirmation()
-        aiErrorMessage = "${requestedAiModel?.shortName ?: "NCNN model"} is slower than playback on this device; AI paused and the decoded video remains visible. Seek or change videos to retry."
-        updateEnhancementState(videoFormat != HdrFormat.SDR)
+        val name = requestedAiModel?.shortName ?: "NCNN model"
+        val standIn = liveStandIn
+        aiInferenceSlow = true
+        if (standIn != null) {
+            standInActive = true
+            aiErrorMessage = "$name is too heavy to run live on this device, so ${standIn.first.shortName} is enhancing in its place. Pick another model to change this."
+            updateVideoEffects()
+        } else {
+            aiErrorMessage = "$name is slower than playback on this device; AI paused and the decoded video remains visible. Download a GPU shader model to keep enhancement live."
+            updateEnhancementState(videoFormat != HdrFormat.SDR)
+        }
+    }
+
+    private fun handleShaderOverloaded(generation: Long) {
+        val requested = requestedAiModel ?: return
+        if (!effectState.isCurrentGeneration(generation) || standInActive) return
+        if (requested.runtime != AiModelRuntime.GLSL_SHADER) return
+        // Only a lighter model is worth switching to.
+        val standIn = liveStandIn?.takeIf { it.first.id != requested.id } ?: return
+        effectState.resetFirstFrameConfirmation()
+        standInActive = true
+        aiInferenceSlow = true
+        aiErrorMessage = "${requested.shortName} cannot hold this video's frame rate on this device, so ${standIn.first.shortName} is enhancing in its place. Pick another model to change this."
+        updateVideoEffects()
     }
 
     private fun handleEnhanceEffectRuntimeError(generation: Long, message: String) {
         val failedPlan = effectState.onEnhanceRuntimeError(generation) ?: return
         if (failedPlan.aiModelId != null) {
             aiErrorMessage = message
+            aiInferenceSlow = false
         }
         updateVideoEffects(forceRecover = true)
         updateEnhancementState(videoFormat != HdrFormat.SDR)
@@ -1443,7 +1715,8 @@ class RcPlaybackEngine(
         forceRebuild: Boolean = false,
     ) {
         val hdrBlocked = videoFormat != HdrFormat.SDR
-        val activeModel = requestedAiModel?.takeIf {
+        val standIn = activeStandIn()
+        val activeModel = standIn?.first ?: requestedAiModel?.takeIf {
             if (it.runtime == AiModelRuntime.NCNN) requestedNativeModelFiles.size == 2 else parsedAiShader != null
         }
         val resolvedPlan = VideoEffectPolicy.resolve(
@@ -1480,7 +1753,7 @@ class RcPlaybackEngine(
         val effects = buildVideoEffectChain(
             plan = plan,
             aiModel = activeModel,
-            parsedAiShader = parsedAiShader,
+            parsedAiShader = standIn?.second ?: parsedAiShader,
             aiStrengthProvider = { aiStrength.get() },
             sharpnessProvider = { sharpnessAmount.get() },
             vividProvider = { vividAmount.get() },
@@ -1503,6 +1776,12 @@ class RcPlaybackEngine(
             comparisonStateProvider = { comparisonRenderState.get() },
             casSharpnessProvider = { sharpnessAmount.get().coerceAtLeast(0.45f) },
             onShaderPassMs = { shaderPassMs.set(it) },
+            bypassProvider = { fastPassthroughActive.get() || playerPanelBypassActive.get() },
+            totalRamMbProvider = { totalRamMb },
+            sourceFpsProvider = { judgedFps },
+            onShaderOverloaded = {
+                runOnPlayerThread { handleShaderOverloaded(generation) }
+            },
         )
         val hadVideoEffectError = lastErrorWasVideoEffect || isVideoEffectPlaybackError(exoPlayer.playerError)
         if (applyVideoEffectsSafely(effects, forceRecover = forceRecover)) {
@@ -1515,6 +1794,7 @@ class RcPlaybackEngine(
             parsedAiShader = null
             requestedNativeModelFiles = emptyList()
             aiErrorMessage = "GPU video effects are unavailable on this device."
+            aiInferenceSlow = false
         }
         updateEnhancementState(hdrBlocked)
     }
@@ -1522,13 +1802,17 @@ class RcPlaybackEngine(
     private fun updateEnhancementState(hdrBlocked: Boolean) {
         val hdrUiState = resolveEffectiveHdrUiState()
         val model = requestedAiModel
-        val active = effectState.isAiActive(videoFormat, model?.id)
+        val standIn = activeStandIn()
+        val runningId = standIn?.first?.id ?: model?.id
+        val active = effectState.isAiActive(videoFormat, runningId)
         state.update {
             it.copy(
                 hdrUiState = hdrUiState,
-                activeAiModelId = model?.id.takeIf { active },
+                activeAiModelId = runningId.takeIf { active },
+                aiStandInName = standIn?.first?.shortName.takeIf { !hdrBlocked },
                 aiStatusBadge = when {
-                    !hdrBlocked && model?.runtime == AiModelRuntime.NCNN && aiErrorMessage?.contains("slower than playback") == true -> "AI SLOW"
+                    !hdrBlocked && standIn != null -> "AI · LIVE · ${standIn.first.shortName}"
+                    !hdrBlocked && model?.runtime == AiModelRuntime.NCNN && aiInferenceSlow -> "AI SLOW"
                     !hdrBlocked && model != null && aiErrorMessage != null -> "AI ERROR"
                     !hdrBlocked && model == null && aiErrorMessage != null -> "AI ERROR"
                     hdrBlocked && model != null -> "AI · HDR VIDEO"
@@ -1536,6 +1820,7 @@ class RcPlaybackEngine(
                     else -> "AI · OFF"
                 },
                 aiErrorMessage = aiErrorMessage,
+                aiInferenceSlow = aiInferenceSlow,
                 vividEnabled = vividEnabled,
                 sharpenEnabled = sharpenEnabled,
                 sharpnessPercent = sharpnessPercent,
@@ -1549,6 +1834,9 @@ class RcPlaybackEngine(
             )
         }
     }
+
+    private fun activeStandIn(): Pair<AiModelSpec, ParsedMpvShader>? =
+        liveStandIn?.takeIf { standInActive && requestedAiModel != null }
 
     private fun restartCurrentPlayback() {
         if (queue.isEmpty()) return
@@ -1608,6 +1896,11 @@ class RcPlaybackEngine(
         effectState.invalidate()
         handler.removeCallbacks(progress)
         handler.removeCallbacks(scrubSeek)
+        handler.removeCallbacks(dispatchTapSeek)
+        handler.removeCallbacks(clearTapSeekTarget)
+        handler.removeCallbacks(clearFastPassthrough)
+        fastPassthroughActive.set(false)
+        pendingTapSeekTargetMs = null
         if (scrubbing) {
             runCatching { exoPlayer.setScrubbingModeEnabled(false) }
             scrubbing = false
@@ -1618,8 +1911,11 @@ class RcPlaybackEngine(
 
     private companion object {
         const val VIVID_AMOUNT = 1.0f
-        const val POSITION_REFRESH_INTERVAL_MS = 200L
+        const val POSITION_REFRESH_INTERVAL_MS = 50L
         const val STATS_REFRESH_INTERVAL_MS = 1_000L
-        const val SCRUB_SEEK_INTERVAL_MS = 80L
+        const val SCRUB_SEEK_INTERVAL_MS = 60L
+        const val TAP_SEEK_COALESCE_MS = 65L
+        const val TAP_SEEK_ACCUMULATION_WINDOW_MS = 700L
+        const val SEEK_PASSTHROUGH_SETTLE_MS = 280L
     }
 }

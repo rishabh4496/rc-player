@@ -9,7 +9,6 @@ import com.rcplayer.app.ui.components.rcBackdrop
 import com.rcplayer.app.ui.components.drawRcTrack
 import com.rcplayer.app.ui.components.drawRcThumb
 import com.rcplayer.app.core.contracts.RcNavStyle
-import com.rcplayer.app.core.contracts.RcHeaderStyle
 import com.rcplayer.app.ui.components.RcScreenHeader
 import com.rcplayer.app.ui.components.rcSurface
 import androidx.compose.foundation.background
@@ -34,6 +33,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
@@ -53,6 +53,8 @@ import com.rcplayer.app.ui.components.RcButton as Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.rcplayer.app.ui.components.RcFilledTonalButton as FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -569,7 +571,7 @@ private fun AiCatalogHeader(
             Tag("${ai.installedModels.size}/${ai.models.size} INSTALLED", p.accent)
         }
         Text(
-            text = "Anime4K, FSRCNNX, FSRCNN-s & NNEDI3 run as GPU GLSL shaders. Real-ESRGAN and Real-CUGAN use NCNN neural inference in the background. SDR-only.",
+            text = "Anime4K, FSRCNNX, FSRCNN-s & NNEDI3 are GPU shader models and are usually the best choice for live playback. Real-ESRGAN and Real-CUGAN use NCNN weight files in the background; they can pause when a device cannot keep up. All models are SDR-only.",
             color = p.textMuted,
             fontSize = 12.sp,
             lineHeight = 16.sp,
@@ -865,40 +867,39 @@ private fun StyleAndThemeStudio(state: SettingsLabUiState, vm: PictureLabViewMod
     val s = RcTheme.style
     val settings = state.settings
     val dynamicPalette = rememberThemePalette(RcThemeId.MATERIAL_YOU)
+    var showStylePicker by rememberSaveable { mutableStateOf(false) }
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                text = "App style",
-                modifier = Modifier.weight(1f),
-                color = p.textPrimary,
-                style = MaterialTheme.typography.titleMedium,
-            )
-            Tag(settings.uiStyle.displayName, p.accent)
-        }
-        Text(
-            "A style changes the navigation, headers, cards, controls, seek bar, type and motion.",
-            color = p.textMuted,
-            fontSize = 12.sp,
-        )
-
-        BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val columns = (maxWidth / 165.dp).toInt().coerceIn(2, 5)
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                RcUiStyle.entries.chunked(columns).forEach { row ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        row.forEach { option ->
-                            StyleTile(
-                                option = option,
-                                themeId = settings.themeId,
-                                selected = settings.uiStyle == option,
-                                onSelect = { vm.selectUiStyle(option) },
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                        repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
-                    }
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .rcSurface(interaction = Modifier.clickable { showStylePicker = true })
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "App style",
+                    modifier = Modifier.weight(1f),
+                    color = p.textPrimary,
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                Tag("Change", p.accent)
+            }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        settings.uiStyle.displayName,
+                        color = p.accent,
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    Text(
+                        settings.uiStyle.subtitle,
+                        color = p.textMuted,
+                        fontSize = 12.sp,
+                    )
                 }
+                Icon(Icons.Default.ChevronRight, contentDescription = "Choose app style", tint = p.textMuted)
             }
         }
 
@@ -958,6 +959,64 @@ private fun StyleAndThemeStudio(state: SettingsLabUiState, vm: PictureLabViewMod
             }
         }
     }
+
+    if (showStylePicker) {
+        Dialog(
+            onDismissRequest = { showStylePicker = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth(0.96f)
+                    .fillMaxHeight(0.94f)
+                    .rcSurface(s.cardShape, highlighted = true)
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = { showStylePicker = false }) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back to Settings", tint = p.textPrimary)
+                    }
+                    Text(
+                        "Choose App style",
+                        modifier = Modifier.weight(1f),
+                        color = p.textPrimary,
+                        style = MaterialTheme.typography.titleLarge,
+                    )
+                    IconButton(onClick = { showStylePicker = false }) {
+                        Icon(Icons.Default.Close, contentDescription = "Close style picker", tint = p.textMuted)
+                    }
+                }
+                Text(
+                    "Preview each style and tap one to apply it. Your selection is saved automatically.",
+                    color = p.textMuted,
+                    fontSize = 13.sp,
+                )
+                BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
+                    val columns = (maxWidth / 225.dp).toInt().coerceIn(1, 5)
+                    Column(
+                        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        RcUiStyle.entries.chunked(columns).forEach { row ->
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                row.forEach { option ->
+                                    StyleTile(
+                                        option = option,
+                                        themeId = settings.themeId,
+                                        selected = settings.uiStyle == option,
+                                        onSelect = { vm.selectUiStyle(option) },
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                                repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 /** A miniature of the app drawn with [option]'s own components, so the choice is visible up front. */
@@ -1010,7 +1069,6 @@ private fun StyleMiniature() {
     val p = RcTheme.palette
     val s = RcTheme.style
     val title = if (s.uppercaseTitles) "LIBRARY" else "Library"
-    val bigTitle = s.header in setOf(RcHeaderStyle.TALL, RcHeaderStyle.LARGE_TITLE, RcHeaderStyle.SOFT_LARGE)
     Column(
         Modifier
             .fillMaxWidth()
@@ -1026,10 +1084,9 @@ private fun StyleMiniature() {
         ) {
             Text(
                 title,
-                Modifier.padding(top = if (s.header == RcHeaderStyle.TALL) 8.dp else 0.dp),
                 color = p.textPrimary,
                 style = MaterialTheme.typography.titleSmall,
-                fontSize = if (bigTitle) 18.sp else 13.sp,
+                fontSize = 13.sp,
                 maxLines = 1,
             )
             Row(
@@ -1381,9 +1438,9 @@ private fun AiModelRow(
     val shape = s.cardShape
     val spec = status.spec
     val runtimeSize = if (spec.runtime == AiModelRuntime.NCNN) {
-        String.format(Locale.ROOT, "%.2f MiB", spec.totalArtifactBytes / (1024.0 * 1024.0))
+        String.format(Locale.ROOT, "%.2f MiB · weights + config", spec.totalArtifactBytes / (1024.0 * 1024.0))
     } else {
-        "${(spec.sizeBytes / 1024L).coerceAtLeast(1L)} KB"
+        String.format(Locale.ROOT, "%.1f KiB · shader source", spec.sizeBytes / 1024.0)
     }
     val rowModifier = Modifier
         .fillMaxWidth()
@@ -1412,19 +1469,11 @@ private fun AiModelRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     AiRuntimeBadge(runtime = spec.runtime)
-                    Text(
-                        text = "${spec.scaleFactor}× · $runtimeSize · ${spec.license}",
-                        color = p.textMuted,
-                        fontSize = 11.sp,
-                        style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
                 }
                 if (status.isInstalled) {
                     Text(
                         text = when {
-                            isSelected && spec.runtime == AiModelRuntime.NCNN -> "Selected · background SDR inference"
+                            isSelected && spec.runtime == AiModelRuntime.NCNN -> "Selected · background inference; may pause during playback"
                             isSelected -> "Selected · ready for SDR playback"
                             else -> "Downloaded · tap row to select"
                         },
@@ -1466,6 +1515,14 @@ private fun AiModelRow(
                 }
             }
         }
+        Text(
+            text = "${spec.scaleFactor}× · $runtimeSize · ${spec.license}",
+            color = p.textMuted,
+            fontSize = 11.sp,
+            style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
         if (status.installState == AiModelInstallState.DOWNLOADING) {
             AiDownloadProgressBar(
                 progress = status.downloadProgress,

@@ -1,12 +1,11 @@
 package com.rcplayer.app.ui.components.poster
 
+import androidx.compose.foundation.layout.fillMaxHeight
+import com.rcplayer.app.ui.components.rcTilt3d
 import androidx.compose.foundation.shape.CornerSize
 import com.rcplayer.app.ui.components.rcSurface
 import com.rcplayer.app.core.contracts.RcSurfaceKind
 import android.graphics.BitmapFactory
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -14,7 +13,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -23,7 +21,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -36,7 +33,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.outlined.CheckCircle
-import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Lan
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material3.DropdownMenu
@@ -98,6 +95,7 @@ fun PosterCard(
     modifier: Modifier = Modifier,
     subtitle: String? = null,
     subtitleIsMetadata: Boolean = false,
+    details: String? = null,
     duration: String? = null,
     progress: Float? = null,
     watched: Boolean = false,
@@ -128,25 +126,9 @@ fun PosterCard(
     val density = LocalDensity.current.density
     var removeMenuExpanded by remember { mutableStateOf(false) }
     val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val pressScale by animateFloatAsState(
-        targetValue = if (isPressed) 0.975f else 1f,
-        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-        label = "poster spatial press scale",
-    )
-    val pressTilt by animateFloatAsState(
-        targetValue = if (isPressed) style.pressTiltDegrees else 0f,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium),
-        label = "poster spatial press tilt",
-    )
-
     val motion = modifier
+        .rcTilt3d(interactionSource, maxDegrees = style.pressTiltDegrees.coerceAtLeast(6f))
         .graphicsLayer {
-            scaleX = pressScale
-            scaleY = pressScale
-            rotationY = pressTilt
-            rotationX = -pressTilt * 0.28f
-            cameraDistance = 28f * density
             if (style.cardElevation.value > 0f) {
                 this.shape = shape
                 shadowElevation = style.cardElevation.toPx()
@@ -175,8 +157,12 @@ fun PosterCard(
                 .fillMaxWidth()
                 .aspectRatio(if (posterLayout == PosterLayout.OVERLAY) 4f / 3f else 16f / 9f)
                 .clip(thumbShape)
-                .background(
-                    Brush.linearGradient(listOf(palette.cardElevated, palette.card, palette.canvasEnd)),
+                .border(
+                    width = 0.75.dp,
+                    brush = Brush.verticalGradient(
+                        listOf(Color.White.copy(alpha = 0.24f), Color.White.copy(alpha = 0.04f)),
+                    ),
+                    shape = thumbShape,
                 ),
         ) {
             // Dense grids leave no room for overlay controls: long press still queues.
@@ -193,30 +179,17 @@ fun PosterCard(
                 )
             }
 
-            // Top-edge dark scrim protecting duration, watched indicator, and +Queue button over bright frames
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .fillMaxWidth()
-                    .fillMaxHeight(0.42f)
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(Color.Black.copy(alpha = 0.76f), Color.Transparent),
-                        ),
-                    ),
-            )
-
-            // Bottom-edge dark scrim protecting 4K / HDR badges and resume progress bar
+            // A restrained lower vignette keeps metadata legible while leaving the artwork open.
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .fillMaxHeight(if (posterLayout == PosterLayout.OVERLAY) 0.62f else 0.46f)
+                    .fillMaxHeight(0.5f)
                     .background(
                         Brush.verticalGradient(
-                            colors = listOf(
+                            listOf(
                                 Color.Transparent,
-                                Color.Black.copy(alpha = if (posterLayout == PosterLayout.OVERLAY) 0.92f else 0.76f),
+                                Color.Black.copy(alpha = if (posterLayout == PosterLayout.OVERLAY) 0.84f else 0.62f),
                             ),
                         ),
                     ),
@@ -302,7 +275,7 @@ fun PosterCard(
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
-                                    imageVector = Icons.Default.MoreVert,
+                                    imageVector = Icons.Rounded.MoreVert,
                                     contentDescription = "More options for $title",
                                     tint = Color.White,
                                     modifier = Modifier.size(19.dp),
@@ -342,7 +315,9 @@ fun PosterCard(
                     subtitle,
                     // Muted text disappears over bright frames, so the overlay keeps full strength.
                     subtitleIsMetadata = false,
-                    Modifier.align(Alignment.BottomStart).padding(end = if (onRemoveFromLibrary != null || onDetails != null) 36.dp else 0.dp),
+                    details = details,
+                    modifier = Modifier.align(Alignment.BottomStart)
+                        .padding(end = if (onRemoveFromLibrary != null || onDetails != null) 36.dp else 0.dp),
                 )
             }
 
@@ -351,13 +326,16 @@ fun PosterCard(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .height(3.dp)
+                        .padding(horizontal = 8.dp)
+                        .height(2.5.dp)
+                        .clip(CircleShape)
                         .background(Color.White.copy(alpha = 0.28f)),
                 ) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth(fraction)
-                            .height(3.dp)
+                            .height(2.5.dp)
+                            .clip(CircleShape)
                             .background(palette.accent),
                     )
                 }
@@ -365,7 +343,7 @@ fun PosterCard(
         }
 
         if (posterLayout != PosterLayout.OVERLAY) {
-            PosterCaption(title, subtitle, subtitleIsMetadata)
+            PosterCaption(title, subtitle, subtitleIsMetadata, details)
         }
     }
 }
@@ -377,6 +355,7 @@ private fun PosterCaption(
     title: String,
     subtitle: String?,
     subtitleIsMetadata: Boolean,
+    details: String? = null,
     modifier: Modifier = Modifier,
 ) {
     val palette = RcTheme.palette
@@ -397,7 +376,17 @@ private fun PosterCaption(
                 text = subtitle,
                 color = palette.textMuted,
                 style = MaterialTheme.typography.bodySmall.tabular(),
-                fontSize = if (subtitleIsMetadata) 10.sp else MaterialTheme.typography.bodySmall.fontSize,
+                fontSize = if (subtitleIsMetadata) 11.sp else maxOf(11f, MaterialTheme.typography.bodySmall.fontSize.value).sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (!details.isNullOrBlank()) {
+            Text(
+                text = details,
+                color = palette.textMuted,
+                style = MaterialTheme.typography.bodySmall.tabular(),
+                fontSize = 11.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -453,6 +442,7 @@ fun PosterVideoThumbnail(
                 ImageRequest.Builder(context)
                     .data(videoUri)
                     .videoFrameMillis(2_000L)
+                    .size(720, 405)
                     .crossfade(true)
                     .build()
             }

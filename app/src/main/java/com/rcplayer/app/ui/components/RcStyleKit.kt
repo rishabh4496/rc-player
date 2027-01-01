@@ -1,5 +1,9 @@
 package com.rcplayer.app.ui.components
 
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Canvas
 import androidx.compose.ui.unit.LayoutDirection
 import android.graphics.Paint as NativePaint
 import androidx.compose.animation.core.animateFloatAsState
@@ -104,16 +108,23 @@ fun Modifier.rcSurface(
     val base = raised.clip(shape).then(interaction)
     return when (kind) {
         RcSurfaceKind.FROSTED -> base
-            .background(p.card.copy(alpha = GLASS_TINT))
-            .background(Brush.verticalGradient(listOf(Color.White.copy(alpha = FROST_TOP), Color.White.copy(alpha = FROST_BOTTOM))))
+            .background(
+                Brush.verticalGradient(
+                    listOf(
+                        p.cardElevated.copy(alpha = GLASS_TINT),
+                        p.card.copy(alpha = GLASS_TINT),
+                    ),
+                ),
+            )
+            .background(Brush.verticalGradient(listOf(Color.White.copy(alpha = FROST_TOP), Color.Transparent)))
             .background(if (highlighted) p.accent.copy(alpha = FROST_HIGHLIGHT) else Color.Transparent)
             .border(
-                1.dp,
-                Brush.linearGradient(
+                0.85.dp,
+                Brush.verticalGradient(
                     listOf(
-                        Color.White.copy(alpha = 0.36f),
-                        Color.White.copy(alpha = 0.06f),
-                        p.accent.copy(alpha = if (highlighted) 0.75f else 0.22f),
+                        Color.White.copy(alpha = if (highlighted) 0.42f else 0.24f),
+                        Color.White.copy(alpha = 0.05f),
+                        p.accent.copy(alpha = if (highlighted) 0.65f else 0.12f),
                     ),
                 ),
                 shape,
@@ -126,14 +137,14 @@ fun Modifier.rcSurface(
             .background(
                 Brush.verticalGradient(
                     0f to Color.White.copy(alpha = LIQUID_SHEEN),
-                    0.45f to Color.Transparent,
-                    1f to Color.White.copy(alpha = 0.03f),
+                    0.40f to Color.Transparent,
+                    1f to Color.White.copy(alpha = 0.02f),
                 ),
             )
             .border(
-                1.2.dp,
-                Brush.linearGradient(
-                    listOf(Color.White.copy(alpha = 0.62f), Color.White.copy(alpha = 0.04f), Color.White.copy(alpha = 0.34f)),
+                0.9.dp,
+                Brush.verticalGradient(
+                    listOf(Color.White.copy(alpha = 0.42f), Color.White.copy(alpha = 0.06f), Color.White.copy(alpha = 0.18f)),
                 ),
                 shape,
             )
@@ -153,15 +164,16 @@ fun Modifier.rcSurface(
 
         RcSurfaceKind.HUD -> base
             .background(if (highlighted) p.cardElevated else p.card)
-            .border(1.dp, p.accent.copy(alpha = if (highlighted) 0.9f else 0.38f), shape)
+            .border(0.85.dp, p.accent.copy(alpha = if (highlighted) 0.85f else 0.28f), shape)
             .drawWithContent {
                 drawContent()
-                val arm = 10.dp.toPx()
-                val w = 2.dp.toPx()
-                drawRect(p.accent, Offset(size.width - arm, 0f), Size(arm, w))
-                drawRect(p.accent, Offset(size.width - w, 0f), Size(w, arm))
-                drawRect(p.accent, Offset(0f, size.height - w), Size(arm, w))
-                drawRect(p.accent, Offset(0f, size.height - arm), Size(w, arm))
+                val arm = 8.dp.toPx()
+                val w = 1.25.dp.toPx()
+                val reticle = p.accent.copy(alpha = if (highlighted) 0.95f else 0.55f)
+                drawRect(reticle, Offset(size.width - arm, 0f), Size(arm, w))
+                drawRect(reticle, Offset(size.width - w, 0f), Size(w, arm))
+                drawRect(reticle, Offset(0f, size.height - w), Size(arm, w))
+                drawRect(reticle, Offset(0f, size.height - arm), Size(w, arm))
             }
 
         RcSurfaceKind.CINEMA -> base
@@ -226,16 +238,16 @@ internal data class BackdropGlow(val color: Color, val x: Float, val y: Float, v
 
 internal fun backdropGlows(kind: RcSurfaceKind, p: RcPalette): List<BackdropGlow> = when (kind) {
     RcSurfaceKind.FROSTED -> listOf(
-        BackdropGlow(p.accent.copy(alpha = 0.30f), 0.05f, 0.08f, 0.42f),
-        BackdropGlow(p.secondaryAccent.copy(alpha = 0.24f), 1.0f, 0.42f, 0.46f),
-        BackdropGlow(p.accent.copy(alpha = 0.14f), 0.2f, 0.98f, 0.40f),
+        BackdropGlow(p.accent.copy(alpha = 0.20f), 0.08f, 0.04f, 0.44f),
+        BackdropGlow(p.secondaryAccent.copy(alpha = 0.16f), 0.96f, 0.34f, 0.46f),
+        BackdropGlow(p.accent.copy(alpha = 0.10f), 0.24f, 0.96f, 0.38f),
     )
     RcSurfaceKind.LIQUID -> listOf(
-        BackdropGlow(p.secondaryAccent.copy(alpha = 0.40f), 0.92f, 0.04f, 0.40f),
-        BackdropGlow(Color(0xFFFF5FA8).copy(alpha = 0.22f), 0.0f, 0.45f, 0.38f),
-        BackdropGlow(p.accent.copy(alpha = 0.34f), 0.75f, 0.95f, 0.45f),
+        BackdropGlow(p.secondaryAccent.copy(alpha = 0.24f), 0.90f, 0.04f, 0.42f),
+        BackdropGlow(p.accent.copy(alpha = 0.20f), 0.06f, 0.42f, 0.40f),
+        BackdropGlow(p.secondaryAccent.copy(alpha = 0.16f), 0.72f, 0.95f, 0.44f),
     )
-    RcSurfaceKind.CINEMA -> listOf(BackdropGlow(p.accent.copy(alpha = 0.13f), 0.5f, -0.05f, 0.55f))
+    RcSurfaceKind.CINEMA -> listOf(BackdropGlow(p.accent.copy(alpha = 0.12f), 0.5f, -0.05f, 0.55f))
     RcSurfaceKind.SOFT -> listOf(BackdropGlow(p.accent.copy(alpha = 0.10f), 0.15f, -0.05f, 0.42f))
     else -> emptyList()
 }
@@ -256,26 +268,38 @@ internal fun brightestFills(kind: RcSurfaceKind, p: RcPalette, highlighted: Bool
     else -> emptyList()
 }
 
-/** Screen canvas. Everything here is static and cached, so it costs nothing while idle. */
+/**
+ * Screen canvas. The gradients are painted once into a quarter-size bitmap and drawn as one opaque
+ * layer, because several full-screen gradient passes on a high-resolution panel cost a large part of
+ * every scrolled frame.
+ */
 @Composable
 fun Modifier.rcBackdrop(): Modifier {
     val p = RcTheme.palette
     val kind = RcTheme.style.surface
     return drawWithCache {
-        val base = Brush.verticalGradient(listOf(p.canvasStart, p.canvasEnd))
-        val glows = backdropGlows(kind, p).map { glow ->
-            Brush.radialGradient(
-                listOf(glow.color, Color.Transparent),
-                center = Offset(size.width * glow.x, size.height * glow.y),
-                radius = (size.maxDimension * glow.radius).coerceAtLeast(1f),
-            )
+        val width = (size.width / BACKDROP_DOWNSAMPLE).toInt().coerceAtLeast(1)
+        val height = (size.height / BACKDROP_DOWNSAMPLE).toInt().coerceAtLeast(1)
+        val image = ImageBitmap(width, height)
+        val small = Size(width.toFloat(), height.toFloat())
+        CanvasDrawScope().draw(this, layoutDirection, Canvas(image), small) {
+            drawRect(Brush.verticalGradient(listOf(p.canvasStart, p.canvasEnd)))
+            backdropGlows(kind, p).forEach { glow ->
+                drawRect(
+                    Brush.radialGradient(
+                        listOf(glow.color, Color.Transparent),
+                        center = Offset(small.width * glow.x, small.height * glow.y),
+                        radius = (small.maxDimension * glow.radius).coerceAtLeast(1f),
+                    ),
+                )
+            }
         }
+        val destination = IntSize(size.width.toInt(), size.height.toInt())
         onDrawBehind {
-            drawRect(base)
-            glows.forEach { drawRect(it) }
+            drawImage(image, dstSize = destination)
             if (kind == RcSurfaceKind.HUD) {
-                val step = 28.dp.toPx()
-                val line = p.accent.copy(alpha = 0.065f)
+                val step = 32.dp.toPx()
+                val line = p.accent.copy(alpha = 0.032f)
                 var x = 0f
                 while (x <= size.width) {
                     drawRect(line, Offset(x, 0f), Size(1f, size.height))
@@ -291,11 +315,16 @@ fun Modifier.rcBackdrop(): Modifier {
     }
 }
 
+private const val BACKDROP_DOWNSAMPLE = 4f
+
 // endregion
 
 // region Header
 
-/** Screen title and actions, laid out in the current style's header language. */
+/**
+ * Screen title and actions in one compact row, dressed in the current style's header language.
+ * With [content] the row carries it in the middle, and the title shows only where there is room.
+ */
 @Composable
 fun RcScreenHeader(
     title: String,
@@ -303,150 +332,82 @@ fun RcScreenHeader(
     subtitle: String? = null,
     leading: (@Composable () -> Unit)? = null,
     onTitleClick: (() -> Unit)? = null,
+    content: (@Composable () -> Unit)? = null,
     actions: @Composable RowScope.() -> Unit = {},
 ) {
     val p = RcTheme.palette
     val s = RcTheme.style
     val shownTitle = if (s.uppercaseTitles) title.uppercase(Locale.getDefault()) else title
-    val roomy = LocalConfiguration.current.screenHeightDp >= 640
     val type = MaterialTheme.typography
+    val showTitle = content == null || LocalConfiguration.current.screenWidthDp >= TITLE_BESIDE_CONTENT_MIN_DP
 
-    @Composable
-    fun Titles(size: androidx.compose.ui.text.TextStyle, titleModifier: Modifier = Modifier) {
-        Column(titleModifier) {
-            Row(
-                if (onTitleClick != null) {
-                    Modifier.clip(s.buttonShape).clickable(onClickLabel = "Switch", onClick = onTitleClick).heightIn(min = 48.dp)
-                } else {
-                    Modifier
-                },
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    shownTitle,
-                    Modifier.weight(1f, fill = false).semantics { heading() },
-                    color = p.textPrimary,
-                    style = size,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (onTitleClick != null) Icon(Icons.Rounded.ExpandMore, null, Modifier.size(20.dp), tint = p.textMuted)
-            }
-            if (!subtitle.isNullOrBlank()) {
-                Text(subtitle, color = p.textMuted, style = type.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
+    val decoration = when (s.header) {
+        RcHeaderStyle.COMPACT -> Modifier.drawWithContent {
+            drawContent()
+            drawRect(p.border, Offset(0f, size.height - 1.dp.toPx()), Size(size.width, 1.dp.toPx()))
         }
+        RcHeaderStyle.HUD -> Modifier.drawWithContent {
+            drawContent()
+            val line = 1.dp.toPx()
+            drawRect(p.accent.copy(alpha = 0.45f), Offset(0f, size.height - line), Size(size.width, line))
+            drawRect(p.accent, Offset(0f, size.height - 3.dp.toPx()), Size(size.width * 0.18f, 3.dp.toPx()))
+        }
+        RcHeaderStyle.MARQUEE -> Modifier.drawWithContent {
+            drawContent()
+            drawRect(p.accent, Offset(0f, size.height - 3.dp.toPx()), Size(36.dp.toPx(), 3.dp.toPx()))
+        }
+        else -> Modifier
+    }
+    val actionsShape = when (s.header) {
+        RcHeaderStyle.PANEL -> s.corner(24.dp)
+        RcHeaderStyle.CAPSULE, RcHeaderStyle.RAISED -> s.corner(s.buttonCornerRadius)
+        else -> null
     }
 
-    @Composable
-    fun Line(titleStyle: androidx.compose.ui.text.TextStyle, lineModifier: Modifier = Modifier, height: Dp = 52.dp) {
-        Row(lineModifier.fillMaxWidth().heightIn(min = height), verticalAlignment = Alignment.CenterVertically) {
-            leading?.invoke()
-            Titles(titleStyle, Modifier.weight(1f).padding(start = if (leading != null) 8.dp else 0.dp))
-            actions()
-        }
-    }
-
-    when (s.header) {
-        RcHeaderStyle.PANEL -> Line(
-            type.titleLarge,
-            modifier.padding(top = 4.dp).rcSurface().padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
-        )
-
-        RcHeaderStyle.CAPSULE -> Row(
-            modifier.fillMaxWidth().padding(vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+    Row(
+        modifier.fillMaxWidth().then(decoration).heightIn(min = 48.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        leading?.invoke()
+        if (showTitle) {
+            Column(if (content == null) Modifier.weight(1f) else Modifier) {
                 Row(
-                    Modifier.rcSurface(s.corner(s.buttonCornerRadius)).heightIn(min = 48.dp).padding(horizontal = 14.dp),
+                    if (onTitleClick != null) {
+                        Modifier.clip(s.buttonShape).clickable(onClickLabel = "Switch", onClick = onTitleClick)
+                            .heightIn(min = 48.dp)
+                    } else {
+                        Modifier
+                    },
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    leading?.invoke()
-                    Titles(type.titleMedium)
+                    Text(
+                        shownTitle,
+                        Modifier.weight(1f, fill = false).semantics { heading() },
+                        color = p.textPrimary,
+                        style = if (content == null) type.titleLarge else type.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (onTitleClick != null) Icon(Icons.Rounded.ExpandMore, null, Modifier.size(20.dp), tint = p.textMuted)
+                }
+                if (!subtitle.isNullOrBlank()) {
+                    Text(subtitle, color = p.textMuted, style = type.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
-            Row(
-                Modifier.rcSurface(s.corner(s.buttonCornerRadius)),
-                verticalAlignment = Alignment.CenterVertically,
-                content = actions,
-            )
         }
-
-        RcHeaderStyle.STANDARD -> Line(type.headlineSmall, modifier, 64.dp)
-
-        RcHeaderStyle.TALL -> Column(modifier.fillMaxWidth()) {
-            // A tall title area pushes the actions down to where a thumb can reach them.
-            Titles(
-                if (roomy) type.headlineLarge.copy(fontSize = 34.sp, lineHeight = 40.sp) else type.titleLarge,
-                Modifier.padding(start = 8.dp, top = if (roomy) 36.dp else 8.dp, bottom = if (roomy) 8.dp else 0.dp),
-            )
-            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-                leading?.invoke()
-                Box(Modifier.weight(1f))
-                actions()
-            }
+        if (content != null) {
+            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) { content() }
         }
-
-        RcHeaderStyle.SOFT_LARGE -> Line(
-            if (roomy) type.headlineLarge.copy(fontSize = 32.sp, lineHeight = 38.sp) else type.titleLarge,
-            modifier.padding(top = if (roomy) 14.dp else 0.dp, bottom = 4.dp),
-        )
-
-        RcHeaderStyle.LARGE_TITLE -> Column(modifier.fillMaxWidth()) {
-            Row(Modifier.fillMaxWidth().heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
-                leading?.invoke()
-                Box(Modifier.weight(1f))
-                actions()
-            }
-            Titles(if (roomy) type.headlineLarge.copy(fontSize = 34.sp, lineHeight = 40.sp) else type.titleLarge)
-        }
-
-        RcHeaderStyle.COMPACT -> Line(
-            type.titleMedium,
-            modifier.drawWithContent {
-                drawContent()
-                drawRect(p.border, Offset(0f, size.height - 1.dp.toPx()), Size(size.width, 1.dp.toPx()))
-            },
-            48.dp,
-        )
-
-        RcHeaderStyle.HUD -> Line(
-            type.titleLarge,
-            modifier.drawWithContent {
-                drawContent()
-                val line = 1.dp.toPx()
-                drawRect(p.accent.copy(alpha = 0.45f), Offset(0f, size.height - line), Size(size.width, line))
-                drawRect(p.accent, Offset(0f, size.height - 3.dp.toPx()), Size(size.width * 0.18f, 3.dp.toPx()))
-            },
-        )
-
-        RcHeaderStyle.MARQUEE -> Line(
-            type.headlineMedium,
-            modifier.padding(top = 4.dp).drawWithContent {
-                drawContent()
-                drawRect(p.accent, Offset(0f, size.height - 3.dp.toPx()), Size(36.dp.toPx(), 3.dp.toPx()))
-            },
-            56.dp,
-        )
-
-        RcHeaderStyle.RAISED -> Row(
-            modifier.fillMaxWidth().heightIn(min = 64.dp),
+        Row(
+            if (actionsShape != null) Modifier.rcSurface(actionsShape).padding(horizontal = 2.dp) else Modifier,
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            leading?.invoke()
-            Titles(type.headlineSmall, Modifier.weight(1f))
-            Row(
-                Modifier.rcSurface(s.corner(s.buttonCornerRadius)),
-                verticalAlignment = Alignment.CenterVertically,
-                content = actions,
-            )
-        }
+            content = actions,
+        )
     }
 }
+
+private const val TITLE_BESIDE_CONTENT_MIN_DP = 840
 
 // endregion
 
@@ -734,54 +695,53 @@ fun DrawScope.drawRcTrack(
 }
 
 fun rcTrackThickness(kind: RcSeekStyle, active: Boolean): Dp = when (kind) {
-    RcSeekStyle.GLOW -> if (active) 7.dp else 4.dp
-    RcSeekStyle.LIQUID -> if (active) 12.dp else 8.dp
-    RcSeekStyle.MATERIAL -> if (active) 12.dp else 10.dp
-    RcSeekStyle.THICK -> if (active) 13.dp else 9.dp
-    RcSeekStyle.CAPSULE -> if (active) 18.dp else 12.dp
-    RcSeekStyle.SCRUBBER -> if (active) 12.dp else 6.dp
+    RcSeekStyle.GLOW -> if (active) 7.dp else 3.5.dp
+    RcSeekStyle.LIQUID -> if (active) 9.dp else 5.dp
+    RcSeekStyle.MATERIAL -> if (active) 10.dp else 7.dp
+    RcSeekStyle.THICK -> if (active) 11.dp else 7.dp
+    RcSeekStyle.CAPSULE -> if (active) 14.dp else 9.dp
+    RcSeekStyle.SCRUBBER -> if (active) 9.dp else 4.5.dp
     RcSeekStyle.HAIRLINE -> if (active) 4.dp else 2.dp
-    RcSeekStyle.SEGMENTED -> if (active) 13.dp else 8.dp
-    RcSeekStyle.CINEMA -> if (active) 7.dp else 4.dp
-    RcSeekStyle.GROOVE -> if (active) 12.dp else 9.dp
+    RcSeekStyle.SEGMENTED -> if (active) 10.dp else 6.dp
+    RcSeekStyle.CINEMA -> if (active) 6.dp else 3.5.dp
+    RcSeekStyle.GROOVE -> if (active) 10.dp else 7.dp
 }
 
 fun DrawScope.drawRcThumb(kind: RcSeekStyle, p: RcPalette, center: Offset, active: Boolean) {
     fun dp(value: Int) = value.dp.toPx()
     when (kind) {
         RcSeekStyle.GLOW -> {
-            drawCircle(p.accent.copy(alpha = 0.28f), if (active) dp(15) else dp(11), center)
-            drawCircle(Color.White, if (active) dp(8) else dp(6), center)
-            drawCircle(p.accent, if (active) dp(8) else dp(6), center, style = Stroke(dp(2)))
+            drawCircle(p.accent.copy(alpha = if (active) 0.30f else 0.16f), if (active) dp(12) else dp(8), center)
+            drawCircle(Color.White, if (active) dp(6) else dp(4), center)
         }
         RcSeekStyle.LIQUID -> {
-            val w = if (active) dp(30) else dp(22)
-            val h = if (active) dp(20) else dp(14)
-            drawRoundRect(Color.White.copy(alpha = if (active) 0.75f else 0.95f), center - Offset(w / 2f, h / 2f), Size(w, h), CornerRadius(h / 2f))
-            drawRoundRect(p.accent.copy(alpha = 0.7f), center - Offset(w / 2f, h / 2f), Size(w, h), CornerRadius(h / 2f), style = Stroke(dp(1)))
+            val w = if (active) dp(20) else dp(14)
+            val h = if (active) dp(14) else dp(10)
+            drawRoundRect(Color.White.copy(alpha = if (active) 0.92f else 0.96f), center - Offset(w / 2f, h / 2f), Size(w, h), CornerRadius(h / 2f))
+            drawRoundRect(p.accent.copy(alpha = 0.55f), center - Offset(w / 2f, h / 2f), Size(w, h), CornerRadius(h / 2f), style = Stroke(dp(1)))
         }
         RcSeekStyle.MATERIAL -> {
-            val h = if (active) dp(32) else dp(26)
-            val w = if (active) dp(3) else dp(4)
+            val h = if (active) dp(24) else dp(18)
+            val w = if (active) dp(3) else dp(3)
             drawRoundRect(p.accent, center - Offset(w / 2f, h / 2f), Size(w, h), CornerRadius(w / 2f))
         }
         RcSeekStyle.THICK -> {
-            drawCircle(Color.White, if (active) dp(11) else dp(9), center)
-            drawCircle(p.accent, if (active) dp(11) else dp(9), center, style = Stroke(dp(3)))
+            drawCircle(Color.White, if (active) dp(8) else dp(6), center)
+            drawCircle(p.accent, if (active) dp(8) else dp(6), center, style = Stroke(dp(2)))
         }
-        RcSeekStyle.CAPSULE -> if (active) drawCircle(p.accent, dp(6), center)
-        RcSeekStyle.SCRUBBER -> Unit
-        RcSeekStyle.HAIRLINE -> drawCircle(p.accent, if (active) dp(8) else dp(5), center)
+        RcSeekStyle.CAPSULE -> if (active) drawCircle(p.accent, dp(5), center)
+        RcSeekStyle.SCRUBBER -> if (active) drawCircle(Color.White, dp(6), center)
+        RcSeekStyle.HAIRLINE -> drawCircle(p.accent, if (active) dp(7) else dp(4), center)
         RcSeekStyle.SEGMENTED -> {
-            val h = if (active) dp(24) else dp(18)
+            val h = if (active) dp(18) else dp(14)
             drawRect(Color.White, center - Offset(dp(2), h / 2f), Size(dp(4), h))
         }
         RcSeekStyle.CINEMA -> {
-            drawCircle(p.accent, if (active) dp(10) else dp(7), center)
-            drawCircle(p.onAccent, if (active) dp(3) else dp(2), center)
+            drawCircle(Color.White, if (active) dp(7) else dp(5), center)
+            drawCircle(p.accent, if (active) dp(3) else dp(2), center)
         }
         RcSeekStyle.GROOVE -> {
-            val r = if (active) dp(12) else dp(10)
+            val r = if (active) dp(10) else dp(8)
             drawCircle(Color.Black.copy(alpha = 0.42f), r, center + Offset(dp(2), dp(3)))
             drawCircle(Brush.linearGradient(listOf(lerp(p.cardElevated, Color.White, 0.35f), p.cardElevated), center - Offset(r, r), center + Offset(r, r)), r, center)
             drawCircle(p.accent, dp(3), center)
@@ -839,12 +799,36 @@ fun RcSlider(
 
 // endregion
 
-/** [rcSurface] for panels floating over video: a dark backing keeps them legible on bright frames. */
+/** Single-pass luminous smoked-glass surface for panels floating over video. */
 @Composable
 fun Modifier.rcOverlaySurface(
     shape: Shape = RcTheme.style.cardShape,
     backing: Float = 0.78f,
-): Modifier = clip(shape).background(Color(0xFF0B0D12).copy(alpha = backing)).rcSurface(shape)
+): Modifier {
+    val p = RcTheme.palette
+    val topAlpha = (backing * 0.94f).coerceIn(0.55f, 0.94f)
+    val bottomAlpha = backing.coerceIn(0.58f, 0.96f)
+    return clip(shape)
+        .background(
+            Brush.verticalGradient(
+                listOf(
+                    lerp(Color(0xFF10131C), p.cardElevated, 0.25f).copy(alpha = topAlpha),
+                    Color(0xFF080A10).copy(alpha = bottomAlpha),
+                ),
+            ),
+        )
+        .border(
+            0.85.dp,
+            Brush.verticalGradient(
+                listOf(
+                    Color.White.copy(alpha = 0.26f),
+                    Color.White.copy(alpha = 0.06f),
+                    p.accent.copy(alpha = 0.14f),
+                ),
+            ),
+            shape,
+        )
+}
 
 /** Where the thumb sits: it travels from the start edge, which is the right one in RTL layouts. */
 internal fun switchThumbCenterX(width: Float, height: Float, progress: Float, rtl: Boolean): Float {

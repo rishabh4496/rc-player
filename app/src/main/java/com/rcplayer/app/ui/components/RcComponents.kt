@@ -108,8 +108,8 @@ fun RcBottomNavBar(
     }
     val full = modifier.fillMaxWidth()
     when (s.nav) {
-        RcNavStyle.FLOATING_DOCK -> Box(full.navigationBarsPadding().padding(horizontal = 14.dp, vertical = 8.dp)) {
-            Tabs(Modifier.fillMaxWidth().rcSurface(s.corner(30.dp)).heightIn(min = 64.dp).padding(horizontal = 6.dp))
+        RcNavStyle.FLOATING_DOCK -> Box(full.navigationBarsPadding().padding(horizontal = 16.dp, vertical = 10.dp)) {
+            Tabs(Modifier.fillMaxWidth().rcSurface(s.corner(28.dp)).heightIn(min = 60.dp).padding(horizontal = 8.dp, vertical = 4.dp))
         }
 
         RcNavStyle.FLOATING_CAPSULE -> Box(
@@ -210,7 +210,7 @@ fun RcTopTabs(
             Box(
                 Modifier
                     .weight(1f)
-                    .heightIn(min = 52.dp)
+                    .heightIn(min = 48.dp)
                     .rcFocusableRing(cornerRadius = 6.dp, addFocusable = false)
                     .selectable(selected = active, role = Role.Tab, onClick = { onSelect(item) }),
                 contentAlignment = Alignment.Center,
@@ -292,13 +292,14 @@ private fun RcNavItem(
     }
 
     when (s.nav) {
-        RcNavStyle.FLOATING_DOCK -> Stacked(modifier.then(tab)) {
-            Box(
-                Modifier.size(width = 44.dp, height = 30.dp).background(
-                    Brush.radialGradient(listOf(p.accent.copy(alpha = 0.5f * glow), Color.Transparent)),
-                ),
-                contentAlignment = Alignment.Center,
-            ) { NavIcon(item, selected, tint) }
+        RcNavStyle.FLOATING_DOCK -> Stacked(
+            modifier
+                .clip(RoundedCornerShape(22.dp))
+                .then(tab)
+                .background(p.accent.copy(alpha = 0.14f * glow), RoundedCornerShape(22.dp)),
+            height = 50.dp,
+        ) {
+            NavIcon(item, selected, tint, size = 22.dp)
             NavLabel(item.label, tint, selected)
         }
 
