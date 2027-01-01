@@ -613,10 +613,14 @@ class RcPlaybackEngine(
         }
     }
 
+    // Paused buffering needs no position polling; player events already report state changes.
+    private fun needsProgressUpdates() = exoPlayer.isPlaying ||
+        (exoPlayer.playWhenReady && exoPlayer.playbackState == Player.STATE_BUFFERING)
+
     private val progress = object : Runnable {
         override fun run() {
             updateProgress()
-            if (exoPlayer.isPlaying || exoPlayer.playbackState == Player.STATE_BUFFERING) {
+            if (needsProgressUpdates()) {
                 handler.postDelayed(this, POSITION_REFRESH_INTERVAL_MS)
             }
         }
@@ -750,7 +754,7 @@ class RcPlaybackEngine(
 
     private fun scheduleProgress() {
         handler.removeCallbacks(progress)
-        if (exoPlayer.isPlaying || exoPlayer.playbackState == Player.STATE_BUFFERING) {
+        if (needsProgressUpdates()) {
             handler.postDelayed(progress, POSITION_REFRESH_INTERVAL_MS)
         }
     }
@@ -1220,7 +1224,10 @@ class RcPlaybackEngine(
             modelFiles = modelFiles,
             requestedModelFiles = requestedNativeModelFiles,
         )
-        aiStrength.set(strengthPercent.coerceIn(0, 100) / 100f)
+        val strength = strengthPercent.coerceIn(0, 100) / 100f
+        // Effects read the strength on every drawn frame, so a moving video needs no rebuild.
+        // Only a still frame must be rebuilt to redraw with the new value.
+        val redrawStill = aiStrength.getAndSet(strength) != strength && !exoPlayer.isPlaying
         if (!keepSlowPauseVisible) aiErrorMessage = null
         if (model == null) {
             requestedAiModel = null
@@ -1241,7 +1248,7 @@ class RcPlaybackEngine(
                 return
             }
             if (requestedAiModel?.id == model.id && requestedNativeModelFiles == modelFiles) {
-                updateVideoEffects()
+                updateVideoEffects(forceRebuild = redrawStill)
                 return
             }
             requestedAiModel = model
@@ -1261,7 +1268,7 @@ class RcPlaybackEngine(
             return
         }
         if (requestedAiModel?.id == model.id && parsedAiShader != null) {
-            updateVideoEffects()
+            updateVideoEffects(forceRebuild = redrawStill)
             return
         }
 
@@ -1370,7 +1377,10 @@ class RcPlaybackEngine(
         state.update { it.copy(errorMessage = null) }
     }
 
-    private fun updateVideoEffects(forceRecover: Boolean = false) {
+    private fun updateVideoEffects(
+        forceRecover: Boolean = false,
+        forceRebuild: Boolean = false,
+    ) {
         val hdrBlocked = videoFormat != HdrFormat.SDR
         val activeModel = requestedAiModel?.takeIf {
             if (it.runtime == AiModelRuntime.NCNN) requestedNativeModelFiles.size == 2 else parsedAiShader != null
@@ -1394,7 +1404,7 @@ class RcPlaybackEngine(
         } else {
             resolvedPlan
         }
-        if (!forceRecover && videoEffectsPipelineInitialized &&
+        if (!forceRecover && !forceRebuild && videoEffectsPipelineInitialized &&
             !VideoEffectPolicy.needsRebuild(effectState.appliedPlan, plan)
         ) {
             updateEnhancementState(hdrBlocked)

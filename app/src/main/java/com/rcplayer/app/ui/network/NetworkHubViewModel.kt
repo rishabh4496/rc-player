@@ -30,6 +30,7 @@ data class NetworkHubUiState(
     val isLoading: Boolean = false,
     val isConnected: Boolean = false,
     val errorMessage: String? = null,
+    val presentation: BrowserPresentation = BrowserPresentation(),
 )
 
 class NetworkHubViewModel(
@@ -707,9 +708,14 @@ class NetworkHubViewModel(
         updateTab(tab.tabId) { it.copy(searchQuery = query) }
     }
 
-    fun playEntry(entry: NetworkEntry) {
+    fun setPresentation(presentation: BrowserPresentation) {
         val tab = activeTab() ?: return
-        val videos = tab.entries.filterNot { it.isDirectory }
+        updateTab(tab.tabId) { it.copy(presentation = presentation) }
+    }
+
+    fun playEntry(entry: NetworkEntry, orderedEntries: List<NetworkEntry>? = null) {
+        val tab = activeTab() ?: return
+        val videos = (orderedEntries ?: tab.entries).filterNot { it.isDirectory }
         val index = videos.indexOf(entry)
         if (index >= 0) playlistController.setQueue(videos.map { networkRepository.toVideoItem(tab.profile, it) }, index)
     }
@@ -889,6 +895,7 @@ class NetworkHubViewModel(
             isFromCache = active?.isFromCache ?: false,
             lastUpdatedEpochMs = active?.lastUpdatedEpochMs,
             searchQuery = active?.searchQuery.orEmpty(),
+            presentation = active?.presentation ?: BrowserPresentation(),
             isLoading = active?.isLoading ?: false,
             isConnected = active?.isConnected ?: false,
             isActiveFolderFavorited = isFolderFavorited(active?.profile, active?.currentPath.orEmpty(), favoriteFolders),

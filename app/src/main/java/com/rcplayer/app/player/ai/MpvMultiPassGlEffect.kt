@@ -218,7 +218,10 @@ internal class MpvMultiPassShaderProgram(
                     bind(if (luma) "uEnhancedLuma" else "uEnhancedMain", 1, textures.getValue(shader.hookTarget.name))
                     val strength = strengthProvider().let { if (it.isFinite()) it.coerceIn(0f, 1f) else 0f }
                     glUniform1f(location("uStrength"), strength)
-                    glUniform1f(location("uPostSharp"), if (output.width > input.width || output.height > input.height) strength else 0f)
+                    glUniform1f(
+                        location("uPostSharp"),
+                        if (output.width > input.width || output.height > input.height) strength * 1.1f else 0f,
+                    )
                     val split = if (externalComparisonManaged) 0f else splitProvider().let {
                         if (it.isFinite()) it.coerceIn(0f, 1f) else 0f
                     }
@@ -418,7 +421,7 @@ float casLuma(vec2 uv, vec2 texel) {
     float lo = min(c, min(min(n, s), min(e, w)));
     float hi = max(c, max(max(n, s), max(e, w)));
     float amp = sqrt(clamp(min(lo, 1.0 - hi) / max(hi, 0.0001), 0.0, 1.0));
-    float weight = amp * (-uPostSharp / mix(8.0, 5.0, uPostSharp));
+    float weight = amp * (-uPostSharp / mix(8.0, 5.0, clamp(uPostSharp, 0.0, 1.0)));
     return clamp((c + weight * (n + s + e + w)) / max(0.0001, 1.0 + 4.0 * weight), 0.0, 1.0);
 }
 void main() {
@@ -455,13 +458,15 @@ vec3 casMain(vec2 uv, vec2 texel) {
     vec3 lo = min(c, min(min(n, s), min(e, w)));
     vec3 hi = max(c, max(max(n, s), max(e, w)));
     vec3 amp = sqrt(clamp(min(lo, vec3(1.0) - hi) / max(hi, vec3(0.0001)), 0.0, 1.0));
-    vec3 weight = amp * (-uPostSharp / mix(8.0, 5.0, uPostSharp));
+    vec3 weight = amp * (-uPostSharp / mix(8.0, 5.0, clamp(uPostSharp, 0.0, 1.0)));
     return clamp((c + weight * (n + s + e + w)) / max(vec3(0.0001), vec3(1.0) + 4.0 * weight), 0.0, 1.0);
 }
 void main() {
     vec3 orig = texture(uOrig, vTexCoord).rgb;
     vec2 enhancedCoord = vTexCoord - uOutputOffset / vec2(textureSize(uEnhancedMain, 0));
-    vec2 enhancedTexel = 1.0 / vec2(textureSize(uEnhancedMain, 0));
+    // A wider, still edge-adaptive CAS pass helps preserve Anime4K detail after
+    // the 2x intermediate is downsampled to the screen's display size.
+    vec2 enhancedTexel = 1.5 / vec2(textureSize(uEnhancedMain, 0));
     vec3 enhanced = uPostSharp > 0.0 ? casMain(enhancedCoord, enhancedTexel) : texture(uEnhancedMain, enhancedCoord).rgb;
     vec3 result = vTexCoord.x < uSplit ? orig : mix(orig, clamp(enhanced, 0.0, 1.0), uStrength);
     if (uSplit > 0.0 && abs(vTexCoord.x - uSplit) <= 1.5 / uOutputWidth) {

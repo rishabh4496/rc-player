@@ -217,7 +217,7 @@ class SettingsStoreImpl(private val persistence: SettingsPersistence) : Settings
         val defaults = PlayerSettings()
         PlayerSettings(
             themeId = prefs[theme].enumOr(defaults.themeId),
-            uiStyle = prefs[uiStyleKey].enumOr(defaults.uiStyle),
+            uiStyle = RcUiStyle.fromStored(prefs[uiStyleKey], defaults.uiStyle),
             orientationPreference = prefs[orientation].enumOr(defaults.orientationPreference),
             defaultHdrPreference = prefs[hdr].enumOr(defaults.defaultHdrPreference).normalized(),
             hdrRemasterStrengthPercent = (prefs[hdrRemasterStrengthKey] ?: defaults.hdrRemasterStrengthPercent)

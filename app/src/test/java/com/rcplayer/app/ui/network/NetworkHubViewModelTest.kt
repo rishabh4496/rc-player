@@ -173,6 +173,28 @@ class NetworkHubViewModelTest {
         assertEquals(listOf(nasMovie), state.entries)
     }
 
+    @Test fun presentationPreferencesStayWithTheirNetworkTabWithoutRefreshing() = runBlocking {
+        services.put("nas", "", listOf(folder, first))
+        services.put("laptop", "", emptyList())
+        val laptop = NetworkHostProfile("laptop", "Laptop", NetworkProtocol.SMB, "192.168.1.20", shareName = "Share")
+
+        vm.selectProfile(profile)
+        val nasTabId = state.activeTabId!!
+        val nasPresentation = BrowserPresentation(
+            sortField = BrowserSortField.SIZE,
+            sortOrder = BrowserSortOrder.DESCENDING,
+            groupBy = BrowserGroupMode.TYPE,
+            viewMode = BrowserViewMode.DETAILS,
+        )
+        vm.setPresentation(nasPresentation)
+        vm.openProfileInNewTab(laptop)
+        assertEquals(BrowserPresentation(), state.presentation)
+
+        vm.switchTab(nasTabId)
+        assertEquals(nasPresentation, state.presentation)
+        assertTrue(services.calls.isEmpty())
+    }
+
     @Test fun dynamicIpDiscoveryAutoMergesSameDeviceAndPreservesCredentialsAndCache() = runBlocking {
         val pc = NetworkHostProfile(
             id = "pc",

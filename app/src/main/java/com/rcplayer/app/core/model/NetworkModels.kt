@@ -181,6 +181,7 @@ data class NetworkTabState(
     val activeEndpointHost: String = profile.host,
     val statusNotice: String? = null,
     val errorMessage: String? = null,
+    val presentation: BrowserPresentation = BrowserPresentation(),
 )
 
 data class NetworkEntry(

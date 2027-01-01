@@ -1,6 +1,10 @@
 package com.rcplayer.app.ui.components.toolbar
 
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.BoxWithConstraints
+import com.rcplayer.app.ui.components.rcOverlaySurface
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,19 +15,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
@@ -57,16 +58,14 @@ fun FloatingPlayerToolbar(
     val palette = RcTheme.palette
     val style = RcTheme.style
     val density = LocalDensity.current.density
-    Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(style.cardCornerRadius),
-        color = Color(0xFF0D0F14).copy(alpha = style.cardAlpha.coerceIn(0.78f, 0.98f)),
-        contentColor = palette.textPrimary,
-        border = BorderStroke(style.cardBorderWidth, palette.border.copy(alpha = style.borderHighlightAlpha.coerceIn(0.22f, 0.72f))),
-        shadowElevation = style.cardElevation,
-    ) {
+    BoxWithConstraints(modifier.rcOverlaySurface(style.cardShape)) {
+        // Narrow split-screen: keep every tool at a 48dp touch target and scroll instead.
+        val fits = maxWidth >= (48.dp + spacing) * tools.size + 8.dp
         Row(
-            Modifier.fillMaxWidth().selectableGroup().padding(horizontal = 4.dp, vertical = 3.dp),
+            Modifier
+                .then(if (fits) Modifier.fillMaxWidth() else Modifier.horizontalScroll(rememberScrollState()))
+                .selectableGroup()
+                .padding(horizontal = 4.dp, vertical = 3.dp),
             horizontalArrangement = Arrangement.spacedBy(spacing),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -82,7 +81,7 @@ fun FloatingPlayerToolbar(
                     animationSpec = tween(style.transitionDurationMillis),
                     label = "player tool depth tilt",
                 )
-                Box(Modifier.weight(1f)) {
+                Box(if (fits) Modifier.weight(1f) else Modifier.width(56.dp)) {
                     Column(
                         Modifier.fillMaxWidth().heightIn(min = 48.dp)
                             .graphicsLayer {

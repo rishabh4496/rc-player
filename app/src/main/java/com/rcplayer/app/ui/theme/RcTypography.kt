@@ -2,11 +2,16 @@ package com.rcplayer.app.ui.theme
 
 import androidx.compose.material3.Typography
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.DeviceFontFamilyName
+import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.rcplayer.app.core.contracts.RcFontKind
+import com.rcplayer.app.core.contracts.RcHeaderStyle
+import com.rcplayer.app.core.contracts.RcStyleTokens
 
 /**
  * True-Black OLED Cinema typography scale.
@@ -105,6 +110,66 @@ val RcMaterialTypography: Typography = Typography(
         letterSpacing = 0.3.sp,
     ),
 )
+
+/** The same scale re-voiced per style: font family, title weight and tracking. */
+fun rcTypography(style: RcStyleTokens): Typography {
+    val family = rcFontFamily(style.font)
+    val titleWeight = when (style.header) {
+        RcHeaderStyle.SOFT_LARGE -> FontWeight.Medium
+        RcHeaderStyle.LARGE_TITLE, RcHeaderStyle.MARQUEE -> FontWeight.ExtraBold
+        RcHeaderStyle.COMPACT, RcHeaderStyle.RAISED, RcHeaderStyle.STANDARD -> FontWeight.SemiBold
+        else -> FontWeight.Bold
+    }
+    // Monospace runs wide, so it is set a step smaller to keep titles on one line.
+    val scale = when (style.font) {
+        RcFontKind.MONO -> 0.9f
+        RcFontKind.CONDENSED -> 1.06f
+        else -> 1f
+    }
+    fun TextStyle.voiced(title: Boolean): TextStyle = copy(
+        fontFamily = family,
+        fontWeight = if (title) titleWeight else fontWeight,
+        fontSize = (fontSize * scale).let { if (it.value < 11f) 11.sp else it },
+        letterSpacing = when (style.font) {
+            RcFontKind.MONO -> 0.sp
+            RcFontKind.CONDENSED -> if (title) 0.6.sp else 0.2.sp
+            else -> letterSpacing
+        },
+    )
+    val base = RcMaterialTypography
+    return Typography(
+        displayLarge = base.displayLarge.voiced(true),
+        displayMedium = base.displayMedium.voiced(true),
+        displaySmall = base.displaySmall.voiced(true),
+        headlineLarge = base.headlineLarge.voiced(true),
+        headlineMedium = base.headlineMedium.voiced(true),
+        headlineSmall = base.headlineSmall.voiced(true),
+        titleLarge = base.titleLarge.voiced(true),
+        titleMedium = base.titleMedium.voiced(true),
+        titleSmall = base.titleSmall.voiced(false),
+        bodyLarge = base.bodyLarge.voiced(false),
+        bodyMedium = base.bodyMedium.voiced(false),
+        bodySmall = base.bodySmall.voiced(false),
+        labelLarge = base.labelLarge.voiced(false),
+        labelMedium = base.labelMedium.voiced(false),
+        labelSmall = base.labelSmall.voiced(false),
+    )
+}
+
+private val CondensedFamily = deviceFamily("sans-serif-condensed")
+private val MediumFamily = deviceFamily("sans-serif-medium")
+
+private fun deviceFamily(name: String) = FontFamily(
+    listOf(FontWeight.Normal, FontWeight.Medium, FontWeight.SemiBold, FontWeight.Bold, FontWeight.ExtraBold)
+        .map { Font(DeviceFontFamilyName(name), weight = it) },
+)
+
+fun rcFontFamily(kind: RcFontKind): FontFamily = when (kind) {
+    RcFontKind.SANS -> FontFamily.SansSerif
+    RcFontKind.SANS_MEDIUM -> MediumFamily
+    RcFontKind.CONDENSED -> CondensedFamily
+    RcFontKind.MONO -> FontFamily.Monospace
+}
 
 /** Tabular-numeral text style for timers, durations, bitrates, IPs, and slider readouts. */
 val RcNumericStyle: TextStyle = TextStyle(

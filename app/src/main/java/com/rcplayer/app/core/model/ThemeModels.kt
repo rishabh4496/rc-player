@@ -13,19 +13,31 @@ enum class RcUiStyle(
     val displayName: String,
     val subtitle: String,
 ) {
-    GLASSMORPHISM("Glassmorphism", "Frosted glass layers & luminous borders"),
-    AMOLED_OBSIDIAN("AMOLED Dark", "Pitch-black #000000 & crisp neon hairlines"),
-    CYBER_HUD("Cyber HUD", "Sharp telemetry bevels & compact grid"),
-    CINEMA_THEATER("Cinema Theater", "Poster-first wide cards & deep vignette"),
-    MINIMAL_CLEAN("Minimal Clean", "Quiet matte surfaces & refined spacing"),
-    PRISMATIC("Prismatic", "Chromatic edge light & refracted glass"),
-    NEBULA_DEPTH("Nebula Depth", "Layered midnight color & spatial glow"),
-    TITANIUM_CONSOLE("Titanium", "Brushed metal surfaces & inset controls"),
-    ANALOG_REEL("Analog Reel", "Film-frame borders & tactile transport"),
-    HOLOGRAM("Hologram", "Floating translucent chrome & split light"),
-    THERMAL_WAVE("Thermal Wave", "Warm spectral accents & heat-map surfaces"),
-    MONOLITH("Monolith", "Architectural slabs & deliberate contrast"),
-    SYNTHWAVE("Synthwave", "Night-grid color & horizon glow"),
+    GLASSMORPHISM("Glassmorphism", "Frosted panels, floating dock, colour glow"),
+    LIQUID_GLASS("Liquid Glass", "Clear capsules with bright lens edges"),
+    MATERIAL("Material 3", "Tonal surfaces, expressive pill shapes"),
+    ONE_UI("One UI", "Big headers, grouped cards, easy reach"),
+    HYPER_OS("HyperOS", "Large soft cards and a calm light header"),
+    CUPERTINO("Cupertino", "Grouped lists, large titles, hairlines"),
+    AMOLED_OBSIDIAN("AMOLED Minimal", "Pure black, no boxes, lowest power"),
+    CYBER_HUD("Cyber HUD", "Cut corners, grid, mono telemetry"),
+    CINEMA_THEATER("Cinema", "Top tabs, poster wall, marquee type"),
+    NEUMORPHISM("Neumorphism", "Soft raised and pressed controls"),
+    ;
+
+    companion object {
+        /** Saved styles from earlier releases map to their closest current look. */
+        fun fromStored(name: String?, default: RcUiStyle): RcUiStyle = when (name) {
+            "PRISMATIC" -> LIQUID_GLASS
+            "NEBULA_DEPTH", "HOLOGRAM" -> GLASSMORPHISM
+            "THERMAL_WAVE" -> MATERIAL
+            "MINIMAL_CLEAN" -> CUPERTINO
+            "MONOLITH" -> AMOLED_OBSIDIAN
+            "TITANIUM_CONSOLE", "SYNTHWAVE" -> CYBER_HUD
+            "ANALOG_REEL" -> CINEMA_THEATER
+            else -> entries.firstOrNull { it.name == name } ?: default
+        }
+    }
 }
 
 enum class OrientationPreference(val label: String) {

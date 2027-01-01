@@ -4,6 +4,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.sp
+import com.rcplayer.app.core.contracts.adaptedTo
 import com.rcplayer.app.core.contracts.styleTokensFor
 import com.rcplayer.app.core.model.RcUiStyle
 import com.rcplayer.app.core.model.RcThemeId
@@ -47,23 +48,50 @@ class RcThemeTokensTest {
         )
     }
 
-    @Test fun premiumUiStylesHaveDistinctSurfaceAndMotionProfiles() {
+    @Test fun tenUiStylesDifferInStructureNotOnlyColor() {
         val styles = RcUiStyle.entries
         val tokens = styles.map(::styleTokensFor)
 
-        assertTrue("The style studio should offer more than ten presets", styles.size >= 11)
+        assertEquals(10, styles.size)
         assertEquals(styles.size, styles.map { it.displayName }.toSet().size)
-        assertEquals(styles.size, tokens.map { it.surfaceTreatment }.toSet().size)
-        assertEquals(styles.size, tokens.map { it.motionPreset }.toSet().size)
+        assertEquals(styles.size, tokens.map { it.surface }.toSet().size)
+        assertEquals(styles.size, tokens.map { it.nav }.toSet().size)
+        assertEquals(styles.size, tokens.map { it.header }.toSet().size)
+        assertEquals(styles.size, tokens.map { it.seek }.toSet().size)
         tokens.forEach { preset ->
             assertTrue(preset.style.displayName, preset.cardElevation.value >= 0f)
             assertTrue(preset.style.displayName, preset.pressTiltDegrees in 0f..2.5f)
-            assertTrue(preset.style.displayName, preset.glowAlpha in 0f..0.4f)
             assertTrue(preset.style.displayName, preset.transitionDurationMillis in 100..300)
         }
-        val minimal = styleTokensFor(RcUiStyle.MINIMAL_CLEAN)
-        assertEquals(0f, minimal.pressTiltDegrees, 0f)
-        assertEquals(0f, minimal.glowAlpha, 0f)
+    }
+
+    @Test fun everyThemeStaysReadableUnderEveryStyle() {
+        RcThemeId.entries.forEach { id ->
+            RcUiStyle.entries.forEach { style ->
+                val p = paletteFor(id).adaptedTo(styleTokensFor(style))
+                val name = "${id.name} / ${style.name}"
+                listOf(p.canvasStart, p.canvasEnd, p.card, p.cardElevated).forEach { surface ->
+                    assertTrue("$name textPrimary", contrastRatio(p.textPrimary, surface) >= 4.5f)
+                    assertTrue("$name textMuted", contrastRatio(p.textMuted, surface) >= 4.5f)
+                }
+            }
+        }
+    }
+
+    @Test fun savedStylesFromEarlierBuildsStillResolve() {
+        val default = RcUiStyle.CINEMA_THEATER
+        val legacy = listOf(
+            "PRISMATIC", "NEBULA_DEPTH", "HOLOGRAM", "THERMAL_WAVE", "MINIMAL_CLEAN",
+            "MONOLITH", "TITANIUM_CONSOLE", "SYNTHWAVE", "ANALOG_REEL",
+        )
+        // None of the retired names may silently fall back to the default, except the reel theme.
+        legacy.dropLast(1).forEach { name ->
+            assertTrue(name, RcUiStyle.fromStored(name, default) != default)
+        }
+        RcUiStyle.entries.forEach { assertEquals(it, RcUiStyle.fromStored(it.name, default)) }
+        assertEquals(default, RcUiStyle.fromStored("ANALOG_REEL", default))
+        assertEquals(default, RcUiStyle.fromStored("NOT_A_STYLE", default))
+        assertEquals(default, RcUiStyle.fromStored(null, default))
     }
 
     @Test fun allPresetsMeetWcagAaTextAndBorderContrast() {

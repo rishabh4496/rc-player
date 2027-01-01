@@ -89,12 +89,12 @@ class LibraryViewModelTest {
         library, settings, playlist, thumbnails, backgroundScope, StandardTestDispatcher(testScheduler),
     )
 
-    @Test fun refreshSortAndSearchPreserveOriginalOrder() = runTest {
+    @Test fun configuredSortAndSearchPreserveOriginalOrderForDateTies() = runTest {
         val vm = libraryVm()
         vm.refresh()
         testScheduler.runCurrent()
         assertEquals(listOf(first, second), vm.uiState.value.localVideos)
-        vm.toggleSort()
+        vm.setPresentation(vm.uiState.value.presentation.copy(sortField = BrowserSortField.NAME, sortOrder = BrowserSortOrder.ASCENDING))
         runCurrent()
         assertEquals(listOf(second, first), vm.uiState.value.localVideos)
         vm.onSearchQueryChange("oO")
@@ -103,7 +103,7 @@ class LibraryViewModelTest {
         assertEquals(listOf(first), vm.uiState.value.localVideos)
         vm.onSearchQueryChange("")
         runCurrent()
-        vm.toggleSort()
+        vm.setPresentation(vm.uiState.value.presentation.copy(sortField = BrowserSortField.DATE_ADDED, sortOrder = BrowserSortOrder.DESCENDING))
         runCurrent()
         assertEquals(listOf(first, second), vm.uiState.value.localVideos)
     }

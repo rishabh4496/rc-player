@@ -2,6 +2,10 @@ package com.rcplayer.app.ui.library
 
 import android.net.Uri
 import com.rcplayer.app.core.contracts.*
+import com.rcplayer.app.core.model.BrowserPresentation
+import com.rcplayer.app.core.model.BrowserSortField
+import com.rcplayer.app.core.model.BrowserSortOrder
+import com.rcplayer.app.core.model.BrowserPresentationOrdering
 import com.rcplayer.app.core.model.SmbShareConfig
 import com.rcplayer.app.core.model.VideoItem
 import com.rcplayer.app.data.library.EpisodeOrdering
@@ -24,10 +28,14 @@ data class LibraryUiState(
     val localVideos: List<VideoItem> = emptyList(),
     val totalLocalVideoCount: Int = 0,
     val recentVideos: List<VideoItem> = emptyList(),
+    val importedUris: Set<String> = emptySet(),
     val continueWatching: VideoItem? = null,
     val savedShares: List<SmbShareConfig> = emptyList(),
     val searchQuery: String = "",
-    val sortByName: Boolean = false,
+    val presentation: BrowserPresentation = BrowserPresentation(
+        sortField = BrowserSortField.DATE_ADDED,
+        sortOrder = BrowserSortOrder.DESCENDING,
+    ),
     val folderViewEnabled: Boolean = false,
     val selectedFolder: String? = null,
     val folders: List<LocalFolderSummary> = emptyList(),
@@ -46,7 +54,10 @@ class LibraryViewModel(
     private val computationDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) {
     private data class FilterOptions(
-        val sortByName: Boolean = false,
+        val presentation: BrowserPresentation = BrowserPresentation(
+            sortField = BrowserSortField.DATE_ADDED,
+            sortOrder = BrowserSortOrder.DESCENDING,
+        ),
         val folderViewEnabled: Boolean = false,
         val selectedFolder: String? = null,
     )
@@ -101,6 +112,8 @@ class LibraryViewModel(
                 state.update {
                     it.copy(
                         recentVideos = recent,
+                        importedUris = (local + recent).map { video -> video.uri }
+                            .filter(mediaLibraryRepository::isImportedUri).toSet(),
                         continueWatching = resume,
                         resumePositions = positions,
                     )
@@ -134,6 +147,8 @@ class LibraryViewModel(
     private fun deriveLibraryLists(videos: List<VideoItem>, options: FilterOptions, rawQuery: String): DerivedLists {
         val folderSummaries = videos
             .groupBy { normalizeFolderPath(it.folderPath) }
+            .entries
+            .sortedWith(folderComparator(options.presentation))
             .map { (path, items) ->
                 LocalFolderSummary(
                     path = path,
@@ -142,7 +157,6 @@ class LibraryViewModel(
                     watchedCount = items.count { EpisodeOrdering.isWatched(it) },
                 )
             }
-            .sortedBy { it.displayName.lowercase() }
         val query = rawQuery.trim()
         val activeFolder = options.selectedFolder?.takeIf { options.folderViewEnabled && query.isEmpty() }
         val folderScoped = if (activeFolder != null) {
@@ -152,10 +166,25 @@ class LibraryViewModel(
         }
         val matches = folderScoped.filter { it.title.contains(query, ignoreCase = true) }
         return DerivedLists(
-            localVideos = if (options.sortByName) matches.sortedBy { it.title.lowercase() } else matches,
+            localVideos = BrowserPresentationOrdering.sortVideos(matches, options.presentation),
             totalLocalVideoCount = videos.size,
             folders = folderSummaries,
         )
+    }
+
+    private fun folderComparator(
+        presentation: BrowserPresentation,
+    ): Comparator<Map.Entry<String, List<VideoItem>>> {
+        val byName = compareBy<Map.Entry<String, List<VideoItem>>> { folderDisplayName(it.key).lowercase() }
+        val field: Comparator<Map.Entry<String, List<VideoItem>>> = when (presentation.sortField) {
+            BrowserSortField.SIZE -> compareBy { folder -> folder.value.sumOf { it.sizeBytes } }
+            BrowserSortField.DATE_ADDED -> compareBy { folder -> folder.value.maxOf { it.dateAddedEpochMs } }
+            BrowserSortField.LAST_PLAYED -> compareBy { folder -> folder.value.maxOf { it.lastPlayedEpochMs } }
+            BrowserSortField.DURATION -> compareBy { folder -> folder.value.sumOf { it.durationMs } }
+            else -> byName
+        }
+        val directed = if (presentation.sortOrder == BrowserSortOrder.ASCENDING) field else field.reversed()
+        return directed.then(byName)
     }
 
     private fun normalizeFolderPath(raw: String?): String =
@@ -180,16 +209,21 @@ class LibraryViewModel(
         if (uris.isNotEmpty()) scope.launch { mediaLibraryRepository.importLocalUris(uris) }
     }
 
+    fun isImportedUri(uri: String): Boolean = mediaLibraryRepository.isImportedUri(uri)
+
+    fun removeImportedUri(uri: String) {
+        scope.launch { mediaLibraryRepository.removeImportedUri(uri) }
+    }
+
     fun onSearchQueryChange(query: String) {
         state.update { it.copy(searchQuery = query) }
         searchQuery.value = query
         if (query.isBlank()) filteredSearchQuery.value = query
     }
 
-    fun toggleSort() {
-        val next = !state.value.sortByName
-        state.update { it.copy(sortByName = next) }
-        filterOptions.update { it.copy(sortByName = next) }
+    fun setPresentation(presentation: BrowserPresentation) {
+        state.update { it.copy(presentation = presentation) }
+        filterOptions.update { it.copy(presentation = presentation) }
     }
 
     fun toggleFolderView() {

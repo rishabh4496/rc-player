@@ -1,5 +1,21 @@
 package com.rcplayer.app.ui.player
 
+import com.rcplayer.app.ui.components.poster.PosterVideoThumbnail
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.WindowInsets
+import com.rcplayer.app.ui.adaptive.DeviceFormFactor
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.foundation.shape.CutCornerShape
+import androidx.compose.foundation.shape.CircleShape
+import com.rcplayer.app.core.contracts.RcPalette
+import com.rcplayer.app.core.contracts.RcSurfaceKind
+import com.rcplayer.app.ui.components.rcSoftShadow
+import com.rcplayer.app.ui.components.rcSurface
+import com.rcplayer.app.ui.components.rcOverlaySurface
+import com.rcplayer.app.ui.components.rcBackdrop
 import android.content.res.Configuration
 import android.graphics.Color as PlatformColor
 import android.graphics.BitmapFactory
@@ -33,6 +49,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
+import com.rcplayer.app.ui.components.RcButton as Button
+import com.rcplayer.app.ui.components.RcOutlinedButton as OutlinedButton
+import com.rcplayer.app.ui.components.RcTextButton as TextButton
+import com.rcplayer.app.ui.components.RcSwitch as Switch
+import com.rcplayer.app.ui.components.RcSlider as Slider
+import com.rcplayer.app.ui.components.RcFilterChip as FilterChip
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -67,7 +89,6 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
-import com.rcplayer.app.core.contracts.styleSurfaceBrush
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
@@ -153,6 +174,8 @@ fun PlayerScreen(
             })
     } else {
         val sideBySide = layout.useSideBySidePlayerInPortrait
+        // Unfolded foldables split down the middle so the video does not run across the hinge.
+        val videoPane = if (layout.formFactor == DeviceFormFactor.FOLDABLE_UNFOLDED) 0.5f else 0.62f
         val selected = picker
         val controls: @Composable () -> Unit = {
             Title(state.playback, Modifier.padding(top = 14.dp))
@@ -216,8 +239,9 @@ fun PlayerScreen(
                     }
                     state.queue.nextItem?.let { next ->
                         Row(
-                            Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(p.card)
-                                .clickable(onClick = viewModel::playNext).padding(10.dp),
+                            Modifier.fillMaxWidth()
+                                .rcSurface(interaction = Modifier.clickable(onClick = viewModel::playNext))
+                                .padding(10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
@@ -234,7 +258,7 @@ fun PlayerScreen(
                 }
             }
         }
-        Column(modifier.fillMaxSize().background(styleSurfaceBrush(style, p))
+        Column(modifier.fillMaxSize().rcBackdrop()
             .safeDrawingPadding()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Action(Icons.AutoMirrored.Filled.ArrowBack, "Back", onBack)
@@ -245,9 +269,9 @@ fun PlayerScreen(
             val padding = layout.contentHorizontalPadding
             Row(Modifier.fillMaxWidth().weight(1f).padding(horizontal = if (sideBySide) padding else 0.dp),
                 horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                Column(Modifier.weight(if (sideBySide) 0.62f else 1f).fillMaxHeight()) {
+                Column(Modifier.weight(if (sideBySide) videoPane else 1f).fillMaxHeight()) {
                     Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f)
-                        .clip(RoundedCornerShape(if (sideBySide) 14.dp else 0.dp)).background(Color.Black)
+                        .clip(RcTheme.style.corner(if (sideBySide) 14.dp else 0.dp)).background(Color.Black)
                         .observeInteraction { portraitControlInteraction++ }) {
                         PlayerVideoSurface(exoPlayer, state, viewModel, wide = false, locked = state.isControlsLocked,
                             drawer = state.isQueueDrawerOpen, panelOpen = selected != null,
@@ -256,14 +280,17 @@ fun PlayerScreen(
                                 portraitControlInteraction++
                                 portraitControlsVisible = !portraitControlsVisible
                             })
-                        PortraitPlaybackControls(
-                            state = state,
-                            vm = viewModel,
-                            exoPlayer = exoPlayer,
-                            visible = portraitControlsVisible && selected == null && !perksOpen &&
-                                state.playback.errorMessage == null && !state.isControlsLocked,
-                            pick = showPicker,
-                        )
+                        if (!sideBySide) {
+                            PortraitPlaybackControls(
+                                state = state,
+                                vm = viewModel,
+                                exoPlayer = exoPlayer,
+                                visible = portraitControlsVisible && selected == null && !perksOpen &&
+                                    state.playback.errorMessage == null && !state.isControlsLocked,
+                                pick = showPicker,
+                                modifier = Modifier.align(Alignment.BottomCenter),
+                            )
+                        }
                         PortraitCinemaStatus(state, viewModel,
                             portraitControlsVisible && selected == null && !perksOpen && !state.isControlsLocked)
                         if (state.playback.comparisonMode != ComparisonMode.OFF && !state.isControlsLocked && selected == null) {
@@ -272,17 +299,28 @@ fun PlayerScreen(
                                 onModeChange = { mode -> chooseComparisonMode(viewModel, mode, state.playback.comparisonDivider) },
                                 vertical = comparisonScrollVertical,
                                 onFlipAxis = { comparisonScrollVertical = !comparisonScrollVertical; viewModel.toggleComparisonScrollAxis() },
-                                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 112.dp),
+                                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = if (sideBySide) 8.dp else 112.dp),
                             )
                         }
                     }
                     if (sideBySide) {
-                        Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) { controls() }
+                        // A tablet or foldable pane is too short to hold the controls on top of the video.
+                        Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+                            PortraitPlaybackControls(
+                                state = state,
+                                vm = viewModel,
+                                exoPlayer = exoPlayer,
+                                visible = state.playback.errorMessage == null && !state.isControlsLocked,
+                                pick = showPicker,
+                                scrim = false,
+                            )
+                            controls()
+                        }
                     } else {
                         upNext(Modifier.fillMaxWidth().weight(1f).padding(horizontal = padding))
                     }
                 }
-                if (sideBySide) upNext(Modifier.weight(0.38f).fillMaxHeight())
+                if (sideBySide) upNext(Modifier.weight(1f - videoPane).fillMaxHeight())
             }
         }
     }
@@ -293,7 +331,7 @@ fun PlayerScreen(
         ) {
             Column(
                 Modifier.fillMaxWidth().fillMaxHeight(0.78f).padding(horizontal = 16.dp)
-                    .clip(RoundedCornerShape(22.dp)).background(p.card).padding(14.dp),
+                    .rcOverlaySurface(RcTheme.style.corner(22.dp), backing = 0.96f).padding(14.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Playlist", Modifier.weight(1f), p.textPrimary, fontWeight = FontWeight.Bold)
@@ -468,8 +506,8 @@ private fun PlayerVideoSurface(
             Text(
                 "2.0× SPEED",
                 Modifier.align(Alignment.TopCenter).padding(top = 18.dp)
-                    .background(p.accent.copy(alpha = 0.18f), RoundedCornerShape(24.dp))
-                    .border(1.dp, p.accent.copy(alpha = 0.8f), RoundedCornerShape(24.dp))
+                    .background(p.accent.copy(alpha = 0.18f), RcTheme.style.corner(24.dp))
+                    .border(1.dp, p.accent.copy(alpha = 0.8f), RcTheme.style.corner(24.dp))
                     .padding(horizontal = 16.dp, vertical = 8.dp),
                 color = p.accent,
                 fontSize = 13.sp,
@@ -481,7 +519,7 @@ private fun PlayerVideoSurface(
             Column(
                 Modifier.align(if (wide) Alignment.BottomCenter else Alignment.Center)
                     .padding(bottom = if (wide) 74.dp else 8.dp)
-                    .background(p.card.copy(alpha = 0.92f), RoundedCornerShape(12.dp))
+                    .rcOverlaySurface(RcTheme.style.corner(12.dp), backing = 0.9f)
                     .padding(8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
@@ -501,7 +539,7 @@ private fun PlayerVideoSurface(
             val currentHint = hint!!
             if (currentHint.progress != null) {
                 Column(
-                    Modifier.align(Alignment.Center).background(p.card.copy(alpha = 0.94f), RoundedCornerShape(14.dp))
+                    Modifier.align(Alignment.Center).rcOverlaySurface(RcTheme.style.corner(14.dp), backing = 0.9f)
                         .padding(horizontal = 16.dp, vertical = 12.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
@@ -517,7 +555,7 @@ private fun PlayerVideoSurface(
             } else {
                 Text(
                     currentHint.label,
-                    Modifier.align(Alignment.Center).background(p.card.copy(alpha = 0.94f), RoundedCornerShape(28.dp))
+                    Modifier.align(Alignment.Center).rcOverlaySurface(RcTheme.style.corner(28.dp), backing = 0.9f)
                         .padding(horizontal = 20.dp, vertical = 12.dp),
                     color = p.textPrimary,
                     fontSize = 18.sp,
@@ -552,8 +590,13 @@ private fun ComparisonOverlay(
         when (mode) {
             ComparisonMode.OFF -> Unit
             ComparisonMode.SPLIT_VERTICAL -> {
-                ComparisonLabel("ORIGINAL", Modifier.offset(x = maxWidth * dividerX - 94.dp, y = 48.dp))
-                ComparisonLabel("ENHANCED", Modifier.offset(x = maxWidth * dividerX + 26.dp, y = 48.dp))
+                // A label disappears when its side is too narrow to hold it.
+                if (maxWidth * dividerX >= 96.dp) {
+                    ComparisonLabel("ORIGINAL", Modifier.offset(x = maxWidth * dividerX - 94.dp, y = 48.dp))
+                }
+                if (maxWidth * (1f - dividerX) >= 120.dp) {
+                    ComparisonLabel("ENHANCED", Modifier.offset(x = maxWidth * dividerX + 26.dp, y = 48.dp))
+                }
                 Box(
                     Modifier.offset(x = maxWidth * dividerX - 24.dp).width(48.dp).fillMaxHeight()
                         .pointerInput(widthPx, xLimit) {
@@ -653,7 +696,7 @@ private fun ComparisonHandle(description: String) {
 
 @Composable
 private fun ComparisonLabel(label: String, modifier: Modifier = Modifier) {
-    Text(label.uppercase(Locale.ROOT), modifier.background(Color.Black.copy(alpha = .72f), RoundedCornerShape(8.dp))
+    Text(label.uppercase(Locale.ROOT), modifier.background(Color.Black.copy(alpha = .72f), RcTheme.style.corner(8.dp))
         .padding(horizontal = 8.dp, vertical = 5.dp), color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold,
         maxLines = 1, overflow = TextOverflow.Ellipsis)
 }
@@ -667,8 +710,7 @@ private fun ComparisonStrip(
     modifier: Modifier = Modifier,
 ) {
     val p = RcTheme.palette
-    Row(modifier.clip(RoundedCornerShape(18.dp)).background(Color(0xFF0D0F14).copy(alpha = .88f))
-        .border(1.dp, p.border.copy(alpha = .72f), RoundedCornerShape(18.dp))
+    Row(modifier.rcOverlaySurface(RcTheme.style.corner(18.dp))
         .horizontalScroll(rememberScrollState()).padding(horizontal = 5.dp, vertical = 3.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
         ComparisonMode.entries.forEach { option ->
@@ -704,7 +746,6 @@ private fun EnhancementToggle(
             checked = checked,
             onCheckedChange = onCheckedChange,
             enabled = enabled,
-            colors = SwitchDefaults.colors(checkedThumbColor = RcTheme.palette.onAccent, checkedTrackColor = RcTheme.palette.accent),
         )
     }
 }
@@ -925,8 +966,9 @@ private fun Landscape(
                     cameraDistance = 28f * density
                 },
             ) {
-                Column(Modifier.fillMaxSize().background(p.card.copy(alpha = .97f))
-                    .displayCutoutPadding().padding(horizontal = 12.dp)) {
+                Column(Modifier.fillMaxSize().rcOverlaySurface(RcTheme.style.corner(0.dp), backing = 0.96f)
+                    .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Vertical + WindowInsetsSides.End))
+                    .padding(horizontal = 12.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         QueueHeading("Playlist", state.queue.items.size, Modifier.weight(1f))
                         Action(Icons.Default.Close, "Close playlist", vm::toggleQueueDrawer)
@@ -946,7 +988,7 @@ private fun BoxScope.Status(state: PlayerUiState, vm: PlayerViewModel, showBuffe
     val error = state.playback.errorMessage
     if (error != null) {
         Column(Modifier.align(Alignment.Center).padding(horizontal = 20.dp).widthIn(max = 380.dp)
-            .background(p.card, RoundedCornerShape(16.dp)).padding(12.dp),
+            .rcOverlaySurface(RcTheme.style.corner(16.dp), backing = 0.94f).padding(12.dp),
             horizontalAlignment = Alignment.CenterHorizontally) {
             Text(error, color = p.error, maxLines = 3, overflow = TextOverflow.Ellipsis)
             Row {
@@ -976,8 +1018,8 @@ private fun BoxScope.PortraitCinemaStatus(state: PlayerUiState, vm: PlayerViewMo
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
-            Text(playback.currentItem?.title.orEmpty(), Modifier.weight(1f), color = Color.White,
-                fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            // The title is already shown under the video; over it, only the badges and lock are needed.
+            Spacer(Modifier.weight(1f))
             Pill(playback.hdrUiState.statusBadge)
             if (playback.activeAiModelId != null || playback.aiErrorMessage != null) Pill(playback.aiStatusBadge)
             Action(Icons.Default.Lock, "Lock controls", vm::toggleControlsLock)
@@ -1006,8 +1048,7 @@ private fun BoxScope.LockShield(onUnlock: () -> Unit) {
     ) {
         Text(
             "Screen Locked · Tap to unlock",
-            Modifier.clip(RoundedCornerShape(24.dp)).background(Color(0xFF0D0F14).copy(alpha = .94f))
-                .border(1.dp, Color.White.copy(alpha = .22f), RoundedCornerShape(24.dp))
+            Modifier.rcOverlaySurface(RcTheme.style.corner(24.dp), backing = 0.9f)
                 .clickable(onClick = onUnlock).padding(horizontal = 18.dp, vertical = 12.dp),
             color = Color.White,
             fontSize = 13.sp,
@@ -1047,7 +1088,7 @@ private fun Title(playback: PlaybackState, modifier: Modifier, wide: Boolean = f
 @Composable
 private fun Pill(label: String) {
     val p = RcTheme.palette
-    Text(label, Modifier.background(p.card.copy(alpha = .9f), RoundedCornerShape(8.dp))
+    Text(label, Modifier.background(p.card.copy(alpha = .9f), RcTheme.style.corner(8.dp))
         .padding(horizontal = 8.dp, vertical = 5.dp), p.accent, fontSize = 10.sp, fontWeight = FontWeight.Bold)
 }
 
@@ -1060,28 +1101,34 @@ private fun Action(icon: ImageVector, label: String, click: () -> Unit, enabled:
 }
 
 @Composable
-private fun BoxScope.PortraitPlaybackControls(
+private fun PortraitPlaybackControls(
     state: PlayerUiState,
     vm: PlayerViewModel,
     exoPlayer: ExoPlayer?,
     visible: Boolean,
     pick: (Picker) -> Unit,
+    modifier: Modifier = Modifier,
+    scrim: Boolean = true,
 ) {
     AnimatedVisibility(
         visible = visible,
-        modifier = Modifier.align(Alignment.BottomCenter),
+        modifier = modifier,
         enter = fadeIn(tween(150)) + slideInVertically(tween(180)) { it / 8 },
         exit = fadeOut(tween(120)) + slideOutVertically(tween(120)) { it / 12 },
     ) {
         Column(
             Modifier
                 .fillMaxWidth()
-                .background(
-                    Brush.verticalGradient(
-                        listOf(Color.Transparent, Color.Black.copy(alpha = 0.88f)),
-                    ),
+                .then(
+                    if (scrim) {
+                        Modifier.background(
+                            Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.88f))),
+                        )
+                    } else {
+                        Modifier
+                    },
                 )
-                .padding(horizontal = 10.dp, vertical = 2.dp),
+                .padding(horizontal = if (scrim) 10.dp else 0.dp, vertical = if (scrim) 2.dp else 8.dp),
             verticalArrangement = Arrangement.spacedBy(0.dp),
         ) {
             Timeline(state, vm, exoPlayer, compact = true)
@@ -1106,6 +1153,8 @@ private fun Transport(
         inVideoOverlay -> (profileButtonSize - 8.dp).coerceAtLeast(48.dp)
         else -> profileButtonSize
     }
+    val style = RcTheme.style
+    val look = transportLook(style.surface, p)
     @Composable
     fun Secondary(icon: ImageVector, label: String, click: () -> Unit, enabled: Boolean = true) {
         if (overlayStyle) {
@@ -1113,10 +1162,11 @@ private fun Transport(
                 onClick = click,
                 enabled = enabled,
                 modifier = Modifier.size(40.dp),
+                shape = look.secondaryShape,
                 colors = IconButtonDefaults.filledIconButtonColors(
-                    containerColor = Color.Black.copy(alpha = .42f),
+                    containerColor = look.secondaryContainer,
                     contentColor = Color.White,
-                    disabledContainerColor = Color.Black.copy(alpha = .24f),
+                    disabledContainerColor = look.secondaryContainer.copy(alpha = look.secondaryContainer.alpha / 2f),
                     disabledContentColor = Color.White.copy(alpha = .4f),
                 ),
             ) { Icon(icon, label, Modifier.size(20.dp)) }
@@ -1129,26 +1179,54 @@ private fun Transport(
         horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
         Secondary(Icons.Default.Replay10, "Back 10 seconds", { vm.seekBy(-10000) })
         Secondary(Icons.Default.SkipPrevious, "Previous", vm::playPrevious, state.queue.hasPrevious)
-        val playButtonModifier = if (playFocusRequester == null) {
-            Modifier.size(buttonSize)
-        } else {
-            Modifier.size(buttonSize).focusRequester(playFocusRequester)
-                .border(2.dp, Color.White.copy(alpha = .32f), androidx.compose.foundation.shape.CircleShape)
+        var playButtonModifier: Modifier = Modifier.size(buttonSize)
+        if (playFocusRequester != null) playButtonModifier = playButtonModifier.focusRequester(playFocusRequester)
+        if (style.surface == RcSurfaceKind.NEUMORPHIC) {
+            playButtonModifier = playButtonModifier.rcSoftShadow(look.playShape)
         }
-        FilledIconButton(onClick = vm::togglePlayPause, modifier = playButtonModifier,
-            colors = IconButtonDefaults.filledIconButtonColors(containerColor = p.accent, contentColor = p.onAccent)) {
+        val ring = look.ring ?: if (playFocusRequester != null) Color.White.copy(alpha = .32f) else null
+        if (ring != null) playButtonModifier = playButtonModifier.border(1.5.dp, ring, look.playShape)
+        FilledIconButton(onClick = vm::togglePlayPause, modifier = playButtonModifier, shape = look.playShape,
+            colors = IconButtonDefaults.filledIconButtonColors(containerColor = look.playContainer, contentColor = look.playContent)) {
+            val glyph = if (look.playContainer == Color.Transparent) 34.dp else 26.dp
             when {
                 state.playback.isBuffering -> CircularProgressIndicator(
                     modifier = Modifier.size(26.dp),
-                    color = p.onAccent,
+                    color = look.playContent,
                     strokeWidth = 2.5.dp,
                 )
-                state.playback.isPlaying -> Icon(Icons.Default.Pause, "Pause", Modifier.size(26.dp))
-                else -> Icon(Icons.Default.PlayArrow, "Play", Modifier.size(26.dp))
+                state.playback.isPlaying -> Icon(Icons.Default.Pause, "Pause", Modifier.size(glyph))
+                else -> Icon(Icons.Default.PlayArrow, "Play", Modifier.size(glyph))
             }
         }
         Secondary(Icons.Default.SkipNext, "Next", vm::playNext, state.queue.hasNext)
         Secondary(Icons.Default.Forward10, "Forward 10 seconds", { vm.seekBy(10000) })
+    }
+}
+
+private class TransportLook(
+    val playShape: Shape,
+    val playContainer: Color,
+    val playContent: Color,
+    val ring: Color?,
+    val secondaryShape: Shape,
+    val secondaryContainer: Color,
+)
+
+private fun transportLook(kind: RcSurfaceKind, p: RcPalette): TransportLook {
+    val dim = Color.Black.copy(alpha = .42f)
+    val round = CircleShape
+    return when (kind) {
+        RcSurfaceKind.FROSTED -> TransportLook(round, Color.White.copy(alpha = .16f), Color.White, p.accent, round, Color.White.copy(alpha = .10f))
+        RcSurfaceKind.LIQUID -> TransportLook(round, Color.White.copy(alpha = .22f), Color.White, Color.White.copy(alpha = .6f), round, Color.White.copy(alpha = .14f))
+        RcSurfaceKind.TONAL -> TransportLook(RoundedCornerShape(30), p.accent, p.onAccent, null, RoundedCornerShape(35), p.card)
+        RcSurfaceKind.ONE_UI -> TransportLook(round, p.accent, p.onAccent, null, round, dim)
+        RcSurfaceKind.SOFT -> TransportLook(RoundedCornerShape(38), p.accent, p.onAccent, null, RoundedCornerShape(38), dim)
+        RcSurfaceKind.GROUPED -> TransportLook(round, Color.Transparent, Color.White, null, round, Color.Transparent)
+        RcSurfaceKind.FLAT -> TransportLook(round, Color.Transparent, p.accent, p.accent, round, Color.Transparent)
+        RcSurfaceKind.HUD -> TransportLook(CutCornerShape(28), p.accent, p.onAccent, null, CutCornerShape(28), dim)
+        RcSurfaceKind.CINEMA -> TransportLook(round, Color.White, Color.Black, null, round, Color.Transparent)
+        RcSurfaceKind.NEUMORPHIC -> TransportLook(round, p.cardElevated, p.accent, null, round, p.card)
     }
 }
 
@@ -1177,7 +1255,7 @@ private fun Frame(bytes: ByteArray?, modifier: Modifier) {
             }
         }
     }
-    Box(modifier.clip(RoundedCornerShape(6.dp)).background(RcTheme.palette.cardElevated),
+    Box(modifier.clip(RcTheme.style.corner(6.dp)).background(RcTheme.palette.cardElevated),
         contentAlignment = Alignment.Center) {
         image?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
             ?: Icon(Icons.Default.Movie, null, tint = RcTheme.palette.textMuted)
@@ -1245,7 +1323,7 @@ private fun IsolatedPlayerTimeline(
         onScrubCancel = onScrubCancel,
     ) { target ->
         Column(
-            Modifier.background(p.card, RoundedCornerShape(10.dp)).padding(5.dp),
+            Modifier.rcOverlaySurface(RcTheme.style.corner(10.dp), backing = 0.92f).padding(5.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
@@ -1342,10 +1420,22 @@ private fun LazyListScope.queueRows(state: PlayerUiState, vm: PlayerViewModel, u
         val p = RcTheme.palette
         val next = index == queue.currentIndex + 1 && queue.hasNext
         val error = queue.failedItemReasons[item.id]
-        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(p.card)
-            .clickable { vm.selectQueueIndex(index) }.padding(9.dp),
+        Row(Modifier.fillMaxWidth()
+            .rcSurface(
+                highlighted = index == queue.currentIndex,
+                interaction = Modifier.clickable { vm.selectQueueIndex(index) },
+            ).padding(9.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Frame(if (next) state.upNextThumbnail else null, Modifier.size(72.dp, 42.dp))
+            if (next && state.upNextThumbnail != null) {
+                Frame(state.upNextThumbnail, Modifier.size(72.dp, 42.dp))
+            } else {
+                // Every queued video gets its own frame, not only the next one.
+                PosterVideoThumbnail(
+                    videoUri = item.uri,
+                    sourceType = item.sourceType,
+                    modifier = Modifier.size(72.dp, 42.dp).clip(RcTheme.style.corner(6.dp)),
+                )
+            }
             Column(Modifier.weight(1f)) {
                 Text(item.title, color = p.textPrimary, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(error ?: if (next && state.playback.isNextPrefetched) "Prefetched" else source(item),
@@ -1414,11 +1504,10 @@ private fun LivePanel(
                                 Text("Gesture mode", color = p.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                                 Text("Seek, adjust brightness and volume, and zoom with gestures.", color = p.textMuted, fontSize = 11.sp)
                             }
-                            Switch(checked = gesturesEnabled, onCheckedChange = { onToggleGestures() },
-                                colors = SwitchDefaults.colors(checkedThumbColor = p.onAccent, checkedTrackColor = p.accent))
+                            Switch(checked = gesturesEnabled, onCheckedChange = { onToggleGestures() })
                         }
-                        Column(Modifier.fillMaxWidth().padding(top = 8.dp).clip(RoundedCornerShape(12.dp))
-                            .background(Color(0xFF171A20)).border(1.dp, p.border.copy(alpha = .72f), RoundedCornerShape(12.dp)).padding(10.dp)) {
+                        Column(Modifier.fillMaxWidth().padding(top = 8.dp)
+                            .rcSurface(RcTheme.style.corner(12.dp)).padding(10.dp)) {
                             Text("GESTURE MAP", color = p.accent, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                             Text("Double tap left / right · seek 10 sec", color = p.textPrimary, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
                             Text("Swipe vertically · brightness / volume", color = p.textPrimary, fontSize = 11.sp)
@@ -1532,11 +1621,6 @@ private fun LivePanel(
                                         vm.setHdrRemasterStrength(hdrRemasterStrength.roundToInt())
                                     },
                                     valueRange = 0f..100f,
-                                    colors = SliderDefaults.colors(
-                                        thumbColor = p.accent,
-                                        activeTrackColor = p.accent,
-                                        inactiveTrackColor = p.border,
-                                    ),
                                 )
                             }
                             else -> {
@@ -1578,7 +1662,6 @@ private fun LivePanel(
                                 value = levelMb.toFloat(),
                                 onValueChange = { vm.setEqBand(index, it.roundToInt()) },
                                 valueRange = -600f..600f,
-                                colors = SliderDefaults.colors(thumbColor = p.accent, activeTrackColor = p.accent, inactiveTrackColor = p.border),
                             )
                         }
                         Text("Audio delay sync", Modifier.padding(top = 8.dp), p.textPrimary, fontSize = 12.sp)
@@ -1595,7 +1678,6 @@ private fun LivePanel(
                             onValueChange = { audioDelay = it },
                             onValueChangeFinished = { vm.adjustAudioDelay(audioDelay.roundToInt() - playback.audioDelayMs) },
                             valueRange = -5_000f..5_000f,
-                            colors = SliderDefaults.colors(thumbColor = p.accent, activeTrackColor = p.accent, inactiveTrackColor = p.border),
                         )
                         Spacer(Modifier.height(12.dp))
                         Text(
@@ -1607,11 +1689,6 @@ private fun LivePanel(
                             value = playback.audioBoostDb.coerceIn(0, 15).toFloat(),
                             onValueChange = { vm.setAudioBoostDb(it.roundToInt()) },
                             valueRange = 0f..15f,
-                            colors = SliderDefaults.colors(
-                                thumbColor = p.accent,
-                                activeTrackColor = p.accent,
-                                inactiveTrackColor = p.border,
-                            ),
                         )
                         Text(
                             when {
@@ -1631,7 +1708,6 @@ private fun LivePanel(
                             Switch(
                                 checked = state.backgroundAudioEnabled,
                                 onCheckedChange = vm::setBackgroundAudioEnabled,
-                                colors = SwitchDefaults.colors(checkedThumbColor = p.onAccent, checkedTrackColor = p.accent),
                             )
                         }
                     }
@@ -1655,7 +1731,6 @@ private fun LivePanel(
                                 onValueChange = { remasterStrength = it },
                                 onValueChangeFinished = { vm.setHdrRemasterStrength(remasterStrength.roundToInt()) },
                                 valueRange = 0f..100f,
-                                colors = SliderDefaults.colors(thumbColor = p.accent, activeTrackColor = p.accent, inactiveTrackColor = p.border),
                             )
                         }
                         EnhancementToggle("Vivid enhancement", playback.vividEnabled, vm::setVividEnabled)
@@ -1669,7 +1744,6 @@ private fun LivePanel(
                             onValueChangeFinished = { vm.setSharpnessPercent(sharpness.roundToInt()) },
                             enabled = playback.sharpenEnabled,
                             valueRange = 0f..100f,
-                            colors = SliderDefaults.colors(thumbColor = p.accent, activeTrackColor = p.accent, inactiveTrackColor = p.border),
                         )
                         EnhancementToggle("Upscale", playback.upscaleEnabled, vm::setUpscaleEnabled)
                         Text("Upscale renders at a higher output resolution when the device supports it.", color = p.textMuted, fontSize = 11.sp)
@@ -1742,7 +1816,6 @@ private fun LivePanel(
                                 vm.updateSubtitleStyle(state.subtitleStyle.textColorArgb, it, state.subtitleStyle.edgeOutline, state.subtitleStyle.bottomPaddingFraction)
                             },
                             valueRange = 0f..1f,
-                            colors = SliderDefaults.colors(thumbColor = p.accent, activeTrackColor = p.accent, inactiveTrackColor = p.border),
                         )
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Text("Outline edge", Modifier.weight(1f), color = p.textPrimary, fontSize = 12.sp)
@@ -1751,7 +1824,6 @@ private fun LivePanel(
                                 onCheckedChange = {
                                     vm.updateSubtitleStyle(state.subtitleStyle.textColorArgb, state.subtitleStyle.backgroundOpacity, it, state.subtitleStyle.bottomPaddingFraction)
                                 },
-                                colors = SwitchDefaults.colors(checkedThumbColor = p.onAccent, checkedTrackColor = p.accent),
                             )
                         }
                         Text("Vertical position · ${(state.subtitleStyle.bottomPaddingFraction * 100).roundToInt()}%", color = p.textPrimary, fontSize = 12.sp)
@@ -1761,7 +1833,6 @@ private fun LivePanel(
                                 vm.updateSubtitleStyle(state.subtitleStyle.textColorArgb, state.subtitleStyle.backgroundOpacity, state.subtitleStyle.edgeOutline, it)
                             },
                             valueRange = 0f..0.3f,
-                            colors = SliderDefaults.colors(thumbColor = p.accent, activeTrackColor = p.accent, inactiveTrackColor = p.border),
                         )
                         Text("Subtitle delay sync", Modifier.padding(top = 4.dp), p.textPrimary, fontSize = 12.sp)
                         DelaySyncRow(
@@ -1777,7 +1848,6 @@ private fun LivePanel(
                             onValueChange = { subtitleDelay = it },
                             onValueChangeFinished = { vm.adjustSubtitleDelay(subtitleDelay.roundToInt() - playback.subtitleDelayMs) },
                             valueRange = -5_000f..5_000f,
-                            colors = SliderDefaults.colors(thumbColor = p.accent, activeTrackColor = p.accent, inactiveTrackColor = p.border),
                         )
                         Text("Online subtitle search", Modifier.padding(top = 12.dp), p.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                         OutlinedTextField(
@@ -1853,11 +1923,6 @@ private fun LivePanel(
                                     onValueChange = { strengthPercent = it.roundToInt() },
                                     onValueChangeFinished = { vm.setAiStrength(strengthPercent) },
                                     valueRange = 0f..100f,
-                                    colors = SliderDefaults.colors(
-                                        thumbColor = p.accent,
-                                        activeTrackColor = p.accent,
-                                        inactiveTrackColor = p.border,
-                                    ),
                                 )
                             }
                         }

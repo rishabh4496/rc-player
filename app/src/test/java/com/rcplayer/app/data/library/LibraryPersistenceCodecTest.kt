@@ -21,10 +21,19 @@ class LibraryPersistenceCodecTest {
             smbShareId = "share-1",
             lastPositionMs = 18_000L,
             lastPlayedEpochMs = 1_700_000_000_000L,
+            dateAddedEpochMs = 1_650_000_000_000L,
         )
         val encoded = LibraryPersistenceCodec.encodeVideoItems(listOf(video)) + "\ninvalid"
 
         assertEquals(listOf(video), LibraryPersistenceCodec.decodeVideoItems(encoded))
+    }
+
+    @Test
+    fun videoSnapshotsReadOlderRecordsWithoutAddedDate() {
+        val video = VideoItem("id", "clip.mp4", "content://clip", MediaSourceType.LOCAL)
+        val legacyRecord = LibraryPersistenceCodec.encodeVideoItems(listOf(video)).substringBeforeLast('|')
+
+        assertEquals(0L, LibraryPersistenceCodec.decodeVideoItems(legacyRecord).single().dateAddedEpochMs)
     }
 
     @Test

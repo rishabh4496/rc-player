@@ -1,7 +1,14 @@
 package com.rcplayer.app.ui.navigation
 
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.movableContentOf
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -9,9 +16,7 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -31,12 +36,14 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntOffset
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.exoplayer.ExoPlayer
 import com.rcplayer.app.core.contracts.RcTheme
-import com.rcplayer.app.core.contracts.styleSurfaceBrush
+import com.rcplayer.app.core.contracts.RcNavStyle
+import com.rcplayer.app.core.contracts.RcTransition
+import com.rcplayer.app.ui.components.RcTopTabs
+import com.rcplayer.app.ui.components.rcBackdrop
 import com.rcplayer.app.core.model.NetworkHostProfile
 import com.rcplayer.app.platform.RcShortcutsManager
 import com.rcplayer.app.ui.adaptive.rememberDeviceLayoutProfile
@@ -85,6 +92,12 @@ fun RcNavHost(
     var returnToPlayerFromSettings by rememberSaveable { mutableStateOf(false) }
     var openDiscoverySheet by rememberSaveable { mutableStateOf(false) }
     val saveableStateHolder = rememberSaveableStateHolder()
+    // Styles move the navigation around the screen; movable content keeps the open
+    // tab's scroll position and section when that happens.
+    val latestTabContent = remember { mutableStateOf<@Composable (Modifier) -> Unit>({}) }
+    val movableTabContent = remember {
+        movableContentOf<Modifier> { contentModifier -> latestTabContent.value(contentModifier) }
+    }
     val networkState by networkHubViewModel.uiState.collectAsStateWithLifecycle()
 
     LaunchedEffect(showPlayer) {
@@ -158,7 +171,6 @@ fun RcNavHost(
         return
     }
 
-    val p = RcTheme.palette
     val layout = rememberDeviceLayoutProfile()
 
     val tabContent: @Composable (RcDestination, Modifier) -> Unit = { destination, contentModifier ->
@@ -228,52 +240,44 @@ fun RcNavHost(
         }
     }
     val style = RcTheme.style
-    val density = LocalDensity.current.density
     val animatedTabContent: @Composable (Modifier) -> Unit = { contentModifier ->
         AnimatedContent(
             targetState = selectedTab,
+            modifier = contentModifier,
             transitionSpec = {
-                val direction = if (targetState.ordinal >= initialState.ordinal) 1 else -1
-                val duration = style.transitionDurationMillis
-                (
-                    slideInHorizontally(tween(duration)) { width -> direction * width / 12 } +
-                        fadeIn(tween(duration)) + scaleIn(tween(duration), initialScale = 0.975f)
-                    ) togetherWith (
-                    slideOutHorizontally(tween(duration)) { width -> -direction * width / 12 } +
-                        fadeOut(tween(duration)) + scaleOut(tween(duration), targetScale = 0.985f)
-                    )
+                tabTransition(
+                    style.transition,
+                    style.transitionDurationMillis,
+                    if (targetState.ordinal >= initialState.ordinal) 1 else -1,
+                )
             },
-            label = "RC spatial tab transition",
+            label = "RC tab transition",
         ) { destination ->
-            val rotationY by animateFloatAsState(
-                targetValue = if (destination == selectedTab) 0f else -2.25f,
-                animationSpec = tween(style.transitionDurationMillis),
-                label = "RC tab depth turn",
-            )
-            Box(
-                Modifier.fillMaxSize().graphicsLayer {
-                    this.rotationY = rotationY
-                    cameraDistance = 28f * density
-                },
-            ) {
-                tabContent(destination, Modifier.fillMaxSize())
-            }
+            tabContent(destination, Modifier.fillMaxSize())
         }
     }
 
+    latestTabContent.value = animatedTabContent
+
     val canvasModifier = modifier
         .fillMaxSize()
-        .background(styleSurfaceBrush(style, p))
+        .rcBackdrop()
+    val selectTab: (RcDestination) -> Unit = {
+        returnToPlayerFromSettings = false
+        selectedTab = it
+    }
+
+    if (style.nav == RcNavStyle.TOP_TABS) {
+        Column(canvasModifier.windowInsetsPadding(WindowInsets.safeDrawing)) {
+            RcTopTabs(selected = selectedTab, onSelect = selectTab)
+            movableTabContent(Modifier.weight(1f).fillMaxWidth())
+        }
+        return
+    }
 
     if (layout.useNavigationRail) {
         Row(canvasModifier) {
-            RcNavRail(
-                selected = selectedTab,
-                onSelect = {
-                    returnToPlayerFromSettings = false
-                    selectedTab = it
-                },
-            )
+            RcNavRail(selected = selectedTab, onSelect = selectTab)
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -284,7 +288,7 @@ fun RcNavHost(
                         ),
                     ),
             ) {
-                animatedTabContent(Modifier.fillMaxSize())
+                movableTabContent(Modifier.fillMaxSize())
             }
         }
     } else {
@@ -299,15 +303,34 @@ fun RcNavHost(
                         ),
                     ),
             ) {
-                animatedTabContent(Modifier.fillMaxSize())
+                movableTabContent(Modifier.fillMaxSize())
             }
-            RcBottomNavBar(
-                selected = selectedTab,
-                onSelect = {
-                    returnToPlayerFromSettings = false
-                    selectedTab = it
-                },
-            )
+            RcBottomNavBar(selected = selectedTab, onSelect = selectTab)
         }
+    }
+}
+
+/** Motion between tabs, so switching style also changes how the app moves. */
+private fun tabTransition(kind: RcTransition, duration: Int, direction: Int): ContentTransform {
+    val time = tween<Float>(duration)
+    val slide = tween<IntOffset>(duration)
+    return when (kind) {
+        RcTransition.DEPTH -> (fadeIn(time) + scaleIn(time, initialScale = 0.94f)) togetherWith
+            (fadeOut(time) + scaleOut(time, targetScale = 1.04f))
+        RcTransition.SPRING -> {
+            val bounce = spring<Float>(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow)
+            (fadeIn(time) + scaleIn(bounce, initialScale = 0.9f)) togetherWith fadeOut(tween(duration / 2))
+        }
+        RcTransition.SHARED_AXIS -> (slideInHorizontally(slide) { direction * it / 5 } + fadeIn(time)) togetherWith
+            (slideOutHorizontally(slide) { -direction * it / 5 } + fadeOut(tween(duration / 2)))
+        RcTransition.RISE -> (slideInVertically(slide) { it / 9 } + fadeIn(time)) togetherWith fadeOut(tween(duration / 2))
+        RcTransition.PUSH_SOFT -> (slideInHorizontally(slide) { direction * it / 3 } + fadeIn(time)) togetherWith
+            (slideOutHorizontally(slide) { -direction * it / 8 } + fadeOut(time))
+        RcTransition.PUSH -> slideInHorizontally(slide) { direction * it } togetherWith
+            (slideOutHorizontally(slide) { -direction * it / 3 } + fadeOut(time))
+        RcTransition.FADE_FAST -> fadeIn(time) togetherWith fadeOut(time)
+        RcTransition.WIPE -> (expandHorizontally(tween(duration)) { it / 2 } + fadeIn(time)) togetherWith fadeOut(tween(duration / 2))
+        RcTransition.DISSOLVE -> fadeIn(tween(duration)) togetherWith fadeOut(tween(duration))
+        RcTransition.FADE_SCALE -> (fadeIn(time) + scaleIn(time, initialScale = 0.97f)) togetherWith fadeOut(tween(duration / 2))
     }
 }

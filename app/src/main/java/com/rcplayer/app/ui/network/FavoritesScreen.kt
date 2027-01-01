@@ -1,5 +1,7 @@
 package com.rcplayer.app.ui.network
 
+import com.rcplayer.app.ui.components.RcScreenHeader
+import com.rcplayer.app.ui.components.rcSurface
 import android.content.ClipData
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -37,18 +39,17 @@ import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material.icons.filled.WifiFind
 import androidx.compose.material.icons.filled.WifiTethering
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
+import com.rcplayer.app.ui.components.RcButton as Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalTextStyle
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
+import com.rcplayer.app.ui.components.RcOutlinedButton as OutlinedButton
+import com.rcplayer.app.ui.components.RcSwitch as Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.rcplayer.app.ui.components.RcTextButton as TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -83,7 +84,6 @@ import com.rcplayer.app.ui.library.fullRow
 import java.util.UUID
 import kotlinx.coroutines.delay
 
-private val FavOledSurface = Color(0xFF0D0F14)
 
 @Composable
 fun FavoritesScreen(
@@ -110,43 +110,13 @@ fun FavoritesScreen(
     var deleteCandidate by remember { mutableStateOf<NetworkHostProfile?>(null) }
 
     MediaGrid(modifier) {
-        // Unified OLED Header
         fullRow {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 52.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                Text(
-                    text = "Favorites",
-                    modifier = Modifier.weight(1f),
-                    color = p.textPrimary,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 22.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                IconButton(
-                    onClick = onOpenScanNetwork,
-                    modifier = Modifier.size(48.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.WifiFind,
-                        contentDescription = "Scan Wi-Fi",
-                        tint = p.textPrimary,
-                    )
+            RcScreenHeader(title = "Favorites") {
+                IconButton(onClick = onOpenScanNetwork, modifier = Modifier.size(48.dp)) {
+                    Icon(Icons.Default.WifiFind, contentDescription = "Scan Wi-Fi", tint = p.textPrimary)
                 }
-                IconButton(
-                    onClick = { showAddDialog = true },
-                    modifier = Modifier.size(48.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Add,
-                        contentDescription = "Add host",
-                        tint = p.accent,
-                    )
+                IconButton(onClick = { showAddDialog = true }, modifier = Modifier.size(48.dp)) {
+                    Icon(Icons.Default.Add, contentDescription = "Add host", tint = p.accent)
                 }
             }
         }
@@ -284,7 +254,7 @@ fun FavoritesScreen(
     deleteCandidate?.let { profile ->
         AlertDialog(
             onDismissRequest = { deleteCandidate = null },
-            containerColor = if (RcTheme.style.forceTrueBlackCanvas) FavOledSurface else p.card,
+            containerColor = p.card,
             title = { Text("Delete ${profile.displayName}?", color = p.textPrimary) },
             text = {
                 Text(
@@ -367,13 +337,11 @@ private fun SectionHeader(title: String, count: Int, badgeColor: Color) {
 private fun FavoriteMergeNoticeBanner(notice: String, onDismiss: () -> Unit) {
     val p = RcTheme.palette
     val s = RcTheme.style
-    val shape = RoundedCornerShape(s.buttonCornerRadius)
+    val shape = s.buttonShape
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(shape)
-            .background(p.accent.copy(alpha = 0.12f))
-            .border(0.75.dp, p.accent.copy(alpha = 0.36f), shape)
+            .rcSurface(shape, highlighted = true)
             .padding(start = 12.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -416,16 +384,14 @@ private fun FavoriteDeviceCard(
         else -> p.textMuted.copy(alpha = 0.65f)
     }
     var menuExpanded by remember { mutableStateOf(false) }
-    val shape = RoundedCornerShape(s.cardCornerRadius)
-    val fill = if (s.forceTrueBlackCanvas) FavOledSurface else p.card
+    val shape = s.cardShape
+    val fill = p.card
     val borderColor = if (starred) p.accent.copy(alpha = 0.38f) else p.border.copy(alpha = 0.65f)
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(shape)
-            .background(fill.copy(alpha = s.cardAlpha))
-            .border(0.75.dp, borderColor, shape)
+            .rcSurface(shape)
             .clickable(onClick = onOpen)
             .padding(start = 14.dp, end = 2.dp, top = 8.dp, bottom = 8.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -491,7 +457,7 @@ private fun FavoriteDeviceCard(
                 DropdownMenu(
                     expanded = menuExpanded,
                     onDismissRequest = { menuExpanded = false },
-                    containerColor = if (s.forceTrueBlackCanvas) Color(0xFF141820) else p.cardElevated,
+                    containerColor = p.cardElevated,
                 ) {
                     DropdownMenuItem(
                         text = { Text("Open in New Tab", color = p.textPrimary) },
@@ -541,17 +507,15 @@ private fun PinnedFolderChip(
 ) {
     val p = RcTheme.palette
     val s = RcTheme.style
-    val shape = RoundedCornerShape(14.dp)
-    val fill = if (s.forceTrueBlackCanvas) FavOledSurface else p.cardElevated
+    val shape = RcTheme.style.buttonShape
+    val fill = p.cardElevated
     var menuExpanded by remember { mutableStateOf(false) }
 
     Row(
         modifier = Modifier
             .widthIn(min = 160.dp, max = 260.dp)
             .heightIn(min = 56.dp)
-            .clip(shape)
-            .background(fill.copy(alpha = s.cardAlpha))
-            .border(0.75.dp, p.accent.copy(alpha = 0.34f), shape)
+            .rcSurface(shape)
             .clickable(onClick = onOpen)
             .padding(start = 12.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -595,7 +559,7 @@ private fun PinnedFolderChip(
             DropdownMenu(
                 expanded = menuExpanded,
                 onDismissRequest = { menuExpanded = false },
-                containerColor = if (s.forceTrueBlackCanvas) Color(0xFF141820) else p.cardElevated,
+                containerColor = p.cardElevated,
             ) {
                 DropdownMenuItem(
                     text = { Text("Open Folder", color = p.textPrimary) },
@@ -650,7 +614,6 @@ private fun EmptyFavoritesCard(
                 OutlinedButton(
                     onClick = onScanWifi,
                     modifier = Modifier.heightIn(min = 48.dp),
-                    shape = CircleShape,
                 ) {
                     Icon(Icons.Default.WifiFind, contentDescription = null, tint = p.accent, modifier = Modifier.size(18.dp))
                     Text("  Scan Wi-Fi", color = p.accent, fontWeight = FontWeight.Bold, fontSize = 13.sp)
@@ -658,7 +621,6 @@ private fun EmptyFavoritesCard(
                 Button(
                     onClick = onAddHost,
                     modifier = Modifier.heightIn(min = 48.dp),
-                    shape = CircleShape,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = p.accent,
                         contentColor = p.onAccent,
@@ -690,22 +652,11 @@ private fun LocalShareCard(
         }
     }
 
-    val shape = RoundedCornerShape(s.cardCornerRadius)
-    val fill = if (s.forceTrueBlackCanvas) FavOledSurface else p.card
-    val borderColor = if (share.isRunning) p.accent.copy(alpha = 0.5f) else p.border.copy(alpha = 0.7f)
-
+    val shape = s.cardShape
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(shape)
-            .background(
-                if (share.isRunning) {
-                    p.cardElevated.copy(alpha = s.cardAlpha)
-                } else {
-                    fill.copy(alpha = s.cardAlpha)
-                },
-            )
-            .border(0.75.dp, borderColor, shape)
+            .rcSurface(shape, highlighted = share.isRunning)
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -719,7 +670,7 @@ private fun LocalShareCard(
             Box(
                 modifier = Modifier
                     .size(40.dp)
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(RcTheme.style.innerShape)
                     .background((if (share.isRunning) p.success else p.accent).copy(alpha = 0.14f)),
                 contentAlignment = Alignment.Center,
             ) {
@@ -761,12 +712,6 @@ private fun LocalShareCard(
             Switch(
                 checked = share.isRunning,
                 onCheckedChange = { onToggle() },
-                colors = SwitchDefaults.colors(
-                    checkedTrackColor = p.accent,
-                    checkedThumbColor = p.onAccent,
-                    uncheckedTrackColor = p.border,
-                    uncheckedThumbColor = p.textMuted,
-                ),
             )
         }
 
@@ -776,9 +721,9 @@ private fun LocalShareCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 48.dp)
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(RcTheme.style.innerShape)
                     .background(Color.Black.copy(alpha = 0.45f))
-                    .border(0.75.dp, p.accent.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                    .border(0.75.dp, p.accent.copy(alpha = 0.35f), RcTheme.style.innerShape)
                     .clickable {
                         clipboardManager.setText(AnnotatedString(url))
                         val cm = context.getSystemService(android.content.ClipboardManager::class.java)

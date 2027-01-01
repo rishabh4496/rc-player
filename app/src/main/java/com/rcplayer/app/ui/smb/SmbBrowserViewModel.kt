@@ -18,6 +18,7 @@ data class SmbBrowserUiState(
     val isLoading: Boolean = false,
     val isConnected: Boolean = false,
     val errorMessage: String? = null,
+    val presentation: BrowserPresentation = BrowserPresentation(),
 )
 
 class SmbBrowserViewModel(
@@ -31,6 +32,7 @@ class SmbBrowserViewModel(
 
     private var listing: Job? = null
     private var folder = emptyList<SmbEntry>()
+    private val presentationByShareId = mutableMapOf<String, BrowserPresentation>()
 
     init {
         scope.launch {
@@ -78,10 +80,16 @@ class SmbBrowserViewModel(
 
     private fun filtered(query: String) = folder.filter { it.name.contains(query.trim(), ignoreCase = true) }
 
-    fun playFile(entry: SmbEntry) {
+    fun setPresentation(presentation: BrowserPresentation) {
+        val shareId = state.value.activeShare?.id ?: return
+        presentationByShareId[shareId] = presentation
+        state.update { it.copy(presentation = presentation) }
+    }
+
+    fun playFile(entry: SmbEntry, orderedEntries: List<SmbEntry>? = null) {
         val config = state.value.activeShare ?: return
         // The repository lists only directories and supported videos. Preserve its playback order.
-        val files = folder.filterNot { it.isDirectory }
+        val files = (orderedEntries ?: folder).filterNot { it.isDirectory }
         val index = files.indexOf(entry)
         if (index >= 0) playlistController.setQueue(files.map { smbRepository.toVideoItem(config, it) }, index)
     }
@@ -102,6 +110,7 @@ class SmbBrowserViewModel(
         state.update {
             it.copy(
                 activeShare = config,
+                presentation = presentationByShareId[config.id] ?: BrowserPresentation(),
                 currentPath = path,
                 breadcrumbs = listOf(config.displayName) + path.split('/').filter(String::isNotEmpty),
                 entries = emptyList(),

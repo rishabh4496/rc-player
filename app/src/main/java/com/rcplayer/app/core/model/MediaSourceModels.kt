@@ -19,6 +19,7 @@ data class VideoItem(
     val smbShareId: String? = null,
     val lastPositionMs: Long = 0L,
     val lastPlayedEpochMs: Long = 0L,
+    val dateAddedEpochMs: Long = 0L,
 )
 
 data class SmbShareConfig(

@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 
 internal fun mergeLibrary(
     scanned: List<VideoItem>,
@@ -43,7 +44,7 @@ class LocalLibraryRepositoryImpl(
     private val local = MutableStateFlow<List<VideoItem>>(emptyList())
     private val recent = MutableStateFlow<List<VideoItem>>(emptyList())
     private var recentLoaded = false
-    private val imports = mutableMapOf<String, VideoItem>()
+    private val imports = ConcurrentHashMap<String, VideoItem>()
     private val mutex = Mutex()
     override val localVideosFlow = local.asStateFlow()
     override val recentVideosFlow = recent.asStateFlow()
@@ -73,6 +74,7 @@ class LocalLibraryRepositoryImpl(
             Media.WIDTH,
             Media.HEIGHT,
             Media.BUCKET_DISPLAY_NAME,
+            Media.DATE_ADDED,
         )
         return contentResolver.query(collection, columns, null, null, "${Media.DATE_ADDED} DESC")?.use { cursor ->
             buildList {
@@ -88,6 +90,7 @@ class LocalLibraryRepositoryImpl(
                             durationMs = cursor.getLong(3),
                             resolutionLabel = if (width > 0 && height > 0) "${width}x$height" else null,
                             folderPath = bucket,
+                            dateAddedEpochMs = cursor.getLong(7) * 1_000L,
                         ),
                     )
                 }
@@ -119,6 +122,35 @@ class LocalLibraryRepositoryImpl(
         }
     }
 
+    override fun isImportedUri(uri: String): Boolean = imports.containsKey(uri)
+
+    override suspend fun removeImportedUri(uri: String) = withContext(Dispatchers.IO) {
+        val removed = mutex.withLock {
+            if (imports.remove(uri) == null) return@withLock false
+            loadRecent()
+            recent.value = recent.value.filterNot { it.id == uri }
+            local.value = local.value.filterNot { it.id == uri }
+            val importedUris = LibraryPersistenceCodec.decodeStringList(
+                preferences.getString(KEY_IMPORTED_URIS, null).orEmpty(),
+            ).filterNot { it == uri }
+            preferences.edit()
+                .putString(KEY_IMPORTED_URIS, LibraryPersistenceCodec.encodeStringList(importedUris))
+                .putString(KEY_RECENT, LibraryPersistenceCodec.encodeVideoItems(recent.value))
+                .apply()
+            true
+        }
+        if (removed) {
+            settingsStore.saveResumePosition(uri, 0L)
+            runCatching {
+                contentResolver.releasePersistableUriPermission(
+                    Uri.parse(uri),
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                )
+            }
+        }
+        removed
+    }
+
     private fun readDocument(uri: Uri): VideoItem {
         val columns = arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)
         var title = uri.lastPathSegment ?: uri.toString()
@@ -131,7 +163,18 @@ class LocalLibraryRepositoryImpl(
                 if (sizeIndex >= 0) size = cursor.getLong(sizeIndex)
             }
         }
-        return VideoItem(uri.toString(), title, uri.toString(), MediaSourceType.LOCAL, sizeBytes = size)
+        return VideoItem(
+            uri.toString(), title, uri.toString(), MediaSourceType.LOCAL,
+            sizeBytes = size,
+            dateAddedEpochMs = importedAt(uri.toString()),
+        )
+    }
+
+    private fun importedAt(uri: String): Long {
+        val key = KEY_IMPORTED_AT + uri
+        val stored = preferences.getLong(key, 0L)
+        if (stored > 0L) return stored
+        return System.currentTimeMillis().also { preferences.edit().putLong(key, it).apply() }
     }
 
     override suspend fun recordPlayback(item: VideoItem, positionMs: Long) = withContext(Dispatchers.IO) {
@@ -210,5 +253,6 @@ class LocalLibraryRepositoryImpl(
     private companion object {
         const val KEY_RECENT = "recent_videos"
         const val KEY_IMPORTED_URIS = "imported_uris"
+        const val KEY_IMPORTED_AT = "imported_at:"
     }
 }

@@ -29,7 +29,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -581,10 +580,10 @@ private fun GesturePill(label: String) {
                 rotationX = -tilt * 0.25f
                 cameraDistance = 26f * density
             }
-            .shadow(style.cardElevation.coerceAtLeast(12.dp), RoundedCornerShape(24.dp))
-            .clip(RoundedCornerShape(24.dp))
+            .shadow(style.cardElevation.coerceAtLeast(12.dp), RcTheme.style.corner(24.dp))
+            .clip(RcTheme.style.corner(24.dp))
             .background(palette.card.copy(alpha = 0.96f))
-            .border(1.dp, palette.accent.copy(alpha = 0.34f), RoundedCornerShape(24.dp))
+            .border(1.dp, palette.accent.copy(alpha = 0.34f), RcTheme.style.corner(24.dp))
             .padding(horizontal = 17.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -597,10 +596,10 @@ private fun VerticalFaderPill(icon: String, label: String, fraction: Float, boos
     val tint = if (boost) Color(0xFFFFB24A) else Color(0xFFB8D9FF)
     Column(
         modifier = Modifier
-            .shadow(12.dp, RoundedCornerShape(24.dp))
-            .clip(RoundedCornerShape(24.dp))
+            .shadow(12.dp, RcTheme.style.corner(24.dp))
+            .clip(RcTheme.style.corner(24.dp))
             .background(Color(0xD914171B))
-            .border(1.dp, Color.White.copy(alpha = 0.13f), RoundedCornerShape(24.dp))
+            .border(1.dp, Color.White.copy(alpha = 0.13f), RcTheme.style.corner(24.dp))
             .padding(horizontal = 12.dp, vertical = 13.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,

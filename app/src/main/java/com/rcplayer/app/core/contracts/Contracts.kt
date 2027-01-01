@@ -95,6 +95,8 @@ interface MediaLibraryRepository {
 
     suspend fun refreshLocalVideos()
     suspend fun importLocalUris(uris: List<Uri>): List<VideoItem>
+    fun isImportedUri(uri: String): Boolean = false
+    suspend fun removeImportedUri(uri: String): Boolean = false
     suspend fun recordPlayback(item: VideoItem, positionMs: Long)
 }
 

@@ -1,310 +1,199 @@
 package com.rcplayer.app.core.contracts
 
+import androidx.compose.foundation.shape.CornerBasedShape
+import androidx.compose.foundation.shape.CutCornerShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.staticCompositionLocalOf
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.coerceAtMost
+import androidx.compose.ui.unit.coerceIn
 import androidx.compose.ui.unit.dp
 import com.rcplayer.app.core.model.RcThemeId
 import com.rcplayer.app.core.model.RcUiStyle
 
-enum class RcSurfaceTreatment {
-    GLASS,
-    OBSIDIAN,
-    HUD_GRID,
-    CINEMA_VIGNETTE,
-    MATTE,
-    PRISMATIC,
-    NEBULA,
-    TITANIUM,
-    FILM_REEL,
-    HOLOGRAM,
-    THERMAL,
-    MONOLITH,
-    SYNTHWAVE,
+/** How cards, rows and panels are drawn. */
+enum class RcSurfaceKind { FROSTED, LIQUID, TONAL, ONE_UI, SOFT, GROUPED, FLAT, HUD, CINEMA, NEUMORPHIC }
+
+/** Layout of the main navigation. */
+enum class RcNavStyle {
+    FLOATING_DOCK, FLOATING_CAPSULE, PILL_INDICATOR, TEXT_TABS, SOFT_DOCK,
+    TAB_BAR, ICON_ONLY, HUD_SEGMENTS, TOP_TABS, NEU_DOCK,
 }
 
-enum class RcMotionPreset {
-    FLOAT,
-    SNAP,
-    SCAN,
-    REEL,
-    QUIET,
-    REFRACT,
-    ORBIT,
-    BEVEL,
-    TAPE,
-    HOLOGRAPHIC,
-    WAVE,
-    PARALLAX,
-    HORIZON,
-}
+/** Layout of screen headers. */
+enum class RcHeaderStyle { PANEL, CAPSULE, STANDARD, TALL, SOFT_LARGE, LARGE_TITLE, COMPACT, HUD, MARQUEE, RAISED }
+
+/** Drawing of the playback seek bar and sliders. */
+enum class RcSeekStyle { GLOW, LIQUID, MATERIAL, THICK, CAPSULE, SCRUBBER, HAIRLINE, SEGMENTED, CINEMA, GROOVE }
+
+/** Look of switches. */
+enum class RcSwitchStyle { MATERIAL, IOS, ONE_UI, HUD, NEUMORPHIC, OUTLINE }
+
+/** Motion used between screens. */
+enum class RcTransition { DEPTH, SPRING, SHARED_AXIS, RISE, PUSH_SOFT, PUSH, FADE_FAST, WIPE, DISSOLVE, FADE_SCALE }
+
+enum class RcFontKind { SANS, SANS_MEDIUM, CONDENSED, MONO }
 
 data class RcStyleTokens(
     val style: RcUiStyle,
+    val surface: RcSurfaceKind,
+    val nav: RcNavStyle,
+    val header: RcHeaderStyle,
+    val seek: RcSeekStyle,
+    val switchStyle: RcSwitchStyle,
+    val transition: RcTransition,
+    val font: RcFontKind,
     val cardCornerRadius: Dp,
     val buttonCornerRadius: Dp,
-    val cardBorderWidth: Dp,
-    val cardAlpha: Float,
-    val borderHighlightAlpha: Float,
-    val forceTrueBlackCanvas: Boolean,
-    val largePosterThumbnails: Boolean,
-    val compactDensity: Boolean,
-    val surfaceTreatment: RcSurfaceTreatment = RcSurfaceTreatment.MATTE,
-    val motionPreset: RcMotionPreset = RcMotionPreset.QUIET,
+    val cardPadding: Dp = 12.dp,
+    val itemSpacing: Dp = 12.dp,
+    val cutCorners: Boolean = false,
+    val uppercaseTitles: Boolean = false,
+    val forceTrueBlackCanvas: Boolean = false,
+    val largePosterThumbnails: Boolean = false,
+    val compactDensity: Boolean = false,
     val cardElevation: Dp = 0.dp,
     val pressTiltDegrees: Float = 0f,
-    val glowAlpha: Float = 0f,
-    val transitionDurationMillis: Int = 160,
-)
+    val transitionDurationMillis: Int = 200,
+) {
+    /** A shape of [radius] in this style's corner language. */
+    fun corner(radius: Dp): CornerBasedShape =
+        if (cutCorners) CutCornerShape(topStart = radius, bottomEnd = radius, topEnd = 0.dp, bottomStart = 0.dp)
+        else RoundedCornerShape(radius)
+
+    val cardShape: CornerBasedShape get() = corner(cardCornerRadius)
+    val buttonShape: CornerBasedShape get() = corner(buttonCornerRadius)
+
+    /** Small elements nested in a card: thumbnails, badges, inner tiles. */
+    val innerShape: CornerBasedShape get() = corner((cardCornerRadius * 0.6f).coerceIn(0.dp, 16.dp))
+}
 
 fun styleTokensFor(style: RcUiStyle): RcStyleTokens = when (style) {
     RcUiStyle.GLASSMORPHISM -> RcStyleTokens(
-        style = style,
-        cardCornerRadius = 18.dp,
-        buttonCornerRadius = 12.dp,
-        cardBorderWidth = 1.dp,
-        cardAlpha = 0.78f,
-        borderHighlightAlpha = 0.42f,
-        forceTrueBlackCanvas = false,
-        largePosterThumbnails = false,
-        compactDensity = false,
-        surfaceTreatment = RcSurfaceTreatment.GLASS,
-        motionPreset = RcMotionPreset.FLOAT,
-        cardElevation = 9.dp,
-        pressTiltDegrees = 1.2f,
-        glowAlpha = 0.22f,
-        transitionDurationMillis = 220,
+        style, RcSurfaceKind.FROSTED, RcNavStyle.FLOATING_DOCK, RcHeaderStyle.PANEL, RcSeekStyle.GLOW,
+        RcSwitchStyle.MATERIAL, RcTransition.DEPTH, RcFontKind.SANS,
+        cardCornerRadius = 20.dp, buttonCornerRadius = 14.dp,
+        pressTiltDegrees = 1.2f, transitionDurationMillis = 240,
     )
-    RcUiStyle.AMOLED_OBSIDIAN -> RcStyleTokens(
-        style = style,
-        cardCornerRadius = 14.dp,
-        buttonCornerRadius = 10.dp,
-        cardBorderWidth = 0.85.dp,
-        cardAlpha = 1.0f,
-        borderHighlightAlpha = 0.55f,
-        forceTrueBlackCanvas = true,
-        largePosterThumbnails = false,
-        compactDensity = false,
-        surfaceTreatment = RcSurfaceTreatment.OBSIDIAN,
-        motionPreset = RcMotionPreset.SNAP,
-        cardElevation = 3.dp,
-        pressTiltDegrees = 0.45f,
-        glowAlpha = 0.12f,
-        transitionDurationMillis = 150,
+    RcUiStyle.LIQUID_GLASS -> RcStyleTokens(
+        style, RcSurfaceKind.LIQUID, RcNavStyle.FLOATING_CAPSULE, RcHeaderStyle.CAPSULE, RcSeekStyle.LIQUID,
+        RcSwitchStyle.IOS, RcTransition.SPRING, RcFontKind.SANS,
+        cardCornerRadius = 28.dp, buttonCornerRadius = 24.dp, cardPadding = 14.dp,
+        transitionDurationMillis = 280,
     )
-    RcUiStyle.CYBER_HUD -> RcStyleTokens(
-        style = style,
-        cardCornerRadius = 6.dp,
-        buttonCornerRadius = 5.dp,
-        cardBorderWidth = 1.25.dp,
-        cardAlpha = 0.92f,
-        borderHighlightAlpha = 0.65f,
-        forceTrueBlackCanvas = false,
-        largePosterThumbnails = false,
-        compactDensity = true,
-        surfaceTreatment = RcSurfaceTreatment.HUD_GRID,
-        motionPreset = RcMotionPreset.SCAN,
-        cardElevation = 6.dp,
-        pressTiltDegrees = 0.8f,
-        glowAlpha = 0.28f,
-        transitionDurationMillis = 170,
-    )
-    RcUiStyle.CINEMA_THEATER -> RcStyleTokens(
-        style = style,
-        cardCornerRadius = 20.dp,
-        buttonCornerRadius = 14.dp,
-        cardBorderWidth = 0.75.dp,
-        cardAlpha = 0.90f,
-        borderHighlightAlpha = 0.25f,
-        forceTrueBlackCanvas = false,
-        largePosterThumbnails = true,
-        compactDensity = false,
-        surfaceTreatment = RcSurfaceTreatment.CINEMA_VIGNETTE,
-        motionPreset = RcMotionPreset.REEL,
-        cardElevation = 11.dp,
-        pressTiltDegrees = 1.25f,
-        glowAlpha = 0.10f,
-        transitionDurationMillis = 240,
-    )
-    RcUiStyle.MINIMAL_CLEAN -> RcStyleTokens(
-        style = style,
-        cardCornerRadius = 12.dp,
-        buttonCornerRadius = 10.dp,
-        cardBorderWidth = 0.5.dp,
-        cardAlpha = 0.96f,
-        borderHighlightAlpha = 0.18f,
-        forceTrueBlackCanvas = false,
-        largePosterThumbnails = false,
-        compactDensity = false,
-        surfaceTreatment = RcSurfaceTreatment.MATTE,
-        motionPreset = RcMotionPreset.QUIET,
-        cardElevation = 0.dp,
-        pressTiltDegrees = 0f,
-        glowAlpha = 0f,
-        transitionDurationMillis = 120,
-    )
-    RcUiStyle.PRISMATIC -> RcStyleTokens(
-        style = style,
-        cardCornerRadius = 22.dp,
-        buttonCornerRadius = 16.dp,
-        cardBorderWidth = 1.dp,
-        cardAlpha = 0.84f,
-        borderHighlightAlpha = 0.62f,
-        forceTrueBlackCanvas = false,
-        largePosterThumbnails = true,
-        compactDensity = false,
-        surfaceTreatment = RcSurfaceTreatment.PRISMATIC,
-        motionPreset = RcMotionPreset.REFRACT,
-        cardElevation = 12.dp,
-        pressTiltDegrees = 1.7f,
-        glowAlpha = 0.32f,
-        transitionDurationMillis = 220,
-    )
-    RcUiStyle.NEBULA_DEPTH -> RcStyleTokens(
-        style = style,
-        cardCornerRadius = 24.dp,
-        buttonCornerRadius = 16.dp,
-        cardBorderWidth = 0.8.dp,
-        cardAlpha = 0.82f,
-        borderHighlightAlpha = 0.50f,
-        forceTrueBlackCanvas = false,
-        largePosterThumbnails = true,
-        compactDensity = false,
-        surfaceTreatment = RcSurfaceTreatment.NEBULA,
-        motionPreset = RcMotionPreset.ORBIT,
-        cardElevation = 14.dp,
-        pressTiltDegrees = 1.8f,
-        glowAlpha = 0.30f,
+    RcUiStyle.MATERIAL -> RcStyleTokens(
+        style, RcSurfaceKind.TONAL, RcNavStyle.PILL_INDICATOR, RcHeaderStyle.STANDARD, RcSeekStyle.MATERIAL,
+        RcSwitchStyle.MATERIAL, RcTransition.SHARED_AXIS, RcFontKind.SANS_MEDIUM,
+        cardCornerRadius = 16.dp, buttonCornerRadius = 24.dp, cardPadding = 14.dp, itemSpacing = 10.dp,
         transitionDurationMillis = 260,
     )
-    RcUiStyle.TITANIUM_CONSOLE -> RcStyleTokens(
-        style = style,
-        cardCornerRadius = 10.dp,
-        buttonCornerRadius = 7.dp,
-        cardBorderWidth = 1.2.dp,
-        cardAlpha = 0.96f,
-        borderHighlightAlpha = 0.38f,
-        forceTrueBlackCanvas = false,
-        largePosterThumbnails = false,
-        compactDensity = true,
-        surfaceTreatment = RcSurfaceTreatment.TITANIUM,
-        motionPreset = RcMotionPreset.BEVEL,
-        cardElevation = 7.dp,
-        pressTiltDegrees = 0.75f,
-        glowAlpha = 0.12f,
-        transitionDurationMillis = 180,
+    RcUiStyle.ONE_UI -> RcStyleTokens(
+        style, RcSurfaceKind.ONE_UI, RcNavStyle.TEXT_TABS, RcHeaderStyle.TALL, RcSeekStyle.THICK,
+        RcSwitchStyle.ONE_UI, RcTransition.RISE, RcFontKind.SANS,
+        cardCornerRadius = 26.dp, buttonCornerRadius = 22.dp, cardPadding = 16.dp, itemSpacing = 10.dp,
+        forceTrueBlackCanvas = true, transitionDurationMillis = 220,
     )
-    RcUiStyle.ANALOG_REEL -> RcStyleTokens(
-        style = style,
-        cardCornerRadius = 8.dp,
-        buttonCornerRadius = 8.dp,
-        cardBorderWidth = 1.dp,
-        cardAlpha = 0.94f,
-        borderHighlightAlpha = 0.42f,
-        forceTrueBlackCanvas = false,
-        largePosterThumbnails = true,
-        compactDensity = false,
-        surfaceTreatment = RcSurfaceTreatment.FILM_REEL,
-        motionPreset = RcMotionPreset.TAPE,
-        cardElevation = 4.dp,
-        pressTiltDegrees = 0.6f,
-        glowAlpha = 0.08f,
-        transitionDurationMillis = 210,
+    RcUiStyle.HYPER_OS -> RcStyleTokens(
+        style, RcSurfaceKind.SOFT, RcNavStyle.SOFT_DOCK, RcHeaderStyle.SOFT_LARGE, RcSeekStyle.CAPSULE,
+        RcSwitchStyle.ONE_UI, RcTransition.PUSH_SOFT, RcFontKind.SANS_MEDIUM,
+        cardCornerRadius = 22.dp, buttonCornerRadius = 16.dp, cardPadding = 16.dp, itemSpacing = 14.dp,
+        largePosterThumbnails = true, transitionDurationMillis = 250,
     )
-    RcUiStyle.HOLOGRAM -> RcStyleTokens(
-        style = style,
-        cardCornerRadius = 20.dp,
-        buttonCornerRadius = 15.dp,
-        cardBorderWidth = 1.dp,
-        cardAlpha = 0.76f,
-        borderHighlightAlpha = 0.58f,
-        forceTrueBlackCanvas = false,
-        largePosterThumbnails = false,
-        compactDensity = false,
-        surfaceTreatment = RcSurfaceTreatment.HOLOGRAM,
-        motionPreset = RcMotionPreset.HOLOGRAPHIC,
-        cardElevation = 10.dp,
-        pressTiltDegrees = 1.5f,
-        glowAlpha = 0.24f,
-        transitionDurationMillis = 230,
+    RcUiStyle.CUPERTINO -> RcStyleTokens(
+        style, RcSurfaceKind.GROUPED, RcNavStyle.TAB_BAR, RcHeaderStyle.LARGE_TITLE, RcSeekStyle.SCRUBBER,
+        RcSwitchStyle.IOS, RcTransition.PUSH, RcFontKind.SANS,
+        cardCornerRadius = 12.dp, buttonCornerRadius = 10.dp, itemSpacing = 8.dp,
+        forceTrueBlackCanvas = true, transitionDurationMillis = 280,
     )
-    RcUiStyle.THERMAL_WAVE -> RcStyleTokens(
-        style = style,
-        cardCornerRadius = 18.dp,
-        buttonCornerRadius = 13.dp,
-        cardBorderWidth = 1.dp,
-        cardAlpha = 0.90f,
-        borderHighlightAlpha = 0.48f,
-        forceTrueBlackCanvas = false,
-        largePosterThumbnails = false,
-        compactDensity = false,
-        surfaceTreatment = RcSurfaceTreatment.THERMAL,
-        motionPreset = RcMotionPreset.WAVE,
-        cardElevation = 8.dp,
-        pressTiltDegrees = 1f,
-        glowAlpha = 0.22f,
-        transitionDurationMillis = 200,
+    RcUiStyle.AMOLED_OBSIDIAN -> RcStyleTokens(
+        style, RcSurfaceKind.FLAT, RcNavStyle.ICON_ONLY, RcHeaderStyle.COMPACT, RcSeekStyle.HAIRLINE,
+        RcSwitchStyle.OUTLINE, RcTransition.FADE_FAST, RcFontKind.SANS,
+        cardCornerRadius = 4.dp, buttonCornerRadius = 8.dp, cardPadding = 8.dp, itemSpacing = 4.dp,
+        forceTrueBlackCanvas = true, compactDensity = true, transitionDurationMillis = 100,
     )
-    RcUiStyle.MONOLITH -> RcStyleTokens(
-        style = style,
-        cardCornerRadius = 4.dp,
-        buttonCornerRadius = 4.dp,
-        cardBorderWidth = 1.4.dp,
-        cardAlpha = 1f,
-        borderHighlightAlpha = 0.28f,
-        forceTrueBlackCanvas = true,
-        largePosterThumbnails = false,
-        compactDensity = true,
-        surfaceTreatment = RcSurfaceTreatment.MONOLITH,
-        motionPreset = RcMotionPreset.PARALLAX,
-        cardElevation = 12.dp,
-        pressTiltDegrees = 0.35f,
-        glowAlpha = 0.06f,
-        transitionDurationMillis = 180,
+    RcUiStyle.CYBER_HUD -> RcStyleTokens(
+        style, RcSurfaceKind.HUD, RcNavStyle.HUD_SEGMENTS, RcHeaderStyle.HUD, RcSeekStyle.SEGMENTED,
+        RcSwitchStyle.HUD, RcTransition.WIPE, RcFontKind.MONO,
+        cardCornerRadius = 12.dp, buttonCornerRadius = 8.dp, cardPadding = 10.dp, itemSpacing = 8.dp,
+        cutCorners = true, uppercaseTitles = true, forceTrueBlackCanvas = true, compactDensity = true,
+        transitionDurationMillis = 160,
     )
-    RcUiStyle.SYNTHWAVE -> RcStyleTokens(
-        style = style,
-        cardCornerRadius = 14.dp,
-        buttonCornerRadius = 10.dp,
-        cardBorderWidth = 1.dp,
-        cardAlpha = 0.86f,
-        borderHighlightAlpha = 0.54f,
-        forceTrueBlackCanvas = false,
-        largePosterThumbnails = true,
-        compactDensity = false,
-        surfaceTreatment = RcSurfaceTreatment.SYNTHWAVE,
-        motionPreset = RcMotionPreset.HORIZON,
-        cardElevation = 9.dp,
-        pressTiltDegrees = 1.25f,
-        glowAlpha = 0.26f,
-        transitionDurationMillis = 210,
+    RcUiStyle.CINEMA_THEATER -> RcStyleTokens(
+        style, RcSurfaceKind.CINEMA, RcNavStyle.TOP_TABS, RcHeaderStyle.MARQUEE, RcSeekStyle.CINEMA,
+        RcSwitchStyle.MATERIAL, RcTransition.DISSOLVE, RcFontKind.CONDENSED,
+        cardCornerRadius = 8.dp, buttonCornerRadius = 6.dp, cardPadding = 12.dp, itemSpacing = 14.dp,
+        uppercaseTitles = true, largePosterThumbnails = true, cardElevation = 8.dp,
+        pressTiltDegrees = 1.25f, transitionDurationMillis = 280,
+    )
+    RcUiStyle.NEUMORPHISM -> RcStyleTokens(
+        style, RcSurfaceKind.NEUMORPHIC, RcNavStyle.NEU_DOCK, RcHeaderStyle.RAISED, RcSeekStyle.GROOVE,
+        RcSwitchStyle.NEUMORPHIC, RcTransition.FADE_SCALE, RcFontKind.SANS_MEDIUM,
+        cardCornerRadius = 22.dp, buttonCornerRadius = 18.dp, cardPadding = 14.dp, itemSpacing = 18.dp,
+        transitionDurationMillis = 220,
     )
 }
 
-fun styleSurfaceBrush(style: RcStyleTokens, palette: RcPalette): Brush {
-    val base = if (style.forceTrueBlackCanvas) Color.Black else palette.card
-    val cool = palette.accent.copy(alpha = style.glowAlpha.coerceIn(0f, 0.38f))
-    val warm = palette.secondaryAccent.copy(alpha = (style.glowAlpha * 0.72f).coerceIn(0f, 0.28f))
-    val raised = palette.cardElevated
-    val colors = when (style.surfaceTreatment) {
-        RcSurfaceTreatment.GLASS -> listOf(base.copy(alpha = 0.90f), raised.copy(alpha = 0.86f), base)
-        RcSurfaceTreatment.OBSIDIAN -> listOf(Color.Black, base, Color(0xFF10141B))
-        RcSurfaceTreatment.HUD_GRID -> listOf(base, raised.copy(alpha = 0.94f), base)
-        RcSurfaceTreatment.CINEMA_VIGNETTE -> listOf(palette.canvasStart, base, Color.Black)
-        RcSurfaceTreatment.MATTE -> listOf(base, base)
-        RcSurfaceTreatment.PRISMATIC -> listOf(base, cool, raised, warm, base)
-        RcSurfaceTreatment.NEBULA -> listOf(palette.canvasEnd, cool, base, warm, palette.canvasEnd)
-        RcSurfaceTreatment.TITANIUM -> listOf(Color(0xFF2A3038), raised, Color(0xFF15191F))
-        RcSurfaceTreatment.FILM_REEL -> listOf(Color(0xFF161514), base, warm, Color(0xFF0C0B0B))
-        RcSurfaceTreatment.HOLOGRAM -> listOf(base.copy(alpha = 0.82f), cool, warm, raised)
-        RcSurfaceTreatment.THERMAL -> listOf(Color(0xFF22141B), base, warm, cool)
-        RcSurfaceTreatment.MONOLITH -> listOf(Color.Black, base, Color(0xFF181C23))
-        RcSurfaceTreatment.SYNTHWAVE -> listOf(Color(0xFF171024), base, cool, Color(0xFF101727))
+/**
+ * The colour theme supplies accents and text; each style decides how its canvas and surfaces are
+ * toned, so the same theme still reads as a different app under a different style.
+ */
+fun RcPalette.adaptedTo(style: RcStyleTokens): RcPalette = when (style.surface) {
+    RcSurfaceKind.FROSTED -> copy(
+        canvasStart = lerp(Color(0xFF111A33), accent, 0.08f),
+        canvasEnd = Color(0xFF070A17),
+        card = Color(0xFF1A2138), cardElevated = Color(0xFF262F4A),
+    )
+    RcSurfaceKind.LIQUID -> copy(
+        canvasStart = lerp(Color(0xFF17122E), secondaryAccent, 0.12f),
+        canvasEnd = Color(0xFF060814),
+        card = Color(0xFF1C1F33), cardElevated = Color(0xFF2A2E46),
+    )
+    RcSurfaceKind.TONAL -> copy(
+        canvasStart = lerp(Color(0xFF121216), accent, 0.05f),
+        canvasEnd = lerp(Color(0xFF121216), accent, 0.05f),
+        card = lerp(Color(0xFF1D1D22), accent, 0.09f),
+        cardElevated = lerp(Color(0xFF29292F), accent, 0.13f),
+        border = lerp(Color(0xFF47474F), accent, 0.20f),
+    )
+    RcSurfaceKind.ONE_UI -> copy(
+        canvasStart = Color.Black, canvasEnd = Color.Black,
+        card = Color(0xFF17171A), cardElevated = Color(0xFF252529), border = Color(0xFF3A3A40),
+    )
+    RcSurfaceKind.SOFT -> copy(
+        canvasStart = Color(0xFF0D0E12), canvasEnd = Color(0xFF0A0B0E),
+        card = Color(0xFF1B1C22), cardElevated = Color(0xFF282A32), border = Color(0xFF353844),
+    )
+    RcSurfaceKind.GROUPED -> copy(
+        canvasStart = Color.Black, canvasEnd = Color.Black,
+        card = Color(0xFF1C1C1E), cardElevated = Color(0xFF2C2C2E), border = Color(0xFF38383A),
+        textMuted = Color(0xFF9E9EA6),
+    )
+    RcSurfaceKind.FLAT -> copy(
+        canvasStart = Color.Black, canvasEnd = Color.Black,
+        card = Color(0xFF0B0C10), cardElevated = Color(0xFF15181F), border = Color(0xFF2A303C),
+    )
+    RcSurfaceKind.HUD -> copy(
+        canvasStart = Color.Black, canvasEnd = Color.Black,
+        card = lerp(Color(0xFF05080A), accent, 0.06f),
+        cardElevated = lerp(Color(0xFF0A1013), accent, 0.14f),
+        border = lerp(Color.Black, accent, 0.45f),
+    )
+    RcSurfaceKind.CINEMA -> copy(
+        canvasStart = Color(0xFF120E10), canvasEnd = Color(0xFF050405),
+        card = Color(0xFF17141A), cardElevated = Color(0xFF242029), border = Color(0xFF3B3440),
+    )
+    RcSurfaceKind.NEUMORPHIC -> {
+        val base = lerp(Color(0xFF242932), accent, 0.04f)
+        copy(
+            canvasStart = base, canvasEnd = base,
+            card = base, cardElevated = lerp(base, Color.White, 0.07f), border = lerp(base, Color.White, 0.14f),
+            textMuted = lerp(textMuted, Color.White, 0.12f),
+        )
     }
-    return Brush.linearGradient(colors)
 }
 
 data class RcPalette(

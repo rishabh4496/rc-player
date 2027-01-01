@@ -1,6 +1,10 @@
 ﻿package com.rcplayer.app.ui.components.cinema
 
-import androidx.compose.animation.core.animateDpAsState
+import com.rcplayer.app.ui.components.rcTrackThickness
+import com.rcplayer.app.ui.components.drawRcTrack
+import com.rcplayer.app.ui.components.drawRcThumb
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -49,9 +53,7 @@ import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
@@ -111,23 +113,53 @@ fun CinemaSeekBar(
     var showRemaining by remember { mutableStateOf(false) }
 
     val active = isFocused || isDragging
-    val trackThickness by animateDpAsState(
-        targetValue = if (active) 7.dp else 3.dp,
-        label = "cinema seek track thickness",
-    )
-    val thumbRadius by animateDpAsState(
-        targetValue = if (active) 9.dp else 6.dp,
-        label = "cinema seek thumb radius",
-    )
+    val grow by animateFloatAsState(if (active) 1f else 0f, label = "cinema seek grow")
+    val seekStyle = RcTheme.style.seek
     val displayedPosition = if (isDragging) dragPositionMs else currentPosition
     val shownPosition = displayedPosition.coerceIn(0L, durationMs.coerceAtLeast(0L))
     val remainingMs = (durationMs.coerceAtLeast(0L) - shownPosition).coerceAtLeast(0L)
+    val timeStyle = LocalTextStyle.current.copy(
+        fontFeatureSettings = "tnum",
+        fontSize = if (compact) 11.sp else 12.sp,
+        fontWeight = FontWeight.Medium,
+    )
 
-    Column(modifier = modifier.fillMaxWidth()) {
-        BoxWithConstraints(Modifier.fillMaxWidth()) {
+    val elapsed: @Composable (Modifier) -> Unit = { labelModifier ->
+        Text(
+            text = formatCinemaTime(shownPosition),
+            modifier = labelModifier,
+            color = palette.textPrimary,
+            style = timeStyle,
+            maxLines = 1,
+        )
+    }
+    val total: @Composable () -> Unit = {
+        Box(
+            Modifier
+                .heightIn(min = 48.dp)
+                .widthIn(min = 48.dp)
+                .clip(RcTheme.style.buttonShape)
+                .clickable(role = Role.Button, onClickLabel = "Switch between total and remaining time") {
+                    showRemaining = !showRemaining
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                }
+                .padding(horizontal = 4.dp),
+            contentAlignment = Alignment.CenterEnd,
+        ) {
+            Text(
+                text = if (showRemaining) "−${formatCinemaTime(remainingMs)}" else formatCinemaTime(durationMs),
+                color = palette.textMuted,
+                style = timeStyle,
+                maxLines = 1,
+            )
+        }
+    }
+
+    val track: @Composable (Modifier) -> Unit = { trackModifier ->
+        BoxWithConstraints(trackModifier) {
             val trackWidth = maxWidth
             val trackWidthPx = with(density) { trackWidth.toPx() }
-            val trackInsetPx = with(density) { 9.dp.toPx() }
+            val trackInsetPx = with(density) { 12.dp.toPx() }
             if (isDragging && durationMs > 0L) {
                 val thumbX = cinemaXForPosition(
                     shownPosition, durationMs, isRtl, trackInsetPx, trackWidthPx - trackInsetPx,
@@ -277,10 +309,12 @@ fun CinemaSeekBar(
                     },
             ) {
                 Canvas(Modifier.matchParentSize()) {
-                    val centerY = if (compact) with(density) { 15.dp.toPx() } else size.height / 2f
+                    val centerY = size.height / 2f
                     val inset = min(trackInsetPx, size.width / 2f)
                     val leftX = inset
                     val rightX = size.width - inset
+                    val startX = if (isRtl) rightX else leftX
+                    val endX = if (isRtl) leftX else rightX
                     val effectiveDuration = durationMs.coerceAtLeast(0L)
                     val shown = displayedPosition.coerceIn(0L, effectiveDuration)
                     val playedX = cinemaXForPosition(shown, effectiveDuration, isRtl, leftX, rightX)
@@ -291,27 +325,19 @@ fun CinemaSeekBar(
                         leftX,
                         rightX,
                     )
-                    val thicknessPx = trackThickness.toPx()
-                    val radiusPx = thumbRadius.toPx()
-                    val trackTop = centerY - thicknessPx / 2f
-                    val trackSize = rightX - leftX
+                    val thicknessPx = androidx.compose.ui.unit.lerp(
+                        rcTrackThickness(seekStyle, false), rcTrackThickness(seekStyle, true), grow,
+                    ).toPx()
 
-                    drawRoundRect(
-                        color = palette.border,
-                        topLeft = Offset(leftX, trackTop),
-                        size = androidx.compose.ui.geometry.Size(trackSize.coerceAtLeast(0f), thicknessPx),
-                        cornerRadius = CornerRadius(thicknessPx / 2f),
-                    )
-                    drawTrackSegment(leftX, rightX, bufferedX, centerY, thicknessPx, palette.secondaryAccent.copy(alpha = 0.55f), isRtl)
-                    drawTrackSegment(leftX, rightX, playedX, centerY, thicknessPx, palette.accent, isRtl)
+                    drawRcTrack(seekStyle, palette, startX, endX, playedX, centerY, grow, bufferedX)
 
                     if (effectiveDuration > 0L) {
                         chapters.forEach { chapter ->
                             val x = cinemaXForPosition(chapter.startMs, effectiveDuration, isRtl, leftX, rightX)
                             drawLine(
                                 color = Color.White.copy(alpha = 0.78f),
-                                start = Offset(x, centerY - 5.dp.toPx()),
-                                end = Offset(x, centerY + 5.dp.toPx()),
+                                start = Offset(x, centerY - thicknessPx / 2f - 2.dp.toPx()),
+                                end = Offset(x, centerY + thicknessPx / 2f + 2.dp.toPx()),
                                 strokeWidth = 1.dp.toPx(),
                             )
                         }
@@ -327,83 +353,30 @@ fun CinemaSeekBar(
                     }
 
                     if (isFocused) {
-                        drawCircle(palette.accent.copy(alpha = 0.20f), radiusPx + 5.dp.toPx(), Offset(playedX, centerY))
+                        drawCircle(palette.accent.copy(alpha = 0.20f), 16.dp.toPx(), Offset(playedX, centerY))
                     }
-                    drawCircle(palette.accent, radiusPx, Offset(playedX, centerY))
-                    drawCircle(palette.onAccent, (radiusPx * 0.32f).coerceAtLeast(1.dp.toPx()), Offset(playedX, centerY))
-                }
-                if (compact) {
-                    Row(
-                        Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(18.dp).padding(horizontal = 2.dp),
-                        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = formatCinemaTime(shownPosition),
-                            modifier = Modifier.weight(1f),
-                            color = palette.textPrimary,
-                            fontFamily = FontFamily.Monospace,
-                            style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Medium,
-                            textAlign = TextAlign.Start,
-                            maxLines = 1,
-                        )
-                        Text(
-                            text = if (showRemaining) "−${formatCinemaTime(remainingMs)}" else formatCinemaTime(durationMs),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(4.dp))
-                                .clickable(role = Role.Button) {
-                                    showRemaining = !showRemaining
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                }
-                                .padding(horizontal = 6.dp, vertical = 1.dp),
-                            color = palette.textMuted,
-                            fontFamily = FontFamily.Monospace,
-                            style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Medium,
-                            textAlign = TextAlign.End,
-                            maxLines = 1,
-                        )
-                    }
+                    drawRcThumb(seekStyle, palette, Offset(playedX, centerY), active)
                 }
             }
         }
+    }
 
-        if (!compact) {
+    if (compact) {
+        // One line: the time labels flank the track, so a tap on either can never seek.
+        Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            elapsed(Modifier.padding(start = 4.dp))
+            track(Modifier.weight(1f))
+            total()
+        }
+    } else {
+        Column(modifier = modifier.fillMaxWidth()) {
+            track(Modifier.fillMaxWidth())
             Row(
-                Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 2.dp),
-                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = formatCinemaTime(shownPosition),
-                    modifier = Modifier.weight(1f),
-                    color = palette.textPrimary,
-                    fontFamily = FontFamily.Monospace,
-                    style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                    textAlign = TextAlign.Start,
-                    maxLines = 1,
-                )
-                Text(
-                    text = if (showRemaining) "−${formatCinemaTime(remainingMs)}" else formatCinemaTime(durationMs),
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .clip(RoundedCornerShape(4.dp))
-                        .clickable(role = Role.Button) {
-                            showRemaining = !showRemaining
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        }
-                        .padding(horizontal = 6.dp, vertical = 6.dp),
-                    color = palette.textMuted,
-                    fontFamily = FontFamily.Monospace,
-                    style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                    textAlign = TextAlign.End,
-                    maxLines = 1,
-                )
+                elapsed(Modifier.weight(1f))
+                total()
             }
         }
     }
@@ -483,26 +456,6 @@ private fun cinemaXForPosition(
 ): Float {
     val fraction = cinemaPositionFraction(positionMs, durationMs, isRtl)
     return leftX + (rightX - leftX) * fraction
-}
-
-private fun DrawScope.drawTrackSegment(
-    leftX: Float,
-    rightX: Float,
-    positionX: Float,
-    centerY: Float,
-    thicknessPx: Float,
-    color: Color,
-    isRtl: Boolean,
-) {
-    val segmentLeft = if (isRtl) positionX else leftX
-    val segmentRight = if (isRtl) rightX else positionX
-    val segmentWidth = (segmentRight - segmentLeft).coerceAtLeast(0f)
-    drawRoundRect(
-        color = color,
-        topLeft = Offset(segmentLeft, centerY - thicknessPx / 2f),
-        size = androidx.compose.ui.geometry.Size(segmentWidth, thicknessPx),
-        cornerRadius = CornerRadius(thicknessPx / 2f),
-    )
 }
 
 private fun DrawScope.drawLoopMark(x: Float, centerY: Float, thicknessPx: Float, color: Color) {

@@ -1,9 +1,20 @@
 package com.rcplayer.app.ui.lab
 
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.foundation.Canvas
+import com.rcplayer.app.ui.theme.RcPlayerTheme
+import com.rcplayer.app.ui.components.rcBackdrop
+import com.rcplayer.app.ui.components.drawRcTrack
+import com.rcplayer.app.ui.components.drawRcThumb
+import com.rcplayer.app.core.contracts.RcNavStyle
+import com.rcplayer.app.core.contracts.RcHeaderStyle
+import com.rcplayer.app.ui.components.RcScreenHeader
+import com.rcplayer.app.ui.components.rcSurface
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -38,23 +49,22 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.TouchApp
-import androidx.compose.material3.Button
+import com.rcplayer.app.ui.components.RcButton as Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilledTonalButton
+import com.rcplayer.app.ui.components.RcFilledTonalButton as FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalTextStyle
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
+import com.rcplayer.app.ui.components.RcSlider as Slider
+import com.rcplayer.app.ui.components.RcSwitch as Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -71,13 +81,12 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.rcplayer.app.core.contracts.RcTheme
-import com.rcplayer.app.core.contracts.styleSurfaceBrush
-import com.rcplayer.app.core.contracts.styleTokensFor
 import com.rcplayer.app.core.model.AiEnhancementUiState
 import com.rcplayer.app.core.model.AiModelInstallState
 import com.rcplayer.app.core.model.AiModelRuntime
@@ -92,7 +101,6 @@ import com.rcplayer.app.core.model.RcUiStyle
 import com.rcplayer.app.core.model.SubtitleSizePreset
 import com.rcplayer.app.ui.adaptive.DeviceLayoutClassifier
 import com.rcplayer.app.ui.adaptive.rememberDeviceLayoutProfile
-import com.rcplayer.app.ui.components.RcBrandLogo
 import com.rcplayer.app.ui.theme.rememberThemePalette
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -133,29 +141,21 @@ fun SettingsPictureLabScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(Brush.verticalGradient(listOf(p.canvasStart, p.canvasEnd)))
             .padding(horizontal = layout.contentHorizontalPadding),
     ) {
-        // Unified OLED Settings Header
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 52.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (onBack != null) {
-                IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = p.textPrimary)
+        RcScreenHeader(
+            title = "Settings",
+            leading = onBack?.let { goBack ->
+                {
+                    IconButton(onClick = goBack, modifier = Modifier.size(48.dp)) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = p.textPrimary)
+                    }
                 }
-            }
-            Text(
-                text = "Settings",
-                color = p.textPrimary,
-                fontSize = 22.sp,
-                fontWeight = FontWeight.Bold,
-            )
-            Spacer(Modifier.weight(1f))
+            },
+        ) {
+            // Capped so a long model name cannot squeeze the screen title at large font sizes.
             Tag(
+                modifier = Modifier.widthIn(max = 180.dp),
                 text = state.aiState.statusBadge,
                 color = if (state.aiState.isProcessingActive) p.success else p.accent,
             )
@@ -214,7 +214,7 @@ fun SettingsPictureLabScreen(
                     SettingsSegmentedTabs(
                         selected = selectedTab,
                         onSelect = { selectedTab = it },
-                        modifier = Modifier.padding(top = 4.dp, bottom = 10.dp),
+                        modifier = Modifier.padding(top = 10.dp, bottom = 10.dp),
                     )
                     LazyColumn(
                         modifier = Modifier
@@ -345,13 +345,11 @@ private fun SettingsSegmentedTabs(
 ) {
     val p = RcTheme.palette
     val s = RcTheme.style
-    val fill = if (s.forceTrueBlackCanvas) AiOledSurface else p.card
+    val fill = p.card
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clip(CircleShape)
-            .background(fill)
-            .border(0.75.dp, p.border.copy(alpha = 0.7f), CircleShape)
+            .rcSurface(RcTheme.style.buttonShape)
             .padding(3.dp),
         horizontalArrangement = Arrangement.spacedBy(3.dp),
     ) {
@@ -361,7 +359,7 @@ private fun SettingsSegmentedTabs(
                 modifier = Modifier
                     .weight(1f)
                     .heightIn(min = 44.dp)
-                    .clip(CircleShape)
+                    .clip(s.buttonShape)
                     .background(if (isSelected) p.accent.copy(alpha = 0.18f) else Color.Transparent)
                     .selectable(isSelected, role = Role.Tab) { onSelect(tab) }
                     .padding(horizontal = 6.dp, vertical = 8.dp),
@@ -372,7 +370,9 @@ private fun SettingsSegmentedTabs(
                     color = if (isSelected) p.accent else p.textMuted,
                     fontSize = 11.5.sp,
                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                    maxLines = 1,
+                    // Wide faces such as the HUD mono need a second line for the longest label.
+                    maxLines = 2,
+                    textAlign = TextAlign.Center,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
@@ -381,11 +381,11 @@ private fun SettingsSegmentedTabs(
 }
 
 @Composable
-private fun Tag(text: String, color: Color = RcTheme.palette.accent) {
+private fun Tag(text: String, color: Color = RcTheme.palette.accent, modifier: Modifier = Modifier) {
     Text(
         text = text,
-        modifier = Modifier
-            .clip(RoundedCornerShape(6.dp))
+        modifier = modifier
+            .clip(RcTheme.style.innerShape)
             .background(color.copy(alpha = 0.14f))
             .padding(horizontal = 8.dp, vertical = 4.dp),
         color = color,
@@ -413,14 +413,12 @@ private fun SettingsSurfaceCard(
 ) {
     val p = RcTheme.palette
     val s = RcTheme.style
-    val shape = RoundedCornerShape(s.cardCornerRadius)
-    val fill = if (s.forceTrueBlackCanvas) AiOledSurface else p.card
+    val shape = s.cardShape
+    val fill = p.card
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(shape)
-            .background(fill.copy(alpha = s.cardAlpha))
-            .border(0.75.dp, if (highlighted) p.accent.copy(alpha = 0.45f) else p.border.copy(alpha = 0.7f), shape),
+            .rcSurface(shape, highlighted = highlighted),
         content = content,
     )
 }
@@ -476,11 +474,6 @@ private fun PictureEnhancementCard(state: SettingsLabUiState, vm: PictureLabView
                         onValueChange = { localHdrRemaster = it },
                         onValueChangeFinished = { vm.setHdrRemasterStrength(localHdrRemaster.roundToInt()) },
                         valueRange = 0f..100f,
-                        colors = SliderDefaults.colors(
-                            thumbColor = p.accent,
-                            activeTrackColor = p.accent,
-                            inactiveTrackColor = p.border,
-                        ),
                     )
                     Text(
                         text = "Requests real-time HLG output when supported; otherwise controls the SDR GPU remaster.",
@@ -526,11 +519,6 @@ private fun PictureEnhancementCard(state: SettingsLabUiState, vm: PictureLabView
                     onValueChangeFinished = { vm.setSharpnessPercent(localSharpness.roundToInt()) },
                     enabled = settings.sharpenEnabled,
                     valueRange = 0f..100f,
-                    colors = SliderDefaults.colors(
-                        thumbColor = p.accent,
-                        activeTrackColor = p.accent,
-                        inactiveTrackColor = p.border,
-                    ),
                 )
             }
             HorizontalDivider(color = p.border.copy(alpha = 0.6f))
@@ -561,8 +549,8 @@ private fun AiCatalogHeader(
 ) {
     val p = RcTheme.palette
     val s = RcTheme.style
-    val shape = RoundedCornerShape(s.cardCornerRadius)
-    val fill = if (s.forceTrueBlackCanvas) AiOledSurface else p.card
+    val shape = s.cardShape
+    val fill = p.card
 
     Column(
         modifier = Modifier.padding(top = 6.dp),
@@ -590,9 +578,7 @@ private fun AiCatalogHeader(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 54.dp)
-                .clip(shape)
-                .background((if (offSelected) p.cardElevated else fill).copy(alpha = s.cardAlpha))
-                .border(0.75.dp, if (offSelected) p.accent.copy(alpha = 0.7f) else p.border.copy(alpha = 0.7f), shape)
+                .rcSurface(shape, highlighted = offSelected)
                 .selectable(offSelected, role = Role.RadioButton, onClick = onSelectOff)
                 .padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -623,12 +609,12 @@ private fun AiCatalogHeader(
             } else {
                 null
             },
-            shape = RoundedCornerShape(14.dp),
+            shape = RcTheme.style.buttonShape,
             colors = OutlinedTextFieldDefaults.colors(
                 focusedBorderColor = p.accent,
                 unfocusedBorderColor = p.border.copy(alpha = 0.7f),
-                focusedContainerColor = fill.copy(alpha = s.cardAlpha),
-                unfocusedContainerColor = fill.copy(alpha = s.cardAlpha),
+                focusedContainerColor = fill,
+                unfocusedContainerColor = fill,
                 focusedTextColor = p.textPrimary,
                 unfocusedTextColor = p.textPrimary,
                 cursorColor = p.accent,
@@ -670,11 +656,6 @@ private fun AiStrengthCard(
                 onValueChangeFinished = { onChangeFinished(localStrength.roundToInt()) },
                 enabled = hasSelectedModel,
                 valueRange = 0f..100f,
-                colors = SliderDefaults.colors(
-                    thumbColor = p.accent,
-                    activeTrackColor = p.accent,
-                    inactiveTrackColor = p.border,
-                ),
             )
         }
     }
@@ -809,7 +790,7 @@ private fun <T> SegmentedSelectorRow(
 ) {
     val p = RcTheme.palette
     val s = RcTheme.style
-    val pillShape = RoundedCornerShape(s.buttonCornerRadius)
+    val pillShape = s.buttonShape
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -842,13 +823,7 @@ private fun <T> SegmentedSelectorRow(
                     modifier = Modifier
                         .weight(1f)
                         .heightIn(min = 48.dp)
-                        .clip(pillShape)
-                        .background(if (isSelected) p.accent.copy(alpha = 0.16f) else p.cardElevated)
-                        .border(
-                            width = if (isSelected) 1.dp else 0.75.dp,
-                            color = if (isSelected) p.accent else p.border.copy(alpha = 0.7f),
-                            shape = pillShape,
-                        )
+                        .rcSurface(pillShape, highlighted = isSelected)
                         .selectable(selected = isSelected, enabled = enabled, role = Role.RadioButton) {
                             onSelect(option)
                         }
@@ -887,90 +862,45 @@ private fun StyleAndThemeStudio(state: SettingsLabUiState, vm: PictureLabViewMod
     val p = RcTheme.palette
     val s = RcTheme.style
     val settings = state.settings
-    val shape = RoundedCornerShape(s.cardCornerRadius)
-    val fill = if (s.forceTrueBlackCanvas) AiOledSurface else p.card
-
-    var previewStyle by rememberSaveable(settings.uiStyle) { mutableStateOf(settings.uiStyle) }
-    var previewTheme by rememberSaveable(settings.themeId) { mutableStateOf(settings.themeId) }
-    val hasPendingStyleChange = previewStyle != settings.uiStyle || previewTheme != settings.themeId
+    val dynamicPalette = rememberThemePalette(RcThemeId.MATERIAL_YOU)
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(
-                text = "UI Style & Theme Studio",
+                text = "App style",
                 modifier = Modifier.weight(1f),
                 color = p.textPrimary,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Bold,
+                style = MaterialTheme.typography.titleMedium,
             )
-            Tag("${previewStyle.displayName} · ${previewTheme.displayName}", p.accent)
+            Tag(settings.uiStyle.displayName, p.accent)
         }
-
-        LiveStylePreviewCard(
-            style = previewStyle,
-            themeId = previewTheme,
-            hasPendingChange = hasPendingStyleChange,
-            onApply = {
-                vm.selectUiStyle(previewStyle)
-                vm.selectTheme(previewTheme)
-            },
+        Text(
+            "A style changes the navigation, headers, cards, controls, seek bar, type and motion.",
+            color = p.textMuted,
+            fontSize = 12.sp,
         )
 
-        Text("Layout Styles", color = p.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            RcUiStyle.entries.forEach { style ->
-                val selected = previewStyle == style
-                val applied = settings.uiStyle == style
-                val optionTokens = remember(style) { styleTokensFor(style) }
-                val optionShape = RoundedCornerShape(optionTokens.cardCornerRadius)
-                Column(
-                    modifier = Modifier
-                        .width(148.dp)
-                        .heightIn(min = 68.dp)
-                        .clip(optionShape)
-                        .background(styleSurfaceBrush(optionTokens, p))
-                        .border(
-                            if (selected) optionTokens.cardBorderWidth + 0.5.dp else optionTokens.cardBorderWidth,
-                            if (selected) p.accent else p.border.copy(alpha = optionTokens.borderHighlightAlpha),
-                            optionShape,
-                        )
-                        .selectable(selected, role = Role.RadioButton) { previewStyle = style }
-                        .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = style.displayName,
-                            modifier = Modifier.weight(1f),
-                            color = if (selected) p.accent else p.textPrimary,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        if (applied) {
-                            Icon(Icons.Default.Check, null, tint = p.success, modifier = Modifier.size(16.dp))
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val columns = (maxWidth / 165.dp).toInt().coerceIn(2, 5)
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                RcUiStyle.entries.chunked(columns).forEach { row ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        row.forEach { option ->
+                            StyleTile(
+                                option = option,
+                                themeId = settings.themeId,
+                                selected = settings.uiStyle == option,
+                                onSelect = { vm.selectUiStyle(option) },
+                                modifier = Modifier.weight(1f),
+                            )
                         }
+                        repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
                     }
-                    Text(
-                        text = style.subtitle,
-                        color = p.textMuted,
-                        fontSize = 11.sp,
-                        lineHeight = 14.sp,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
                 }
             }
         }
 
-        val dynamicPalette = rememberThemePalette(RcThemeId.MATERIAL_YOU)
-        Text("Themes", color = p.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        Text("Accent colour", color = p.textPrimary, style = MaterialTheme.typography.titleSmall)
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             swatches.entries.chunked(3).forEach { rowItems ->
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -980,19 +910,15 @@ private fun StyleAndThemeStudio(state: SettingsLabUiState, vm: PictureLabViewMod
                         } else {
                             defaultColors
                         }
-                        val selected = previewTheme == theme
+                        val selected = settings.themeId == theme
                         Column(
                             modifier = Modifier
                                 .weight(1f)
                                 .heightIn(min = 64.dp)
-                                .clip(shape)
-                                .background(fill.copy(alpha = s.cardAlpha))
-                                .border(
-                                    if (selected) 1.25.dp else 0.75.dp,
-                                    if (selected) p.accent else p.border.copy(alpha = 0.7f),
-                                    shape,
+                                .rcSurface(
+                                    highlighted = selected,
+                                    interaction = Modifier.selectable(selected, role = Role.RadioButton) { vm.selectTheme(theme) },
                                 )
-                                .selectable(selected, role = Role.RadioButton) { previewTheme = theme }
                                 .padding(6.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -1000,19 +926,19 @@ private fun StyleAndThemeStudio(state: SettingsLabUiState, vm: PictureLabViewMod
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(36.dp)
-                                    .background(Brush.linearGradient(colors), RoundedCornerShape(s.buttonCornerRadius)),
+                                    .height(30.dp)
+                                    .background(Brush.linearGradient(colors), s.innerShape),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 if (selected) {
                                     Box(
                                         modifier = Modifier
-                                            .size(22.dp)
+                                            .size(20.dp)
                                             .clip(CircleShape)
                                             .background(Color.Black.copy(alpha = 0.65f)),
                                         contentAlignment = Alignment.Center,
                                     ) {
-                                        Icon(Icons.Default.Check, null, tint = Color.White, modifier = Modifier.size(14.dp))
+                                        Icon(Icons.Default.Check, null, tint = Color.White, modifier = Modifier.size(13.dp))
                                     }
                                 }
                             }
@@ -1032,145 +958,154 @@ private fun StyleAndThemeStudio(state: SettingsLabUiState, vm: PictureLabViewMod
     }
 }
 
+/** A miniature of the app drawn with [option]'s own components, so the choice is visible up front. */
 @Composable
-private fun LiveStylePreviewCard(
-    style: RcUiStyle,
+private fun StyleTile(
+    option: RcUiStyle,
     themeId: RcThemeId,
-    hasPendingChange: Boolean,
-    onApply: () -> Unit,
+    selected: Boolean,
+    onSelect: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    val tokens = remember(style) { styleTokensFor(style) }
-    val rawPalette = rememberThemePalette(themeId)
-    val previewPalette = remember(rawPalette, tokens) {
-        if (tokens.forceTrueBlackCanvas) {
-            rawPalette.copy(
-                canvasStart = Color.Black,
-                canvasEnd = Color.Black,
-                card = AiOledSurface,
-                cardElevated = Color(0xFF12161F),
-            )
-        } else {
-            rawPalette
-        }
-    }
-    val outerShape = RoundedCornerShape(tokens.cardCornerRadius)
-    val innerShape = RoundedCornerShape(tokens.buttonCornerRadius)
-
+    val outer = RcTheme.palette
+    val outerShape = RcTheme.style.innerShape
     Column(
-        modifier = Modifier
-            .fillMaxWidth()
+        modifier = modifier
             .clip(outerShape)
-            .background(Brush.linearGradient(listOf(previewPalette.canvasStart, previewPalette.canvasEnd)))
-            .border(
-                tokens.cardBorderWidth,
-                previewPalette.accent.copy(alpha = tokens.borderHighlightAlpha),
-                outerShape,
-            )
-            .padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+            .border(if (selected) 2.dp else 1.dp, if (selected) outer.accent else outer.border, outerShape)
+            .selectable(selected, role = Role.RadioButton, onClick = onSelect)
+            .padding(4.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            RcBrandLogo(
-                size = 28.dp,
-                accentOverride = previewPalette.accent,
-                secondaryOverride = previewPalette.secondaryAccent,
+        RcPlayerTheme(themeId = themeId, uiStyle = option) { StyleMiniature() }
+        Row(Modifier.padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                option.displayName,
+                Modifier.weight(1f),
+                color = if (selected) outer.accent else outer.textPrimary,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
-            Column(Modifier.weight(1f)) {
-                Text(
-                    text = "LIVE PREVIEW · ${style.displayName.uppercase(Locale.ROOT)} · ${tokens.surfaceTreatment.name.replace('_', ' ')}",
-                    color = previewPalette.textPrimary,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
+            if (selected) Icon(Icons.Default.Check, "Selected", tint = outer.accent, modifier = Modifier.size(16.dp))
+        }
+        Text(
+            option.subtitle,
+            Modifier.padding(start = 4.dp, end = 4.dp, bottom = 4.dp),
+            color = outer.textMuted,
+            fontSize = 11.sp,
+            lineHeight = 14.sp,
+            minLines = 2,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun StyleMiniature() {
+    val p = RcTheme.palette
+    val s = RcTheme.style
+    val title = if (s.uppercaseTitles) "LIBRARY" else "Library"
+    val bigTitle = s.header in setOf(RcHeaderStyle.TALL, RcHeaderStyle.LARGE_TITLE, RcHeaderStyle.SOFT_LARGE)
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .height(132.dp)
+            .clip(s.innerShape)
+            .rcBackdrop()
+            .clearAndSetSemantics {},
+    ) {
+        if (s.nav == RcNavStyle.TOP_TABS) MiniNav()
+        Column(
+            Modifier.weight(1f).fillMaxWidth().padding(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(
+                title,
+                Modifier.padding(top = if (s.header == RcHeaderStyle.TALL) 8.dp else 0.dp),
+                color = p.textPrimary,
+                style = MaterialTheme.typography.titleSmall,
+                fontSize = if (bigTitle) 18.sp else 13.sp,
+                maxLines = 1,
+            )
+            Row(
+                Modifier.fillMaxWidth().rcSurface().padding(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Box(
+                    Modifier
+                        .size(width = 34.dp, height = 24.dp)
+                        .background(Brush.linearGradient(listOf(p.accent.copy(alpha = 0.8f), p.secondaryAccent.copy(alpha = 0.5f))), s.innerShape),
                 )
-                Text(
-                    "${style.subtitle} · ${tokens.motionPreset.name.lowercase(Locale.ROOT)} motion",
-                    color = previewPalette.textMuted,
-                    fontSize = 11.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            if (hasPendingChange) {
-                Button(
-                    onClick = onApply,
-                    modifier = Modifier.heightIn(min = 44.dp),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                    shape = innerShape,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = previewPalette.accent,
-                        contentColor = previewPalette.onAccent,
-                    ),
-                ) {
-                    Text("Apply Style", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Box(Modifier.width(52.dp).height(4.dp).background(p.textPrimary.copy(alpha = 0.9f), s.innerShape))
+                    Box(Modifier.width(34.dp).height(4.dp).background(p.textMuted.copy(alpha = 0.7f), s.innerShape))
                 }
-            } else {
-                Text(
-                    text = "APPLIED",
-                    modifier = Modifier
-                        .background(previewPalette.success.copy(alpha = 0.18f), innerShape)
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                    color = previewPalette.success,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                )
+            }
+            Canvas(Modifier.fillMaxWidth().height(14.dp)) {
+                val inset = 8.dp.toPx()
+                val end = size.width - inset
+                val thumb = inset + (end - inset) * 0.55f
+                drawRcTrack(s.seek, p, inset, end, thumb, size.height / 2f, grow = 0f)
+                drawRcThumb(s.seek, p, Offset(thumb, size.height / 2f), active = false)
             }
         }
+        if (s.nav != RcNavStyle.TOP_TABS) MiniNav()
+    }
+}
 
+@Composable
+private fun MiniNav() {
+    val p = RcTheme.palette
+    val s = RcTheme.style
+    val floating = s.nav in setOf(RcNavStyle.FLOATING_DOCK, RcNavStyle.FLOATING_CAPSULE, RcNavStyle.SOFT_DOCK, RcNavStyle.NEU_DOCK)
+    val frame = when (s.nav) {
+        RcNavStyle.FLOATING_DOCK, RcNavStyle.SOFT_DOCK, RcNavStyle.NEU_DOCK ->
+            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 5.dp).rcSurface(s.corner(12.dp))
+        RcNavStyle.FLOATING_CAPSULE -> Modifier.padding(vertical = 5.dp).rcSurface(s.corner(12.dp)).padding(horizontal = 6.dp)
+        RcNavStyle.PILL_INDICATOR, RcNavStyle.TAB_BAR -> Modifier.fillMaxWidth().background(p.cardElevated)
+        else -> Modifier.fillMaxWidth()
+    }
+    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(outerShape)
-                .background(styleSurfaceBrush(tokens, previewPalette))
-                .border(tokens.cardBorderWidth, previewPalette.border, outerShape)
-                .padding(if (tokens.compactDensity) 8.dp else 10.dp),
+            frame.height(if (floating) 24.dp else 26.dp),
+            horizontalArrangement = if (s.nav == RcNavStyle.FLOATING_CAPSULE) Arrangement.spacedBy(8.dp) else Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Box(
-                modifier = Modifier
-                    .width(if (tokens.largePosterThumbnails) 84.dp else 64.dp)
-                    .height(if (tokens.largePosterThumbnails) 48.dp else 40.dp)
-                    .clip(innerShape)
-                    .background(Brush.linearGradient(listOf(previewPalette.accent.copy(alpha = 0.4f), previewPalette.cardElevated))),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(Icons.Default.PlayArrow, null, tint = Color.White, modifier = Modifier.size(18.dp))
-            }
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                Text("4K Stream · Home NAS", color = previewPalette.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(4.dp)
-                        .clip(innerShape)
-                        .background(previewPalette.border),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(0.62f)
-                            .fillMaxHeight()
-                            .background(previewPalette.accent),
+            repeat(4) { index ->
+                val on = index == 0
+                val color = if (on) p.accent else p.textMuted.copy(alpha = 0.6f)
+                when (s.nav) {
+                    RcNavStyle.TEXT_TABS, RcNavStyle.TOP_TABS -> Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Box(Modifier.width(18.dp).height(4.dp).background(if (on) p.textPrimary else p.textMuted.copy(alpha = 0.6f)))
+                        Box(Modifier.width(12.dp).height(2.dp).background(if (on) p.accent else Color.Transparent))
+                    }
+                    RcNavStyle.HUD_SEGMENTS -> Box(
+                        Modifier.width(26.dp).height(16.dp).background(if (on) p.accent else p.cardElevated, s.corner(5.dp)),
                     )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        text = "AI · 2×",
-                        modifier = Modifier
-                            .background(previewPalette.accent.copy(alpha = 0.16f), innerShape)
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                        color = previewPalette.accent,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
+                    RcNavStyle.PILL_INDICATOR -> Box(
+                        Modifier.width(26.dp).height(14.dp).background(if (on) p.accent.copy(alpha = 0.3f) else Color.Transparent, CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) { Box(Modifier.size(7.dp).background(color, CircleShape)) }
+                    RcNavStyle.FLOATING_CAPSULE -> Box(
+                        Modifier.width(if (on) 30.dp else 9.dp).height(if (on) 15.dp else 9.dp)
+                            .background(if (on) Color.White.copy(alpha = 0.3f) else color, CircleShape),
                     )
-                    Text(
-                        text = "SDR / HDR",
-                        modifier = Modifier
-                            .background(previewPalette.secondaryAccent.copy(alpha = 0.16f), innerShape)
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                        color = previewPalette.secondaryAccent,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
+                    RcNavStyle.SOFT_DOCK, RcNavStyle.NEU_DOCK -> Box(Modifier.size(10.dp).background(color, s.corner(3.dp)))
+                    RcNavStyle.ICON_ONLY -> Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Box(Modifier.size(9.dp).background(color, CircleShape))
+                        Box(Modifier.size(3.dp).background(if (on) p.accent else Color.Transparent, CircleShape))
+                    }
+                    else -> Box(Modifier.size(9.dp).background(color, CircleShape))
                 }
             }
         }
@@ -1299,7 +1234,7 @@ private fun <T> Choice(title: String, detail: String, items: List<T>, label: (T)
         DropdownMenu(
             expanded = expanded,
             onDismissRequest = { expanded = false },
-            containerColor = if (RcTheme.style.forceTrueBlackCanvas) Color(0xFF141820) else p.cardElevated,
+            containerColor = p.cardElevated,
         ) {
             items.forEach { item ->
                 DropdownMenuItem(
@@ -1319,7 +1254,7 @@ private fun <T> Choice(title: String, detail: String, items: List<T>, label: (T)
 private fun SubtitleSizeRow(selected: SubtitleSizePreset, onSelect: (SubtitleSizePreset) -> Unit) {
     val p = RcTheme.palette
     val s = RcTheme.style
-    val pillShape = RoundedCornerShape(s.buttonCornerRadius)
+    val pillShape = s.buttonShape
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1352,13 +1287,7 @@ private fun SubtitleSizeRow(selected: SubtitleSizePreset, onSelect: (SubtitleSiz
                     modifier = Modifier
                         .weight(1f)
                         .heightIn(min = 48.dp)
-                        .clip(pillShape)
-                        .background(if (isSelected) p.accent.copy(alpha = 0.16f) else p.cardElevated)
-                        .border(
-                            if (isSelected) 1.dp else 0.75.dp,
-                            if (isSelected) p.accent else p.border.copy(alpha = 0.7f),
-                            pillShape,
-                        )
+                        .rcSurface(pillShape, highlighted = isSelected)
                         .selectable(isSelected, role = Role.RadioButton) { onSelect(preset) }
                         .padding(vertical = 8.dp),
                     contentAlignment = Alignment.Center,
@@ -1401,13 +1330,6 @@ private fun Toggle(
             checked = checked,
             onCheckedChange = null,
             enabled = enabled,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = p.onAccent,
-                checkedTrackColor = p.accent,
-                uncheckedThumbColor = p.textMuted,
-                uncheckedTrackColor = p.cardElevated,
-                uncheckedBorderColor = p.border,
-            ),
         )
     }
     if (showDivider) {
@@ -1443,26 +1365,25 @@ private fun AiModelRow(
 ) {
     val p = RcTheme.palette
     val s = RcTheme.style
-    val shape = RoundedCornerShape(s.cardCornerRadius)
+    val shape = s.cardShape
     val spec = status.spec
     val runtimeSize = if (spec.runtime == AiModelRuntime.NCNN) {
         String.format(Locale.ROOT, "%.2f MiB", spec.totalArtifactBytes / (1024.0 * 1024.0))
     } else {
         "${(spec.sizeBytes / 1024L).coerceAtLeast(1L)} KB"
     }
-    val fill = if (s.forceTrueBlackCanvas) AiOledSurface else p.card
-    val rowBackground = (if (isSelected) p.cardElevated else fill).copy(alpha = s.cardAlpha)
-    val rowBorder = if (isSelected) p.accent.copy(alpha = 0.75f) else p.border.copy(alpha = 0.65f)
     val rowModifier = Modifier
         .fillMaxWidth()
         .padding(start = 10.dp)
-        .clip(shape)
-        .background(rowBackground)
-        .border(0.75.dp, rowBorder, shape)
-        .let { base ->
-            if (status.isInstalled) base.selectable(isSelected, role = Role.RadioButton, onClick = onSelect)
-            else base
-        }
+        .rcSurface(
+            shape,
+            highlighted = isSelected,
+            interaction = if (status.isInstalled) {
+                Modifier.selectable(isSelected, role = Role.RadioButton, onClick = onSelect)
+            } else {
+                Modifier
+            },
+        )
         .padding(horizontal = 12.dp, vertical = 10.dp)
 
     Column(rowModifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
