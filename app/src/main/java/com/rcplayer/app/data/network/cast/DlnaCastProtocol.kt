@@ -1,0 +1,165 @@
+package com.rcplayer.app.data.network.cast
+
+import com.rcplayer.app.core.model.VideoItem
+import java.io.StringReader
+import java.net.HttpURLConnection
+import java.net.URL
+import javax.xml.parsers.DocumentBuilderFactory
+import org.w3c.dom.Element
+import org.xml.sax.InputSource
+
+data class DlnaRenderer(
+    val name: String,
+    val controlUrl: String,
+    val serviceType: String = "urn:schemas-upnp-org:service:AVTransport:1",
+)
+
+data class DlnaPositionInfo(val positionMs: Long, val durationMs: Long)
+
+internal fun parseRendererSsdpResponse(raw: String): String? {
+    val headers = raw.lineSequence().takeWhile { it.isNotBlank() }.mapNotNull { line ->
+        val colon = line.indexOf(':')
+        if (colon <= 0) null else line.substring(0, colon).trim().lowercase() to line.substring(colon + 1).trim()
+    }.toMap()
+    val location = headers["location"] ?: return null
+    val type = headers["st"] ?: headers["nt"] ?: return null
+    if (!Regex("urn:schemas-upnp-org:device:MediaRenderer:\\d+", RegexOption.IGNORE_CASE).matches(type)) return null
+    return safeHttpUrl(location)?.toString()
+}
+
+internal fun parseRendererDescription(location: String, xml: String): DlnaRenderer? {
+    val locationUrl = safeHttpUrl(location) ?: return null
+    if ("<!DOCTYPE" in xml.uppercase()) return null
+    return runCatching {
+        val factory = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
+        runCatching { factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
+        runCatching { factory.setFeature("http://xml.org/sax/features/external-general-entities", false) }
+        runCatching { factory.setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
+        val builder = factory.newDocumentBuilder().apply { setEntityResolver { _, _ -> InputSource(StringReader("")) } }
+        val root = builder.parse(InputSource(StringReader(xml))).documentElement
+        fun Element.field(name: String) = getElementsByTagNameNS("*", name).item(0)?.textContent?.trim().orEmpty()
+        val services = root.getElementsByTagNameNS("*", "service")
+        val service = (0 until services.length).asSequence().map { services.item(it) as Element }
+            .firstOrNull { it.field("serviceType").startsWith("urn:schemas-upnp-org:service:AVTransport:", true) }
+            ?: return null
+        val serviceType = service.field("serviceType")
+        val controlPath = service.field("controlURL").takeIf { it.isNotBlank() } ?: return null
+        val base = safeHttpUrl(root.field("URLBase")) ?: locationUrl
+        val control = safeHttpUrl(URL(base, controlPath).toString()) ?: return null
+        DlnaRenderer(root.field("friendlyName").ifBlank { control.host }, control.toString(), serviceType)
+    }.getOrNull()
+}
+
+internal fun buildAvTransportSoap(
+    action: String,
+    arguments: Map<String, String>,
+    serviceType: String = "urn:schemas-upnp-org:service:AVTransport:1",
+): String = buildString {
+    append("<?xml version=\"1.0\" encoding=\"utf-8\"?>")
+    append("<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\">")
+    append("<s:Body><u:").append(action).append(" xmlns:u=\"").append(xmlEscape(serviceType)).append("\">")
+    arguments.forEach { (name, value) -> append('<').append(name).append('>').append(xmlEscape(value)).append("</").append(name).append('>') }
+    append("</u:").append(action).append("></s:Body></s:Envelope>")
+}
+
+internal fun parsePositionInfoResponse(xml: String): DlnaPositionInfo? {
+    if ("<!DOCTYPE" in xml.uppercase()) return null
+    return runCatching {
+        val factory = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
+        runCatching { factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
+        val builder = factory.newDocumentBuilder().apply { setEntityResolver { _, _ -> InputSource(StringReader("")) } }
+        val root = builder.parse(InputSource(StringReader(xml))).documentElement
+        fun field(name: String) = root.getElementsByTagNameNS("*", name).item(0)?.textContent?.trim().orEmpty()
+        val position = parseUpnpTime(field("RelTime")) ?: return null
+        val duration = parseUpnpTime(field("TrackDuration")) ?: 0L
+        DlnaPositionInfo(position, duration)
+    }.getOrNull()
+}
+
+private fun parseUpnpTime(value: String): Long? {
+    val parts = value.split(':')
+    if (parts.size != 3) return null
+    val hours = parts[0].toLongOrNull() ?: return null
+    val minutes = parts[1].toLongOrNull() ?: return null
+    val seconds = parts[2].toDoubleOrNull() ?: return null
+    if (hours < 0 || minutes !in 0..59 || seconds !in 0.0..<60.0) return null
+    return ((hours * 3600 + minutes * 60) * 1000 + (seconds * 1000).toLong())
+}
+
+class DlnaSoapClient(
+    private val connectTimeoutMs: Int = 3_000,
+    private val readTimeoutMs: Int = 5_000,
+) {
+    fun setTransportUri(renderer: DlnaRenderer, uri: String, metadata: String) {
+        invoke(renderer, "SetAVTransportURI", mapOf("InstanceID" to "0", "CurrentURI" to uri, "CurrentURIMetaData" to metadata))
+    }
+
+    fun play(renderer: DlnaRenderer) { invoke(renderer, "Play", mapOf("InstanceID" to "0", "Speed" to "1")) }
+    fun pause(renderer: DlnaRenderer) { invoke(renderer, "Pause", mapOf("InstanceID" to "0")) }
+    fun stop(renderer: DlnaRenderer) { invoke(renderer, "Stop", mapOf("InstanceID" to "0")) }
+    fun seek(renderer: DlnaRenderer, positionMs: Long) {
+        invoke(renderer, "Seek", mapOf("InstanceID" to "0", "Unit" to "REL_TIME", "Target" to formatUpnpTime(positionMs)))
+    }
+
+    fun getPositionInfo(renderer: DlnaRenderer): DlnaPositionInfo? =
+        parsePositionInfoResponse(invoke(renderer, "GetPositionInfo", mapOf("InstanceID" to "0")))
+
+    private fun invoke(renderer: DlnaRenderer, action: String, arguments: Map<String, String>): String {
+        val connection = URL(renderer.controlUrl).openConnection() as HttpURLConnection
+        try {
+            connection.requestMethod = "POST"
+            connection.connectTimeout = connectTimeoutMs
+            connection.readTimeout = readTimeoutMs
+            connection.doOutput = true
+            connection.setRequestProperty("Content-Type", "text/xml; charset=\"utf-8\"")
+            connection.setRequestProperty("SOAPAction", "\"${renderer.serviceType}#$action\"")
+            val request = buildAvTransportSoap(action, arguments, renderer.serviceType).toByteArray(Charsets.UTF_8)
+            connection.setFixedLengthStreamingMode(request.size)
+            connection.outputStream.use { it.write(request) }
+            val code = connection.responseCode
+            val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+            val response = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            if (code !in 200..299) {
+                val fault = Regex("<errorDescription>(.*?)</errorDescription>", RegexOption.DOT_MATCHES_ALL)
+                    .find(response)?.groupValues?.get(1)?.let(::xmlUnescape)
+                throw IllegalStateException(fault ?: "TV rejected $action (HTTP $code)")
+            }
+            return response
+        } finally {
+            connection.disconnect()
+        }
+    }
+}
+
+internal fun buildDidlLite(video: VideoItem, uri: String, subtitleUrl: String? = null): String {
+    val mime = videoMimeType(video.title)
+    val subtitle = subtitleUrl?.takeIf { safeHttpUrl(it) != null }?.let { url ->
+        "<res protocolInfo=\"http-get:*:text/srt:*\">${xmlEscape(url)}</res>" +
+            "<sec:CaptionInfoEx sec:type=\"srt\">${xmlEscape(url)}</sec:CaptionInfoEx>"
+    }.orEmpty()
+    val duration = if (video.durationMs > 0) " duration=\"${formatUpnpTime(video.durationMs)}\"" else ""
+    return """<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" xmlns:sec="http://www.sec.co.kr/" ><item id="0" parentID="0" restricted="1"><dc:title>${xmlEscape(video.title)}</dc:title><upnp:class>object.item.videoItem</upnp:class><res protocolInfo="http-get:*:$mime:*"$duration>${xmlEscape(uri)}</res>$subtitle</item></DIDL-Lite>"""
+}
+
+internal fun videoMimeType(title: String): String = when (title.substringAfterLast('.', "").lowercase()) {
+    "mkv" -> "video/x-matroska"
+    "webm" -> "video/webm"
+    "mov" -> "video/quicktime"
+    "ts", "m2ts" -> "video/mp2t"
+    "avi" -> "video/x-msvideo"
+    "m4v" -> "video/x-m4v"
+    "mpg", "mpeg" -> "video/mpeg"
+    else -> "video/mp4"
+}
+
+private fun formatUpnpTime(positionMs: Long): String {
+    val total = positionMs.coerceAtLeast(0L) / 1000
+    return "%02d:%02d:%02d".format(total / 3600, (total / 60) % 60, total % 60)
+}
+
+private fun safeHttpUrl(value: String): URL? = runCatching {
+    URL(value).takeIf { it.protocol in listOf("http", "https") && it.host.isNotBlank() && it.userInfo == null }
+}.getOrNull()
+
+private fun xmlEscape(value: String) = value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&apos;")
+private fun xmlUnescape(value: String) = value.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&")

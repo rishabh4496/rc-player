@@ -2,8 +2,10 @@ package com.rcplayer.app.di
 
 import android.content.Context
 import androidx.annotation.OptIn
+import android.net.Uri
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DataSpec
 import com.rcplayer.app.core.model.AiModelCatalog
 import com.rcplayer.app.core.model.AiModelRuntime
 import com.rcplayer.app.core.model.HdrModePreference
@@ -18,10 +20,14 @@ import com.rcplayer.app.data.library.PlaylistManager
 import com.rcplayer.app.data.network.HostEndpointResolverImpl
 import com.rcplayer.app.data.network.NetworkProfileStoreImpl
 import com.rcplayer.app.data.network.cache.NetworkDirectoryCacheImpl
+import com.rcplayer.app.data.network.cast.CastMediaServer
+import com.rcplayer.app.data.network.cast.DlnaCastController
+import com.rcplayer.app.data.network.cast.DlnaRendererDiscovery
 import com.rcplayer.app.data.network.discovery.LanDiscoveryServiceImpl
 import com.rcplayer.app.data.network.protocols.UnifiedNetworkDataSourceFactory
 import com.rcplayer.app.data.network.protocols.UnifiedNetworkRepository
 import com.rcplayer.app.data.network.server.RcLocalShareServerImpl
+import com.rcplayer.app.data.network.server.RangeStreamOpener
 import com.rcplayer.app.data.preview.ThumbnailCacheManager
 import com.rcplayer.app.data.settings.SettingsStoreImpl
 import com.rcplayer.app.data.smb.SmbDataSourceFactory
@@ -50,6 +56,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.InputStream
 import java.util.concurrent.atomic.AtomicReference
 
 private data class PlaybackAudioSettings(
@@ -103,6 +110,43 @@ class AppContainer(appContext: Context) {
         profileResolver = { id -> networkProfilesRef.get()[id] },
         smbDataSourceFactory = smbDataSourceFactory,
         defaultDataSourceFactory = DefaultDataSource.Factory(context),
+    )
+
+    val dlnaCastController = DlnaCastController(
+        discovery = DlnaRendererDiscovery(context),
+        mediaServer = CastMediaServer(
+            context = context,
+            sizeResolver = { video ->
+                video.sizeBytes.takeIf { it > 0 } ?: runCatching {
+                    context.contentResolver.openAssetFileDescriptor(Uri.parse(video.uri), "r")?.use { it.length }
+                }.getOrNull() ?: 0L
+            },
+            streamOpener = RangeStreamOpener { video, position, length ->
+                val source = unifiedDataSourceFactory.createDataSource()
+                try {
+                    source.open(DataSpec.Builder().setUri(Uri.parse(video.uri))
+                        .setPosition(position).setLength(length).build())
+                    object : InputStream() {
+                        private val buffer = ByteArray(1)
+                        private var closed = false
+                        override fun read(): Int {
+                            val count = read(buffer, 0, 1)
+                            return if (count < 0) -1 else buffer[0].toInt() and 0xff
+                        }
+                        override fun read(bytes: ByteArray, offset: Int, count: Int): Int =
+                            if (closed) -1 else source.read(bytes, offset, count)
+                        override fun close() {
+                            if (closed) return
+                            closed = true
+                            source.close()
+                        }
+                    }
+                } catch (error: Exception) {
+                    runCatching { source.close() }
+                    throw error
+                }
+            },
+        ),
     )
 
     val mediaLibraryRepository = LocalLibraryRepositoryImpl(
@@ -162,6 +206,7 @@ class AppContainer(appContext: Context) {
         scope = appScope,
         aiModelManager = aiModelManager,
         onlineSubtitleService = onlineSubtitleSearchService,
+        castController = dlnaCastController,
     )
 
     val pictureLabViewModel = PictureLabViewModel(
