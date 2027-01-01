@@ -127,7 +127,7 @@ import kotlinx.coroutines.withContext
 import java.util.Locale
 import kotlin.math.roundToInt
 
-private enum class Picker(val title: String) {
+internal enum class Picker(val title: String) {
     SPEED("Playback speed"), SUBS("Subtitles"), AUDIO("Audio"), DECODER("Decoder mode"), HDR("HDR output"),
     PICTURE("Picture enhancements"), AI("AI Enhancement"),
     SLEEP("Sleep timer"), LOOP("Repeat & A-B loop"), STATS("Media info / stream stats");
@@ -147,6 +147,14 @@ fun PlayerScreen(
     onEnterPip: (() -> Unit)? = null,
     onPickExternalSubtitle: (() -> Unit)? = null,
 ) {
+    val playerViewContext = LocalContext.current
+    val persistentPlayerView = remember(playerViewContext) {
+        PlayerView(playerViewContext).apply {
+            useController = false
+            isClickable = false
+            isFocusable = false
+        }
+    }
     val nonTickUiState = remember(viewModel) {
         viewModel.uiState.map { ui -> ui.copy(playback = ui.playback.copy(positionMs = 0L)) }
             .distinctUntilChanged()
@@ -157,6 +165,7 @@ fun PlayerScreen(
     }
     val state by nonTickUiState.collectAsStateWithLifecycle(initialValue = initialUiState)
     val layout = rememberDeviceLayoutProfile()
+    val foldDecision = rememberFoldPlayerLayoutDecision()
     val wide = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     val p = RcTheme.palette
     val density = LocalDensity.current.density
@@ -186,12 +195,37 @@ fun PlayerScreen(
     if (rememberInPictureInPicture()) {
         // The tiny window holds the picture and its subtitles only.
         Box(modifier.fillMaxSize().background(Color.Black)) {
-            Video(exoPlayer, ResizeMode.FIT, state.subtitleStyle, 1f, 0f, 0f)
+            Video(persistentPlayerView, exoPlayer, ResizeMode.FIT, state.subtitleStyle, 1f, 0f, 0f)
         }
         return
     }
-    if (wide) {
-        Landscape(state, viewModel, exoPlayer, onBack, onRequestToggleOrientation,
+    if (foldDecision.posture != FoldPlayerPosture.STANDARD) {
+        FoldPosturePlayerScreen(
+            decision = foldDecision,
+            wide = wide,
+            playerView = persistentPlayerView,
+            state = state,
+            viewModel = viewModel,
+            exoPlayer = exoPlayer,
+            onBack = onBack,
+            onRequestToggleOrientation = onRequestToggleOrientation,
+            onEnterPip = onEnterPip,
+            picker = picker,
+            showPicker = showPicker,
+            panel = panel,
+            comparisonScrollVertical = comparisonScrollVertical,
+            onToggleComparisonAxis = {
+                comparisonScrollVertical = !comparisonScrollVertical
+                viewModel.toggleComparisonScrollAxis()
+            },
+            onVideoTap = {
+                portraitControlInteraction++
+                portraitControlsVisible = !portraitControlsVisible
+            },
+            modifier = modifier,
+        )
+    } else if (wide) {
+        Landscape(state, viewModel, exoPlayer, persistentPlayerView, onBack, onRequestToggleOrientation,
             picker, showPicker, closePicker, panel, perksOpen, { perksOpen = it }, modifier, onEnterPip,
             state.gestureSettings, comparisonScrollVertical, {
                 comparisonScrollVertical = !comparisonScrollVertical
@@ -306,7 +340,7 @@ fun PlayerScreen(
                     Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f)
                         .clip(RcTheme.style.corner(if (sideBySide) 14.dp else 0.dp)).background(Color.Black)
                         .observeInteraction { portraitControlInteraction++ }) {
-                        PlayerVideoSurface(exoPlayer, state, viewModel, wide = false, locked = state.isControlsLocked,
+                        PlayerVideoSurface(persistentPlayerView, exoPlayer, state, viewModel, wide = false, locked = state.isControlsLocked,
                             drawer = state.isQueueDrawerOpen, panelOpen = selected != null,
                             gestureSettings = state.gestureSettings, scrollVertical = comparisonScrollVertical,
                             onSingleTap = {
@@ -357,7 +391,7 @@ fun PlayerScreen(
             }
         }
     }
-    if (!wide && state.isQueueDrawerOpen) {
+    if (!wide && foldDecision.posture == FoldPlayerPosture.STANDARD && state.isQueueDrawerOpen) {
         Dialog(
             onDismissRequest = viewModel::toggleQueueDrawer,
             properties = DialogProperties(usePlatformDefaultWidth = false),
@@ -399,6 +433,7 @@ private fun rememberInPictureInPicture(): Boolean {
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
 private fun Video(
+    playerView: PlayerView,
     exo: ExoPlayer?,
     mode: ResizeMode,
     subtitleStyle: SubtitleStyleConfig,
@@ -419,14 +454,8 @@ private fun Video(
         }
         AndroidView(
             modifier = playerModifier.clipToBounds(),
-            factory = { context ->
-                // PlayerView's default surface_type is surface_view, required for HDR output.
-                PlayerView(context).apply {
-                    useController = false
-                    isClickable = false
-                    isFocusable = false
-                }
-            },
+            // PlayerView's default surface_type is surface_view, required for HDR output.
+            factory = { playerView },
             onRelease = { it.player = null },
             update = { view ->
                 if (view.player !== exo) {
@@ -498,7 +527,8 @@ private data class GestureHint(
 )
 
 @Composable
-private fun PlayerVideoSurface(
+internal fun PlayerVideoSurface(
+    playerView: PlayerView,
     exoPlayer: ExoPlayer?,
     state: PlayerUiState,
     vm: PlayerViewModel,
@@ -522,7 +552,8 @@ private fun PlayerVideoSurface(
     }
 
     Box(Modifier.fillMaxSize()) {
-        Video(exoPlayer, state.playback.resizeMode, state.subtitleStyle, zoomScale, panOffset.first, panOffset.second)
+        Video(playerView, exoPlayer, state.playback.resizeMode, state.subtitleStyle,
+            zoomScale, panOffset.first, panOffset.second)
         PlayerGestureOverlay(
             enabled = gestureSettings.gesturesEnabled && !locked && !drawer && !panelOpen,
             settings = gestureSettings,
@@ -784,7 +815,7 @@ private fun ComparisonLabel(label: String, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun ComparisonStrip(
+internal fun ComparisonStrip(
     mode: ComparisonMode,
     onModeChange: (ComparisonMode) -> Unit,
     vertical: Boolean,
@@ -811,7 +842,7 @@ private fun ComparisonStrip(
 private fun activeChapterTitle(positionMs: Long, chapters: List<ChapterMarker>): String? =
     chapters.filter { it.startMs <= positionMs }.maxByOrNull { it.startMs }?.title
 
-private fun chooseComparisonMode(vm: PlayerViewModel, mode: ComparisonMode, currentDivider: Float) {
+internal fun chooseComparisonMode(vm: PlayerViewModel, mode: ComparisonMode, currentDivider: Float) {
     if (mode != ComparisonMode.OFF && currentDivider <= 0f) vm.setComparisonDivider(0.5f)
     vm.setComparisonMode(mode)
 }
@@ -853,6 +884,7 @@ private fun Landscape(
     state: PlayerUiState,
     vm: PlayerViewModel,
     exo: ExoPlayer?,
+    playerView: PlayerView,
     back: () -> Unit,
     rotate: () -> Unit,
     picker: Picker?,
@@ -932,6 +964,7 @@ private fun Landscape(
     Box(modifier.fillMaxSize().background(Color.Black).then(hiddenControlsKeys)
         .observeInteraction { interaction++ }) {
         PlayerVideoSurface(
+            playerView = playerView,
             exoPlayer = exo,
             state = state,
             vm = vm,
@@ -1086,7 +1119,7 @@ private fun BoxScope.Status(state: PlayerUiState, vm: PlayerViewModel, showBuffe
 }
 
 @Composable
-private fun BoxScope.PortraitCinemaStatus(state: PlayerUiState, vm: PlayerViewModel, visible: Boolean) {
+internal fun BoxScope.PortraitCinemaStatus(state: PlayerUiState, vm: PlayerViewModel, visible: Boolean) {
     val playback = state.playback
     AnimatedVisibility(
         visible = visible,
@@ -1139,7 +1172,7 @@ private fun BoxScope.LockShield(onUnlock: () -> Unit) {
     }
 }
 
-private fun Modifier.observeInteraction(onInteraction: () -> Unit): Modifier = composed {
+internal fun Modifier.observeInteraction(onInteraction: () -> Unit): Modifier = composed {
     val currentAction by rememberUpdatedState(onInteraction)
     pointerInput(Unit) {
         awaitEachGesture {
@@ -1153,10 +1186,10 @@ private fun Modifier.observeInteraction(onInteraction: () -> Unit): Modifier = c
     }
 }
 
-private fun source(item: VideoItem) = listOfNotNull(item.resolutionLabel, item.sourceType.name).joinToString(" · ")
+internal fun source(item: VideoItem) = listOfNotNull(item.resolutionLabel, item.sourceType.name).joinToString(" · ")
 
 @Composable
-private fun Title(playback: PlaybackState, modifier: Modifier, wide: Boolean = false) {
+internal fun Title(playback: PlaybackState, modifier: Modifier, wide: Boolean = false) {
     val p = RcTheme.palette
     Column(modifier) {
         Text(playback.currentItem?.title.orEmpty(), color = p.textPrimary, fontSize = if (wide) 16.sp else 19.sp,
@@ -1168,14 +1201,14 @@ private fun Title(playback: PlaybackState, modifier: Modifier, wide: Boolean = f
 }
 
 @Composable
-private fun Pill(label: String) {
+internal fun Pill(label: String) {
     val p = RcTheme.palette
     Text(label, Modifier.background(p.card.copy(alpha = .9f), RcTheme.style.corner(8.dp))
         .padding(horizontal = 8.dp, vertical = 5.dp), p.accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
 }
 
 @Composable
-private fun Action(icon: ImageVector, label: String, click: () -> Unit, enabled: Boolean = true) {
+internal fun Action(icon: ImageVector, label: String, click: () -> Unit, enabled: Boolean = true) {
     val p = RcTheme.palette
     IconButton(onClick = click, enabled = enabled) {
         Icon(icon, label, tint = if (enabled) p.textPrimary else p.textMuted.copy(alpha = .45f))
@@ -1183,7 +1216,7 @@ private fun Action(icon: ImageVector, label: String, click: () -> Unit, enabled:
 }
 
 @Composable
-private fun PortraitPlaybackControls(
+internal fun PortraitPlaybackControls(
     state: PlayerUiState,
     vm: PlayerViewModel,
     exoPlayer: ExoPlayer?,
@@ -1327,7 +1360,7 @@ private fun signedDelta(ms: Long): String {
 }
 
 @Composable
-private fun Frame(bytes: ByteArray?, modifier: Modifier) {
+internal fun Frame(bytes: ByteArray?, modifier: Modifier) {
     val image by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, bytes) {
         if (bytes == null) {
             value = null
@@ -1474,14 +1507,14 @@ private fun Tools(
     )
 }
 @Composable
-private fun QueueHeading(title: String, count: Int, modifier: Modifier = Modifier) {
+internal fun QueueHeading(title: String, count: Int, modifier: Modifier = Modifier) {
     Row(modifier.fillMaxWidth().padding(vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(title, Modifier.weight(1f), RcTheme.palette.textPrimary, fontWeight = FontWeight.Bold)
         Pill("QUEUE · $count")
     }
 }
 
-private fun LazyListScope.queueRows(state: PlayerUiState, vm: PlayerViewModel, upcomingFirst: Boolean) {
+internal fun LazyListScope.queueRows(state: PlayerUiState, vm: PlayerViewModel, upcomingFirst: Boolean) {
     val queue = state.queue
     if (queue.items.isEmpty()) {
         item(key = "empty_queue") {
