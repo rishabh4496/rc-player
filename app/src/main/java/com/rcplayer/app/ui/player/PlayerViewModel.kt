@@ -67,14 +67,31 @@ class PlayerViewModel(
     private var sharpnessPersistJob: Job? = null
     private var aiStrengthPersistJob: Job? = null
     private var comparisonScrollVertical = false
+    @Volatile private var externalSubtitleItemId: String? =
+        playbackEngine.stateFlow.value.currentItem?.id?.takeIf { playbackEngine.stateFlow.value.externalSubtitleUri != null }
+    @Volatile private var lastObservedExternalSubtitleUri: String? =
+        playbackEngine.stateFlow.value.externalSubtitleUri
+    @Volatile private var subtitleDisabledItemId: String? = null
+    @Volatile private var lastCastSubtitle: Pair<String, String?>? = null
 
     init {
+        castController?.setPlaybackCompletionHandler(::advanceCastQueue)
         scope.launch {
             playbackEngine.stateFlow.collect { playback ->
                 val id = playback.currentItem?.id
                 val reason = playback.errorMessage
                 val queue = playlistController.queueFlow.value
                 val previousId = state.value.playback.currentItem?.id
+                if (previousId != id) {
+                    subtitleDisabledItemId = null
+                    if (playback.externalSubtitleUri != null && playback.externalSubtitleUri != lastObservedExternalSubtitleUri) {
+                        externalSubtitleItemId = id
+                    }
+                } else if (playback.externalSubtitleUri != lastObservedExternalSubtitleUri) {
+                    externalSubtitleItemId = id.takeIf { playback.externalSubtitleUri != null }
+                    if (playback.externalSubtitleUri != null) subtitleDisabledItemId = null
+                }
+                lastObservedExternalSubtitleUri = playback.externalSubtitleUri
                 if (previousId != null && previousId != id && previousId in queue.failedItemReasons) {
                     playlistController.clearItemFailed(previousId)
                 }
@@ -122,6 +139,7 @@ class PlayerViewModel(
                 } else if (!cast.isCasting && !cast.isConnecting) {
                     onTv?.let(::continueOnPhone)
                     onTv = null
+                    lastCastSubtitle = null
                 }
             }
         }
@@ -215,7 +233,9 @@ class PlayerViewModel(
         val playback = playbackEngine.stateFlow.value
         val video = playback.currentItem ?: return
         playbackEngine.pause()
-        castController?.cast(renderer, video, playbackEngine.positionMsFlow.value, playback.externalSubtitleUri)
+        val subtitleUri = resolveCastSubtitleUri(video, playback)
+        lastCastSubtitle = video.id to subtitleUri
+        castController?.cast(renderer, video, playbackEngine.positionMsFlow.value, subtitleUri)
     }
 
     /** While casting the TV is the screen: a new queue item goes to it and the phone stays silent. */
@@ -224,12 +244,64 @@ class PlayerViewModel(
         if (!cast.isCasting && !cast.isConnecting) return
         val renderer = cast.renderer ?: return
         val video = playback.currentItem ?: return
+        val subtitleUri = resolveCastSubtitleUri(video, playback)
         if (video.id != cast.itemId) {
             playbackEngine.pause()
-            castController?.cast(renderer, video, playback.positionMs, playback.externalSubtitleUri)
-        } else if (playback.isPlaying) {
-            playbackEngine.pause()
+            lastCastSubtitle = video.id to subtitleUri
+            castController?.cast(renderer, video, playback.positionMs, subtitleUri)
+        } else {
+            if (playback.isPlaying) playbackEngine.pause()
+            syncCastSubtitle(playback)
         }
+    }
+
+    private fun syncCastSubtitle(playback: PlaybackState = playbackEngine.stateFlow.value) {
+        val cast = castState.value
+        if (!cast.isCasting || cast.isConnecting) return
+        val renderer = cast.renderer ?: return
+        val video = playback.currentItem ?: return
+        if (video.id != cast.itemId) return
+        val subtitleUri = resolveCastSubtitleUri(video, playback)
+        val tracked = lastCastSubtitle
+        if (tracked != null && tracked.first == video.id && subtitleUri != tracked.second) {
+            lastCastSubtitle = video.id to subtitleUri
+            castController?.cast(renderer, video, cast.positionMs, subtitleUri)
+        }
+    }
+
+    private fun advanceCastQueue(renderer: DlnaRenderer, completedItemId: String?): Boolean {
+        val cast = castState.value
+        if (!cast.isCasting || cast.renderer != renderer) return false
+        val queue = playlistController.queueFlow.value
+        val current = queue.currentItem ?: return false
+        if (completedItemId != null && current.id != completedItemId) return false
+        val nextIndex = nextCastQueueIndex(queue, playbackEngine.stateFlow.value.repeatMode) ?: return false
+        val nextVideo = queue.items.getOrNull(nextIndex) ?: return false
+        val subtitleUri = resolveCastSubtitleUri(nextVideo, playbackEngine.stateFlow.value)
+        lastCastSubtitle = nextVideo.id to subtitleUri
+        castController?.cast(renderer, nextVideo, 0L, subtitleUri)
+        playlistController.selectIndex(nextIndex)
+        playbackEngine.selectQueueIndex(nextIndex)
+        playbackEngine.pause()
+        return true
+    }
+
+    private fun nextCastQueueIndex(queue: PlaybackQueue, repeatMode: RepeatMode): Int? = when {
+        queue.items.isEmpty() || queue.currentIndex !in queue.items.indices -> null
+        repeatMode == RepeatMode.ONE -> queue.currentIndex
+        queue.hasNext -> queue.currentIndex + 1
+        repeatMode == RepeatMode.ALL -> 0
+        else -> null
+    }
+
+    private fun resolveCastSubtitleUri(video: VideoItem, playback: PlaybackState?): String? {
+        if (subtitleDisabledItemId == video.id) return null
+        val matching = playback?.takeIf { it.currentItem?.id == video.id }
+        if (matching != null && matching.subtitleTracks.isNotEmpty() && matching.subtitleTracks.none { it.selected }) {
+            return null
+        }
+        val external = matching?.externalSubtitleUri?.takeIf { externalSubtitleItemId == video.id }
+        return external ?: video.subtitleUri
     }
 
     private fun continueOnPhone(cast: DlnaCastState) {
@@ -242,7 +314,10 @@ class PlayerViewModel(
 
     fun toggleCastPlayback() = castController?.togglePlayback()
     fun seekCastTo(positionMs: Long) = castController?.seekTo(positionMs)
-    fun stopCasting() = castController?.stop()
+    fun stopCasting() {
+        lastCastSubtitle = null
+        castController?.stop()
+    }
 
     fun onScrubPreview(positionMs: Long) {
         updateScrub(positionMs)
@@ -499,7 +574,7 @@ class PlayerViewModel(
             state.update { it.copy(subtitleSearchError = null) }
             try {
                 service.downloadToCache(candidate)
-                    .onSuccess { file -> playbackEngine.loadExternalSubtitle(file.toURI().toString()) }
+                    .onSuccess { file -> loadExternalSubtitle(file.toURI().toString()) }
                     .onFailure { error -> state.update { it.copy(subtitleSearchError = error.message ?: "Subtitle download failed.") } }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -509,9 +584,18 @@ class PlayerViewModel(
         }
     }
 
-    fun loadExternalSubtitle(uri: String) = playbackEngine.loadExternalSubtitle(uri)
+    fun loadExternalSubtitle(uri: String) {
+        subtitleDisabledItemId = null
+        externalSubtitleItemId = playbackEngine.stateFlow.value.currentItem?.id
+        playbackEngine.loadExternalSubtitle(uri)
+    }
     fun selectAudioTrack(option: TrackOption) = playbackEngine.selectAudioTrack(option)
-    fun selectSubtitleTrack(option: TrackOption?) = playbackEngine.selectSubtitleTrack(option)
+    fun selectSubtitleTrack(option: TrackOption?) {
+        val currentId = playbackEngine.stateFlow.value.currentItem?.id
+        subtitleDisabledItemId = if (option == null) currentId else null
+        playbackEngine.selectSubtitleTrack(option)
+        syncCastSubtitle()
+    }
     fun setHdrPreference(pref: HdrModePreference) {
         playbackEngine.setHdrPreference(pref)
         scope.launch { settingsStore.setDefaultHdrPreference(pref) }

@@ -1,6 +1,7 @@
 package com.rcplayer.app.data.network.cast
 
 import com.rcplayer.app.core.model.VideoItem
+import com.rcplayer.app.data.network.server.CastMediaUrls
 import java.net.URL
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -34,6 +35,14 @@ data class DlnaCastState(
     val hasScanned: Boolean get() = scanComplete && !isScanning
 }
 
+fun interface CastPlaybackCompletionHandler {
+    /**
+     * Called when the renderer finishes playing [completedItemId].
+     * Return true if the caller started a new cast session to continue the queue.
+     */
+    fun onPlaybackCompleted(renderer: DlnaRenderer, completedItemId: String?): Boolean
+}
+
 class DlnaCastController(
     private val scanner: () -> List<DlnaRenderer>,
     private val mediaServer: CastMediaServer,
@@ -44,6 +53,11 @@ class DlnaCastController(
     private val mutableState = MutableStateFlow(DlnaCastState())
     val state = mutableState.asStateFlow()
     private var session: Job = Job().apply { complete() }
+    @Volatile private var completionHandler: CastPlaybackCompletionHandler? = null
+
+    fun setPlaybackCompletionHandler(handler: CastPlaybackCompletionHandler?) {
+        completionHandler = handler
+    }
 
     fun scan() {
         if (mutableState.value.isScanning) return
@@ -81,9 +95,19 @@ class DlnaCastController(
                 // Some TVs refuse a new address while one is playing; another TV must stop anyway.
                 previous?.let { runCatching { soap.stop(it) } }
                 ensureActive()
-                val mediaUri = directHttpUrl(video.uri) ?: mediaServer.start(video)
+                val directVideo = directHttpUrl(video.uri)
+                val directSubtitle = directHttpUrl(subtitleUri)
+                val hostedSubtitleUri = subtitleUri?.takeIf { directSubtitle == null }
+                val hosted = if (directVideo == null || hostedSubtitleUri != null) {
+                    mediaServer.start(video.takeIf { directVideo == null }, hostedSubtitleUri, fallbackItem = video)
+                } else {
+                    mediaServer.stop()
+                    CastMediaUrls(null, null)
+                }
+                val mediaUri = directVideo ?: hosted.videoUrl ?: error("No castable video URL available")
+                val resolvedSubtitleUrl = directSubtitle ?: hosted.subtitleUrl
                 ensureActive()
-                soap.setTransportUri(renderer, mediaUri, buildDidlLite(video, mediaUri, directHttpUrl(subtitleUri)))
+                soap.setTransportUri(renderer, mediaUri, buildDidlLite(video, mediaUri, resolvedSubtitleUrl))
                 ensureActive()
                 soap.play(renderer)
                 publish {
@@ -127,6 +151,8 @@ class DlnaCastController(
         var started = false
         var stopped = 0
         var unanswered = 0
+        var lastPositionMs = mutableState.value.positionMs.coerceAtLeast(0L)
+        var effectiveDurationMs = mutableState.value.durationMs.coerceAtLeast(0L)
         while (isActive) {
             delay(pollIntervalMs)
             val transport = runCatching { soap.getTransportState(renderer) }
@@ -138,9 +164,26 @@ class DlnaCastController(
             }
             unanswered = 0
             val status = transport.getOrNull()
+            val posInfo = position.getOrNull()
+            if (posInfo != null) {
+                if (posInfo.durationMs > 0) effectiveDurationMs = posInfo.durationMs
+                if (status == "PLAYING" || status == "PAUSED_PLAYBACK" || posInfo.positionMs > 0) {
+                    lastPositionMs = posInfo.positionMs
+                }
+            }
             if (status == "STOPPED" || status == "NO_MEDIA_PRESENT") {
+                if (posInfo != null && posInfo.positionMs > 0) {
+                    publish { copy(positionMs = posInfo.positionMs, durationMs = posInfo.durationMs.takeIf { it > 0 } ?: durationMs) }
+                }
                 // A TV reports this while it loads too, so one that has not started yet gets longer.
                 if (++stopped >= if (started) STOPPED_LIMIT else LOADING_LIMIT) {
+                    if (started && isEndOfVideo(lastPositionMs, effectiveDurationMs)) {
+                        val completedId = mutableState.value.itemId
+                        val continued = runCatching {
+                            completionHandler?.onPlaybackCompleted(renderer, completedId) == true
+                        }.getOrDefault(false)
+                        if (continued || !isActive) return
+                    }
                     return end(if (started) null else "The TV could not play this video")
                 }
                 continue
@@ -150,10 +193,16 @@ class DlnaCastController(
                 started = true
                 publish { copy(isPlaying = status == "PLAYING") }
             }
-            position.getOrNull()?.let { info ->
+            posInfo?.let { info ->
                 publish { copy(positionMs = info.positionMs, durationMs = info.durationMs.takeIf { it > 0 } ?: durationMs) }
             }
         }
+    }
+
+    private fun isEndOfVideo(positionMs: Long, durationMs: Long): Boolean {
+        if (durationMs <= 0L) return false
+        val toleranceMs = minOf(END_TOLERANCE_MS, durationMs / 4)
+        return positionMs >= (durationMs - toleranceMs).coerceAtLeast(0L)
     }
 
     private fun CoroutineScope.end(errorMessage: String?) {
@@ -220,6 +269,7 @@ class DlnaCastController(
         const val STOPPED_LIMIT = 2
         const val LOADING_LIMIT = 10
         const val UNANSWERED_LIMIT = 8
+        const val END_TOLERANCE_MS = 5_000L
     }
 }
 

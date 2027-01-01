@@ -12,11 +12,14 @@ import kotlin.concurrent.thread
 internal class FakeRenderer : AutoCloseable {
     val actions = CopyOnWriteArrayList<String>()
     val uris = CopyOnWriteArrayList<String>()
+    val metadata = CopyOnWriteArrayList<String>()
     val seekTargets = CopyOnWriteArrayList<String>()
     @Volatile var transportState = "PLAYING"
     @Volatile var relTime = "00:00:10"
+    @Volatile var trackDuration = "00:01:00"
     /** How many Seek requests are still to be refused, as a TV that is still loading does. */
     @Volatile var seeksToRefuse = 0
+    @Volatile var onPlay: (() -> Unit)? = null
 
     private val socket = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
     val renderer = DlnaRenderer("Fake TV", "http://127.0.0.1:${socket.localPort}/control")
@@ -29,6 +32,7 @@ internal class FakeRenderer : AutoCloseable {
     }
 
     private fun answer(client: Socket) {
+        client.soTimeout = 1_000
         val input = BufferedInputStream(client.getInputStream())
         val header = StringBuilder()
         while (!header.endsWith("\r\n\r\n")) header.append(input.read().also { check(it >= 0) }.toChar())
@@ -42,7 +46,11 @@ internal class FakeRenderer : AutoCloseable {
         var status = "200 OK"
         var reply = ""
         when (action) {
-            "SetAVTransportURI" -> uris += Regex("<CurrentURI>(.*?)</CurrentURI>").find(request)!!.groupValues[1]
+            "SetAVTransportURI" -> {
+                uris += xmlUnescape(Regex("<CurrentURI>(.*?)</CurrentURI>", RegexOption.DOT_MATCHES_ALL).find(request)!!.groupValues[1])
+                metadata += xmlUnescape(Regex("<CurrentURIMetaData>(.*?)</CurrentURIMetaData>", RegexOption.DOT_MATCHES_ALL).find(request)?.groupValues?.get(1).orEmpty())
+            }
+            "Play" -> onPlay?.invoke()
             "Seek" -> {
                 seekTargets += Regex("<Target>(.*?)</Target>").find(request)!!.groupValues[1]
                 if (seeksToRefuse > 0) {
@@ -52,7 +60,7 @@ internal class FakeRenderer : AutoCloseable {
                 }
             }
             "GetTransportInfo" -> reply = "<CurrentTransportState>$transportState</CurrentTransportState>"
-            "GetPositionInfo" -> reply = "<TrackDuration>00:01:00</TrackDuration><RelTime>$relTime</RelTime>"
+            "GetPositionInfo" -> reply = "<TrackDuration>$trackDuration</TrackDuration><RelTime>$relTime</RelTime>"
         }
         val response = "<u:${action}Response xmlns:u=\"urn:schemas-upnp-org:service:AVTransport:1\">$reply</u:${action}Response>".toByteArray()
         val headers = "HTTP/1.1 $status\r\nContent-Type: text/xml\r\nContent-Length: ${response.size}\r\nConnection: close\r\n\r\n"
@@ -63,6 +71,13 @@ internal class FakeRenderer : AutoCloseable {
         socket.close()
         worker.join(1_000)
     }
+
+    private fun xmlUnescape(value: String) = value
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
 }
 
 /** A media server bound to localhost, serving the same bytes for any video. */

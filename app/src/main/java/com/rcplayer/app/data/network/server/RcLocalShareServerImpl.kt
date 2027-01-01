@@ -26,6 +26,17 @@ fun interface RangeStreamOpener {
     fun open(video: VideoItem, position: Long, length: Long): InputStream?
 }
 
+class CastSubtitle(
+    val extension: String,
+    val mimeType: String,
+    val bytes: ByteArray,
+)
+
+data class CastMediaUrls(
+    val videoUrl: String?,
+    val subtitleUrl: String?,
+)
+
 private fun VideoItem.file(): File? = when {
     uri.startsWith("file:") -> runCatching { File(URI(uri)) }.getOrNull()
     uri.startsWith("/") -> File(uri)
@@ -54,28 +65,50 @@ class RcLocalShareServerImpl(
         video: VideoItem,
         sizeResolver: (VideoItem) -> Long,
         rangeOpener: RangeStreamOpener,
-    ): String {
+    ): String = requireNotNull(startCastSession(video, sizeResolver, rangeOpener).videoUrl)
+
+    /** Starts a tokenized cast session for a local/network video and/or external subtitle sidecar. */
+    @Synchronized fun startCastSession(
+        video: VideoItem?,
+        sizeResolver: (VideoItem) -> Long,
+        rangeOpener: RangeStreamOpener,
+        subtitle: CastSubtitle? = null,
+    ): CastMediaUrls {
         stop()
-        val size = sizeResolver(video).takeIf { it > 0 }
-            ?: error("The file size is unavailable, so this TV cannot seek or stream it safely")
+        if (video == null && subtitle == null) return CastMediaUrls(null, null)
+        val size = video?.let {
+            sizeResolver(it).takeIf { len -> len > 0 }
+                ?: error("The file size is unavailable, so this TV cannot seek or stream it safely")
+        }
         val address = bindAddressOverride ?: if (app == null) InetAddress.getByName("127.0.0.1")
             else lanAddress() ?: error("No local Wi-Fi address available")
         val socket = try { ServerSocket(port, 32, address) } catch (_: BindException) { ServerSocket(0, 32, address) }
         val token = ByteArray(32).also(java.security.SecureRandom()::nextBytes)
             .joinToString("") { "%02x".format(it) }
-        val active = Session(socket, listOf(video), token, size, rangeOpener)
-        session = active
-        thread(name = "RC Player cast HTTP", isDaemon = true) { active.acceptClients() }
         val hostAddress = address.hostAddress ?: "127.0.0.1"
         val host = if (address is Inet6Address) "[${hostAddress.substringBefore('%')}]" else hostAddress
+        val baseUrl = "http://$host:${socket.localPort}/cast/$token"
+        val videoUrl = video?.let { "$baseUrl/video" }
+        val subtitleUrl = subtitle?.let { "$baseUrl/subtitle.${it.extension}" }
+        val active = Session(
+            socket = socket,
+            videos = listOfNotNull(video),
+            castToken = token,
+            castSize = size,
+            rangeOpener = rangeOpener.takeIf { video != null },
+            castSubtitle = subtitle,
+            castSubtitleUrl = subtitleUrl,
+        )
+        session = active
+        thread(name = "RC Player cast HTTP", isDaemon = true) { active.acceptClients() }
         state.value = LocalShareServerState(
             isRunning = true,
             shareUrl = "http://$host:${socket.localPort}",
             deviceName = "RC Player",
             port = socket.localPort,
-            sharedVideoCount = 1,
+            sharedVideoCount = if (video != null) 1 else 0,
         )
-        return "http://$host:${socket.localPort}/cast/$token/video"
+        return CastMediaUrls(videoUrl, subtitleUrl)
     }
 
     @Synchronized override fun start(videosProvider: () -> List<VideoItem>) {
@@ -150,6 +183,8 @@ class RcLocalShareServerImpl(
         val castToken: String? = null,
         val castSize: Long? = null,
         val rangeOpener: RangeStreamOpener? = null,
+        val castSubtitle: CastSubtitle? = null,
+        val castSubtitleUrl: String? = null,
     ) {
         private val clients = ConcurrentHashMap.newKeySet<Socket>()
         private val workers = ThreadPoolExecutor(0, 12, 30, TimeUnit.SECONDS, SynchronousQueue())
@@ -211,6 +246,11 @@ class RcLocalShareServerImpl(
                 val range = lines.firstOrNull { it.startsWith("Range:", true) }?.substringAfter(':')?.trim()
                 stream(out, video, head, range, session)
             }
+            session.castToken != null && session.castSubtitle != null &&
+                path == "/cast/${session.castToken}/subtitle.${session.castSubtitle.extension}" -> {
+                val range = lines.firstOrNull { it.startsWith("Range:", true) }?.substringAfter(':')?.trim()
+                serveBytes(out, session.castSubtitle.bytes, session.castSubtitle.mimeType, head, range)
+            }
             session.castToken != null -> out.headers("404 Not Found", 0)
             path == "/" -> out.document("text/html", html(videos), head)
             path == "/api/videos" -> out.document("application/json", json(videos), head)
@@ -253,7 +293,9 @@ class RcLocalShareServerImpl(
             ?: return out.headers("416 Range Not Satisfiable", 0, extra = "${accept}Content-Range: bytes */$size\r\n")
         val count = span.last - span.first + 1
         val status = if (range == null) "200 OK" else "206 Partial Content"
-        val extra = if (range == null) accept else "${accept}Content-Range: bytes ${span.first}-${span.last}/$size\r\n"
+        val captionHeader = session.castSubtitleUrl?.let { "CaptionInfo.sec: $it\r\n" }.orEmpty()
+        val extra = (if (range == null) accept else "${accept}Content-Range: bytes ${span.first}-${span.last}/$size\r\n") +
+            captionHeader
         if (head) return out.headers(status, count, mime, extra)
         session.rangeOpener?.let { opener ->
             val source = try { opener.open(video, span.first, count) }
@@ -291,6 +333,24 @@ class RcLocalShareServerImpl(
                 remaining -= read
             }
         }
+    }
+
+    private fun serveBytes(out: OutputStream, bytes: ByteArray, mime: String, head: Boolean, range: String?) {
+        val size = bytes.size.toLong()
+        val accept = "Accept-Ranges: bytes\r\n"
+        if (size == 0L) {
+            if (range != null) {
+                return out.headers("416 Range Not Satisfiable", 0, extra = "${accept}Content-Range: bytes */0\r\n")
+            }
+            return out.headers("200 OK", 0, mime, accept)
+        }
+        val span = if (range == null) 0L until size else parseRange(range, size)
+            ?: return out.headers("416 Range Not Satisfiable", 0, extra = "${accept}Content-Range: bytes */$size\r\n")
+        val count = span.last - span.first + 1
+        val status = if (range == null) "200 OK" else "206 Partial Content"
+        val extra = if (range == null) accept else "${accept}Content-Range: bytes ${span.first}-${span.last}/$size\r\n"
+        out.headers(status, count, mime, extra)
+        if (!head) out.write(bytes, span.first.toInt(), count.toInt())
     }
 
     private fun open(video: VideoItem) = runCatching { streamOpener.open(video) }.getOrNull()

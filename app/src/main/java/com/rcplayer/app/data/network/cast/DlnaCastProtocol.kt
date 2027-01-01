@@ -138,11 +138,46 @@ class DlnaSoapClient(
     }
 }
 
+internal data class DlnaSubtitleFormat(
+    val extension: String,
+    val mimeType: String,
+    val secType: String,
+)
+
+internal fun subtitleFormatFor(uriOrName: String, contentPreview: ByteArray? = null): DlnaSubtitleFormat {
+    val clean = uriOrName.substringBefore('?').substringBefore('#')
+    val ext = clean.substringAfterLast('.', "").lowercase()
+    val detected = when (ext) {
+        "vtt", "ass", "ssa", "srt" -> ext
+        else -> sniffSubtitleExtension(contentPreview) ?: "srt"
+    }
+    return when (detected) {
+        "vtt" -> DlnaSubtitleFormat("vtt", "text/vtt", "vtt")
+        "ass" -> DlnaSubtitleFormat("ass", "text/x-ssa", "ass")
+        "ssa" -> DlnaSubtitleFormat("ssa", "text/x-ssa", "ssa")
+        else -> DlnaSubtitleFormat("srt", "text/srt", "srt")
+    }
+}
+
+private fun sniffSubtitleExtension(bytes: ByteArray?): String? {
+    if (bytes == null || bytes.isEmpty()) return null
+    val sample = bytes.copyOfRange(0, minOf(bytes.size, 512))
+        .decodeToString()
+        .trimStart('\uFEFF', ' ', '\t', '\r', '\n')
+    return when {
+        sample.startsWith("WEBVTT", ignoreCase = true) -> "vtt"
+        sample.contains("[Script Info]", ignoreCase = true) -> "ass"
+        else -> null
+    }
+}
+
 internal fun buildDidlLite(video: VideoItem, uri: String, subtitleUrl: String? = null): String {
     val mime = videoMimeType(video.title)
     val subtitle = subtitleUrl?.takeIf { safeHttpUrl(it) != null }?.let { url ->
-        "<res protocolInfo=\"http-get:*:text/srt:*\">${xmlEscape(url)}</res>" +
-            "<sec:CaptionInfoEx sec:type=\"srt\">${xmlEscape(url)}</sec:CaptionInfoEx>"
+        val format = subtitleFormatFor(url)
+        "<res protocolInfo=\"http-get:*:${format.mimeType}:*\">${xmlEscape(url)}</res>" +
+            "<sec:CaptionInfoEx sec:type=\"${format.secType}\">${xmlEscape(url)}</sec:CaptionInfoEx>" +
+            "<sec:CaptionInfo sec:type=\"${format.secType}\">${xmlEscape(url)}</sec:CaptionInfo>"
     }.orEmpty()
     val duration = if (video.durationMs > 0) " duration=\"${formatUpnpTime(video.durationMs)}\"" else ""
     return """<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" xmlns:sec="http://www.sec.co.kr/" ><item id="0" parentID="0" restricted="1"><dc:title>${xmlEscape(video.title)}</dc:title><upnp:class>object.item.videoItem</upnp:class><res protocolInfo="http-get:*:$mime:*"$duration>${xmlEscape(uri)}</res>$subtitle</item></DIDL-Lite>"""

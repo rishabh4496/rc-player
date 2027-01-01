@@ -4,6 +4,7 @@ import com.rcplayer.app.core.model.MediaSourceType
 import com.rcplayer.app.core.model.VideoItem
 import java.io.ByteArrayInputStream
 import java.io.BufferedInputStream
+import java.io.File
 import java.net.InetAddress
 import java.net.HttpURLConnection
 import java.net.ServerSocket
@@ -91,6 +92,93 @@ class DlnaCastProtocolTest {
             server.stop()
             fakeRenderer.close()
             rendererWorker.join(1_000)
+        }
+    }
+
+    @Test fun buildDidlLiteIncludesFormatSpecificSubtitleMetadata() {
+        val video = VideoItem("1", "episode.mkv", "file:///unused", MediaSourceType.LOCAL, 60_000, 256)
+        val vtt = buildDidlLite(video, "http://127.0.0.1:8090/cast/abc/video", "http://127.0.0.1:8090/cast/abc/subtitle.vtt")
+        assertTrue(vtt.contains("protocolInfo=\"http-get:*:text/vtt:*\""))
+        assertTrue(vtt.contains("<sec:CaptionInfoEx sec:type=\"vtt\">http://127.0.0.1:8090/cast/abc/subtitle.vtt</sec:CaptionInfoEx>"))
+        assertTrue(vtt.contains("<sec:CaptionInfo sec:type=\"vtt\">http://127.0.0.1:8090/cast/abc/subtitle.vtt</sec:CaptionInfo>"))
+
+        val ass = buildDidlLite(video, "http://127.0.0.1:8090/cast/abc/video", "http://127.0.0.1:8090/cast/abc/subtitle.ass")
+        assertTrue(ass.contains("protocolInfo=\"http-get:*:text/x-ssa:*\""))
+        assertTrue(ass.contains("<sec:CaptionInfoEx sec:type=\"ass\">"))
+    }
+
+    @Test fun castMediaServerServesLocalSubtitleSidecarWithHeadRangeAndTokenIsolation() {
+        val mediaBytes = ByteArray(128) { it.toByte() }
+        val subtitleBytes = "WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nHello TV\n".toByteArray()
+        val tempSub = File.createTempFile("rc-cast-sub", ".tmp").apply {
+            writeBytes(subtitleBytes)
+            deleteOnExit()
+        }
+        val video = VideoItem("local-1", "movie.mp4", "file:///unused", MediaSourceType.LOCAL, 60_000, mediaBytes.size.toLong())
+        val server = CastMediaServer(port = 0, bindAddress = InetAddress.getByName("127.0.0.1")) { _, position, length ->
+            ByteArrayInputStream(mediaBytes.copyOfRange(position.toInt(), (position + length).toInt()))
+        }
+        try {
+            val urls = server.start(video, tempSub.toURI().toString())
+            assertNotNull(urls.videoUrl)
+            val subUrl = requireNotNull(urls.subtitleUrl)
+            assertTrue(URL(subUrl).path.matches(Regex("/cast/[a-f0-9]{64}/subtitle\\.vtt")))
+
+            val videoHead = (URL(urls.videoUrl).openConnection() as HttpURLConnection).apply { requestMethod = "HEAD" }
+            assertEquals(200, videoHead.responseCode)
+            assertEquals(subUrl, videoHead.getHeaderField("CaptionInfo.sec"))
+
+            val subHead = (URL(subUrl).openConnection() as HttpURLConnection).apply { requestMethod = "HEAD" }
+            assertEquals(200, subHead.responseCode)
+            assertEquals("text/vtt", subHead.contentType.substringBefore(';').trim())
+            assertEquals(subtitleBytes.size, subHead.contentLength)
+
+            val subGet = URL(subUrl).openConnection() as HttpURLConnection
+            assertEquals(200, subGet.responseCode)
+            assertArrayEquals(subtitleBytes, subGet.inputStream.use { it.readBytes() })
+
+            val subRange = (URL(subUrl).openConnection() as HttpURLConnection).apply {
+                setRequestProperty("Range", "bytes=0-5")
+            }
+            assertEquals(206, subRange.responseCode)
+            assertEquals("bytes 0-5/${subtitleBytes.size}", subRange.getHeaderField("Content-Range"))
+            assertArrayEquals("WEBVTT".toByteArray(), subRange.inputStream.use { it.readBytes() })
+
+            val badToken = URL(subUrl.replace(URL(subUrl).path, "/cast/${"0".repeat(64)}/subtitle.vtt"))
+                .openConnection() as HttpURLConnection
+            assertEquals(404, badToken.responseCode)
+        } finally {
+            server.stop()
+            tempSub.delete()
+        }
+    }
+
+    @Test fun castMediaServerServesSubtitleOnlyForDirectHttpVideoAndSkipsUnreadableSubtitles() {
+        val subtitleBytes = "1\n00:00:01,000 --> 00:00:02,000\nLine 1\n".toByteArray()
+        val video = VideoItem("remote-1", "movie.mp4", "http://192.168.1.20/movie.mp4", MediaSourceType.NETWORK, 60_000, 256)
+        val server = CastMediaServer(
+            port = 0,
+            bindAddress = InetAddress.getByName("127.0.0.1"),
+            streamOpener = { _, _, _ -> error("video should not be opened") },
+            subtitleOpener = { uri -> if (uri == "smb://share/movie.srt") ByteArrayInputStream(subtitleBytes) else null },
+        )
+        try {
+            val subOnly = server.start(video = null, subtitleUri = "smb://share/movie.srt", fallbackItem = video)
+            assertNull(subOnly.videoUrl)
+            val subUrl = requireNotNull(subOnly.subtitleUrl)
+            assertTrue(URL(subUrl).path.endsWith("/subtitle.srt"))
+            val getSub = URL(subUrl).openConnection() as HttpURLConnection
+            assertEquals(200, getSub.responseCode)
+            assertArrayEquals(subtitleBytes, getSub.inputStream.use { it.readBytes() })
+
+            val missingSub = server.start(
+                video = VideoItem("local-2", "local.mp4", "file:///unused", MediaSourceType.LOCAL, 60_000, 64),
+                subtitleUri = "file:///nonexistent/missing.srt",
+            )
+            assertNotNull(missingSub.videoUrl)
+            assertNull(missingSub.subtitleUrl)
+        } finally {
+            server.stop()
         }
     }
 }
