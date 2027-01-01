@@ -89,19 +89,38 @@ private class HttpFailure(val status: Int) : IOException(
     else "HTTP $status. Check the server address and folder path."
 )
 
-internal fun request(uri: URI, auth: String? = null, soap: String? = null): String {
+internal fun request(uri: URI, auth: String? = null, soap: String? = null): String = httpRequest(
+    uri,
+    headers = buildMap {
+        if (auth != null) put("Authorization", auth)
+        if (soap != null) {
+            put("Content-Type", "text/xml; charset=utf-8")
+            put("SOAPAction", "\"urn:schemas-upnp-org:service:ContentDirectory:1#Browse\"")
+        }
+    },
+    method = if (soap == null) "GET" else "POST",
+    body = soap?.toByteArray(),
+    allowRedirects = auth == null,
+)
+
+internal fun httpRequest(
+    uri: URI,
+    method: String = "GET",
+    headers: Map<String, String> = emptyMap(),
+    body: ByteArray? = null,
+    allowRedirects: Boolean = headers.isEmpty(),
+): String {
     val connection = uri.toURL().openConnection() as HttpURLConnection
     try {
         connection.connectTimeout = 8_000
         connection.readTimeout = 10_000
-        connection.instanceFollowRedirects = auth == null
-        if (auth != null) connection.setRequestProperty("Authorization", auth)
-        if (soap != null) {
-            connection.requestMethod = "POST"
-            connection.setRequestProperty("Content-Type", "text/xml; charset=utf-8")
-            connection.setRequestProperty("SOAPAction", "\"urn:schemas-upnp-org:service:ContentDirectory:1#Browse\"")
+        // Never forward a credential header across a redirect to another host.
+        connection.instanceFollowRedirects = allowRedirects
+        connection.requestMethod = method
+        headers.forEach(connection::setRequestProperty)
+        if (body != null) {
             connection.doOutput = true
-            connection.outputStream.use { it.write(soap.toByteArray()) }
+            connection.outputStream.use { it.write(body) }
         }
         val status = connection.responseCode
         if (status !in 200..299) throw HttpFailure(status)
@@ -203,7 +222,7 @@ private fun propfind(uri: URI, auth: String?): String = Socket().use { tcp ->
 }
 
 // Small JSON reader for the share manifest. Bound recursion for untrusted listings.
-private class JsonReader(private val text: String) {
+internal class JsonReader(private val text: String) {
     private var index = 0
     private fun peek(): Char {
         while (text.getOrNull(index)?.isWhitespace() == true) index++

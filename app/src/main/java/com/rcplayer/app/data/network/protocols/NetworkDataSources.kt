@@ -9,6 +9,7 @@ import com.rcplayer.app.core.model.NetworkHostProfile
 import com.rcplayer.app.core.model.NetworkProtocol
 import java.io.IOException
 import java.io.InputStream
+import java.net.URI
 
 private typealias ProfileResolver = (String) -> NetworkHostProfile?
 
@@ -133,11 +134,22 @@ internal class AuthHttpDataSource(
     private val http: DataSource,
 ) : DataSource by http {
     override fun open(dataSpec: DataSpec): Long {
-        val (profile, path) = profileResolver.resolve(dataSpec.uri, NetworkProtocol.WEBDAV, NetworkProtocol.HTTP)
-        val spec = dataSpec.buildUpon().setUri(profile.httpUri(path).toASCIIString())
-        profile.authorization()?.let { spec.setHttpRequestHeaders(dataSpec.httpRequestHeaders + ("Authorization" to it)) }
+        val (profile, path) = profileResolver.resolve(dataSpec.uri,
+            NetworkProtocol.WEBDAV, NetworkProtocol.HTTP, NetworkProtocol.JELLYFIN, NetworkProtocol.PLEX)
+        val target = mediaServerStreamUri(profile, path)
+        val headers = when (profile.protocol) {
+            NetworkProtocol.JELLYFIN, NetworkProtocol.PLEX -> providerHeaders(profile)
+            else -> profile.authorization()?.let { mapOf("Authorization" to it) }.orEmpty()
+        }
+        val spec = dataSpec.buildUpon().setUri(target.toASCIIString())
+        if (headers.isNotEmpty()) spec.setHttpRequestHeaders(dataSpec.httpRequestHeaders + headers)
         return http.open(spec.build())
     }
+}
+
+internal fun mediaServerStreamUri(profile: NetworkHostProfile, path: String): URI = when (profile.protocol) {
+    NetworkProtocol.JELLYFIN -> URI(profile.httpUri("/Videos/${encodePath(path)}/stream").toASCIIString() + "?static=true")
+    else -> profile.httpUri(path)
 }
 
 @UnstableApi

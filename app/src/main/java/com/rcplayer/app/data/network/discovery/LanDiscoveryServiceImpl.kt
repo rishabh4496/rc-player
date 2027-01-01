@@ -374,6 +374,8 @@ class LanDiscoveryServiceImpl(context: Context) : NetworkDiscoveryService {
                     NetworkProtocol.FTP -> "FTP Server"
                     NetworkProtocol.WEBDAV -> "WebDAV Server"
                     NetworkProtocol.HTTP -> "HTTP Media Server"
+                    NetworkProtocol.JELLYFIN -> "Jellyfin Media Server"
+                    NetworkProtocol.PLEX -> "Plex Media Server"
                 }
                 val quickFp = "mdns:${protocol.name.lowercase()}:" +
                     serviceName.lowercase().replace(Regex("\\s+"), "-")

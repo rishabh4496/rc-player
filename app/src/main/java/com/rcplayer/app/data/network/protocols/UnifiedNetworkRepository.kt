@@ -18,6 +18,8 @@ class UnifiedNetworkRepository(
     private val dlna: DlnaProtocolClient = DlnaProtocolClient(),
     private val ftp: FtpProtocolClient = FtpProtocolClient(),
     private val sftp: SftpProtocolClient = SftpProtocolClient(),
+    private val jellyfin: JellyfinProtocolClient = JellyfinProtocolClient(),
+    private val plex: PlexProtocolClient = PlexProtocolClient(),
     private val endpointResolver: HostEndpointResolver? = null,
     private val onProfileEndpointUpdated: (suspend (NetworkHostProfile) -> Unit)? = null,
 ) : NetworkBrowserRepository {
@@ -38,9 +40,16 @@ class UnifiedNetworkRepository(
         }
         DLNA -> dlna.listDirectory(profile, path)
         WEBDAV, HTTP, RC_SHARE -> http.listDirectory(profile, path)
+        JELLYFIN -> jellyfin.listDirectory(profile, path)
+        PLEX -> plex.listDirectory(profile, path)
         FTP -> ftp.listDirectory(profile, path)
         SFTP -> sftp.listDirectory(profile, path)
     }
+
+    override suspend fun prepareProfile(profile: NetworkHostProfile): Result<NetworkHostProfile> =
+        withEndpointFailover(profile) { candidate ->
+            if (candidate.protocol == JELLYFIN) jellyfin.prepareProfile(candidate) else Result.success(candidate)
+        }
 
     private suspend fun <T> withEndpointFailover(
         profile: NetworkHostProfile,
@@ -94,6 +103,7 @@ class UnifiedNetworkRepository(
             SFTP -> "rcsftp"
             WEBDAV -> "rchttp"
             HTTP -> if (profile.username.isNotBlank()) "rchttp" else null
+            JELLYFIN, PLEX -> "rchttp"
             else -> null
         }
         val uri = when {
@@ -126,10 +136,15 @@ internal fun NetworkHostProfile.remotePath(path: String) =
 private val videos = setOf("mp4", "mkv", "webm", "mov", "avi", "ts", "m2ts", "m4v", "3gp", "flv", "wmv")
 internal fun String.isVideo() = substringAfterLast('.', "").lowercase() in videos
 
-internal suspend fun browse(block: () -> List<NetworkEntry>): Result<List<NetworkEntry>> = withContext(Dispatchers.IO) {
+internal suspend fun browse(block: () -> List<NetworkEntry>): Result<List<NetworkEntry>> =
+    networkCall {
+        block().sortedWith(compareByDescending<NetworkEntry> { it.isDirectory }
+            .thenBy(String.CASE_INSENSITIVE_ORDER) { it.name })
+    }
+
+internal suspend fun <T> networkCall(block: () -> T): Result<T> = withContext(Dispatchers.IO) {
     try {
-        Result.success(block().sortedWith(compareByDescending<NetworkEntry> { it.isDirectory }
-            .thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }))
+        Result.success(block())
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {

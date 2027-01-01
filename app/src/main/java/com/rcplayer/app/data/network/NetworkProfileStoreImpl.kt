@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import com.rcplayer.app.core.contracts.NetworkProfileStore
 import com.rcplayer.app.core.model.FavoriteFolderBookmark
+import com.rcplayer.app.core.model.NetworkAuthMode
 import com.rcplayer.app.core.model.NetworkHostProfile
 import com.rcplayer.app.core.model.NetworkProtocol
 import com.rcplayer.app.core.model.SmbShareConfig
@@ -46,6 +47,7 @@ private const val FAVORITE_FOLDER_PATH = "favfolder:path:"
 private class Keys(id: String) {
     val order = longPreferencesKey(ORDER + id)
     val favorite = booleanPreferencesKey(FAVORITE + id)
+    val authMode = stringPreferencesKey("network:authMode:$id")
     val token = stringPreferencesKey("network:token:$id")
     val display = stringPreferencesKey("network:display:$id")
     val protocol = stringPreferencesKey("network:protocol:$id")
@@ -129,6 +131,9 @@ class NetworkProfileStoreImpl(
                 macAddress = prefs[keys.mac],
                 lastActiveHost = prefs[keys.lastActive],
                 isFavorite = prefs[keys.favorite] ?: false,
+                authMode = prefs[keys.authMode]?.let { stored ->
+                    NetworkAuthMode.entries.find { it.name == stored }
+                } ?: NetworkAuthMode.USER_PASSWORD,
             )
         }
     }
@@ -171,6 +176,7 @@ class NetworkProfileStoreImpl(
             }
             prefs[keys.token] = token
             prefs[keys.favorite] = profile.isFavorite
+            prefs[keys.authMode] = profile.authMode.name
             prefs[keys.display] = profile.displayName
             prefs[keys.protocol] = profile.protocol.name
             prefs[keys.host] = profile.host
@@ -214,6 +220,7 @@ class NetworkProfileStoreImpl(
             prefs.remove(keys.mac)
             prefs.remove(keys.lastActive)
             prefs.remove(keys.favorite)
+            prefs.remove(keys.authMode)
             val folderIds = prefs.asMap().entries
                 .filter { it.key.name.startsWith(FAVORITE_FOLDER_HOST_ID) && it.value == profileId }
                 .map { it.key.name.removePrefix(FAVORITE_FOLDER_HOST_ID) }

@@ -45,6 +45,23 @@ class UnifiedNetworkRoutingTest {
         }
     }
 
+    @Test fun jellyfinAndPlexPlaybackUrisKeepTokensOutOfRecents() {
+        val jellyfin = NetworkHostProfile("jf", "Jellyfin", NetworkProtocol.JELLYFIN, "media",
+            password = "jellyfin-secret", authMode = NetworkAuthMode.TOKEN)
+        val plex = NetworkHostProfile("plex", "Plex", NetworkProtocol.PLEX, "media",
+            password = "plex-secret", authMode = NetworkAuthMode.TOKEN)
+        val jellyfinItem = repository.toVideoItem(jellyfin,
+            NetworkEntry("movie", "Film", "movie-id", false, durationMs = 10))
+        val plexItem = repository.toVideoItem(plex,
+            NetworkEntry("movie", "Film", "/library/parts/part-id/file", false, durationMs = 10))
+
+        assertEquals("rchttp://jf/movie-id", jellyfinItem.uri)
+        assertEquals("rchttp://plex/library/parts/part-id/file", plexItem.uri)
+        assertFalse(jellyfinItem.uri.contains("jellyfin-secret"))
+        assertFalse(plexItem.uri.contains("plex-secret"))
+        assertEquals(Triple("rchttp", "plex", "library/parts/part-id/file"), parseProfileUri(plexItem.uri))
+    }
+
     @Test fun anonymousFtpSeeksBeforeRetrievingAndClosesControlConnection() {
         val loopback = InetAddress.getByName("127.0.0.1")
         ServerSocket(0, 1, loopback).use { control ->
