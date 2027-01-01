@@ -42,6 +42,12 @@ object VideoEffectPolicy {
     }
 
     fun needsRebuild(previous: VideoEffectPlan, next: VideoEffectPlan): Boolean = previous != next
+
+    /**
+     * Handing the player any effect list, even an empty one, sends every frame through a GPU pass.
+     * Plain playback therefore never hands it one.
+     */
+    fun needsGraph(graphAttached: Boolean, next: VideoEffectPlan): Boolean = graphAttached || next.hasEffects
 }
 
 /** Keep the NCNN pause visible until a different model or a playback retry can resume inference. */

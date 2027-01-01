@@ -1421,6 +1421,10 @@ class RcPlaybackEngine(
         }
 
         val generation = effectState.beginRebuild(plan)
+        if (!VideoEffectPolicy.needsGraph(videoEffectsPipelineInitialized, plan)) {
+            updateEnhancementState(hdrBlocked)
+            return
+        }
         val effects = buildVideoEffectChain(
             plan = plan,
             aiModel = activeModel,

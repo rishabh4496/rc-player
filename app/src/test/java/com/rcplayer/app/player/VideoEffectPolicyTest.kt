@@ -13,6 +13,13 @@ class VideoEffectPolicyTest {
         assertEquals(VideoEffectPlan(), plan)
     }
 
+    @Test fun plainPlaybackNeverAttachesTheEffectGraph() {
+        assertFalse(VideoEffectPolicy.needsGraph(graphAttached = false, next = VideoEffectPlan()))
+        assertTrue(VideoEffectPolicy.needsGraph(false, VideoEffectPlan(attachEnhance = true)))
+        // Once attached it has to be told that the effects are gone.
+        assertTrue(VideoEffectPolicy.needsGraph(true, VideoEffectPlan()))
+    }
+
     @Test fun dividerAloneDoesNotAttachAnEffect() {
         val plan = VideoEffectPolicy.resolve(HdrFormat.SDR, null, false, false, false, 0.5f)
         assertFalse(plan.hasEffects)
