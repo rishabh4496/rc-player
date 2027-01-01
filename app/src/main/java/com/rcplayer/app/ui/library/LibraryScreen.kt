@@ -566,7 +566,9 @@ private fun OpenLinkDialog(onDismiss: () -> Unit, onOpen: (String) -> Unit) {
                 value = text,
                 onValueChange = { text = it },
                 label = { Text("http or https link") },
-                supportingText = { Text("Direct video files only. Streaming playlists are not supported.") },
+                supportingText = {
+                    Text("Direct video files, HLS streams (.m3u8), or .m3u playlists of video links.")
+                },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )

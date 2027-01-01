@@ -7,6 +7,7 @@ Native Android video player built with **Kotlin**, **Jetpack Compose**, **Androi
 - **5-Tab Sleek Navigation Dock (`Home | Favorites | Network | Recent | Settings`):**
   - **Favorites Tab:** Dedicated home for starred local devices, pinned network folders, one-tap **Check IP** / **New Tab**, and compact **Share This Device on Wi-Fi** server.
   - **Decluttered Full-Screen Multi-Tab Network Browser:** Browser-style tab strip preserving independent folder trails, slim 1-line active host header, Material 3 `PullToRefreshBox`, and `ModalBottomSheet` **Scan Wi-Fi** discovery.
+- **Streaming Links & Playlists:** Open Link plays direct video URLs, HLS `.m3u8` streams (Media3 HLS), and `.m3u` playlists of same-server video links, queued in file order.
 - **Smart LAN Discovery + Dynamic IP Auto-Merge + Multi-IP Failover:**
   - Resolves real device names via **NetBIOS (`UDP 137` NBSTAT)**, **SMB2 `ServerGuid`**, **Android 14+ `NsdManager.registerServiceInfoCallback`**, **UPnP/DLNA `<friendlyName>` & `<UDN>`**, and **RC Share `/api/info`**.
   - Stores multiple IPs (`knownHosts`) per device profile, auto-merges DHCP IP changes preserving encrypted credentials (conflict-safe), and switches to the active IP automatically.

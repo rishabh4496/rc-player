@@ -441,6 +441,12 @@ class AppContainer(appContext: Context) {
         playlistManager.setQueue(listOf(VideoItem(id = uri, uri = uri, title = title, sourceType = sourceType)), 0)
     }
 
+    /** Queues the entries of a playlist opened from an http(s) link, in file order. Such links are remembered. */
+    fun queueExternalPlaylist(items: List<VideoItem>) {
+        unsavedItemId = null
+        playlistManager.setQueue(items, 0)
+    }
+
     fun startPlaybackFromQueue() {
         val queue = playlistManager.queueFlow.value
         val current = queue.currentItem ?: return

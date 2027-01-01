@@ -65,6 +65,7 @@ import com.rcplayer.app.player.ai.NcnnSuperResolutionGlEffect
 import com.rcplayer.app.player.ai.RawFrameCaptureGlEffect
 import com.rcplayer.app.player.ai.SharedRawFrameHolder
 import com.rcplayer.app.player.ai.ParsedMpvShader
+import com.rcplayer.app.platform.isHlsLink
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
@@ -1014,6 +1015,8 @@ class RcPlaybackEngine(
             MediaItem.Builder()
                 .setMediaId(item.id)
                 .setUri(item.uri)
+                // Links ending in .m3u8 are named as HLS so Media3 uses its HLS source.
+                .setMimeType(MimeTypes.APPLICATION_M3U8.takeIf { isHlsLink(item.uri) })
                 .setSubtitleConfigurations(listOfNotNull(item.subtitleUri?.let { subtitleConfiguration(it) }))
                 .build()
         }

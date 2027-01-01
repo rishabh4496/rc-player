@@ -44,6 +44,7 @@ import com.rcplayer.app.core.model.OrientationPreference
 import com.rcplayer.app.core.model.PlayerSettings
 import com.rcplayer.app.platform.ACTION_PIP_PLAY_PAUSE
 import com.rcplayer.app.platform.EXTRA_PIP_CONTROL_ACTION
+import com.rcplayer.app.platform.M3uLoadResult
 import com.rcplayer.app.platform.PipParamsState
 import com.rcplayer.app.platform.PipPlayOperation
 import com.rcplayer.app.platform.PipPlaybackCommand
@@ -52,6 +53,8 @@ import com.rcplayer.app.platform.RcShortcutsManager
 import com.rcplayer.app.platform.ScreenMode
 import com.rcplayer.app.platform.buildPipPlayPauseRemoteAction
 import com.rcplayer.app.platform.externalVideoSource
+import com.rcplayer.app.platform.isM3uPlaylistLink
+import com.rcplayer.app.platform.loadM3uPlaylist
 import com.rcplayer.app.platform.parsePipPlaybackCommand
 import com.rcplayer.app.platform.pipAspectRatio
 import com.rcplayer.app.platform.refreshModeFor
@@ -358,8 +361,15 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun openExternalVideo(uri: Uri) {
+        val webLink = uri.scheme.equals("http", ignoreCase = true) || uri.scheme.equals("https", ignoreCase = true)
+        if (webLink && isM3uPlaylistLink(uri.toString())) {
+            openExternalPlaylist(uri.toString())
+            return
+        }
         lifecycleScope.launch {
             val video = withContext(Dispatchers.IO) {
+                // A playlist file from another app would play as one broken video, so refuse it here.
+                if (displayName(uri).endsWith(".m3u", ignoreCase = true)) return@withContext null
                 val path = uri.path?.let {
                     if (uri.scheme == ContentResolver.SCHEME_FILE) File(it).canonicalPath else it
                 }
@@ -381,6 +391,26 @@ class MainActivity : ComponentActivity() {
             val (source, title, remember) = video
             container.queueExternalVideo(uri.toString(), title, source, remember)
             openPlayerRequest = true
+        }
+    }
+
+    /** Downloads a pasted .m3u link and queues its supported entries in file order. */
+    private fun openExternalPlaylist(link: String) {
+        lifecycleScope.launch {
+            when (val result = withContext(Dispatchers.IO) { loadM3uPlaylist(link) }) {
+                is M3uLoadResult.Failed -> Toast.makeText(this@MainActivity, result.message, Toast.LENGTH_LONG).show()
+                is M3uLoadResult.Loaded -> {
+                    if (result.skipped > 0) {
+                        Toast.makeText(
+                            this@MainActivity,
+                            "Skipped ${result.skipped} playlist entries RC Player can't open.",
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    }
+                    container.queueExternalPlaylist(result.items)
+                    openPlayerRequest = true
+                }
+            }
         }
     }
 
