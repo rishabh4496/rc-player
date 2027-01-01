@@ -12,6 +12,7 @@ import javax.net.ssl.SSLSocketFactory
 
 class WebDavHttpProtocolClient {
     suspend fun listDirectory(profile: NetworkHostProfile, path: String = "") = browse {
+        profile.requireSecureOrOptedIn()
         val directory = URI(profile.httpUri(path).toASCIIString().trimEnd('/') + "/")
         val auth = profile.authorization()
         when (profile.protocol) {
@@ -74,6 +75,23 @@ class WebDavHttpProtocolClient {
         }
     }
 }
+
+internal fun NetworkHostProfile.requireSecureOrOptedIn() {
+    if (protocol in CLEAR_HTTP_PROFILE_PROTOCOLS && !useHttps && !allowInsecureTransport) {
+        throw IOException(
+            "Unencrypted HTTP is disabled for this host. Enable 'Allow unencrypted connection' only " +
+                "after confirming this is safe, or use HTTPS."
+        )
+    }
+}
+
+private val CLEAR_HTTP_PROFILE_PROTOCOLS = setOf(
+    NetworkProtocol.WEBDAV,
+    NetworkProtocol.HTTP,
+    NetworkProtocol.RC_SHARE,
+    NetworkProtocol.JELLYFIN,
+    NetworkProtocol.PLEX,
+)
 
 internal fun NetworkHostProfile.httpUri(path: String) =
     URI(if (useHttps) "https" else "http", null, host, port, remotePath(path), null, null)

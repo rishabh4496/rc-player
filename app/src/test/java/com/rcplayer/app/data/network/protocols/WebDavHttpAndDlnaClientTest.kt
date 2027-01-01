@@ -15,7 +15,7 @@ class WebDavHttpAndDlnaClientTest {
     private val client = WebDavHttpProtocolClient()
 
     private fun profile(protocol: NetworkProtocol) =
-        NetworkHostProfile("id", "Test", protocol, "127.0.0.1", server.port)
+        NetworkHostProfile("id", "Test", protocol, "127.0.0.1", server.port, allowInsecureTransport = true)
 
     @After fun stop() = server.stop()
 
@@ -56,6 +56,14 @@ class WebDavHttpAndDlnaClientTest {
             assertEquals(listOf("TV shows", "a+b c.mp4"), entries.map { it.name })
             assertEquals("$root/films/a+b%20c.mp4", entries.last().streamUri)
         }
+    }
+
+    @Test fun plainHttpProfileIsRejectedBeforeListingWithoutExplicitOptIn() = runBlocking {
+        val profile = profile(NetworkProtocol.HTTP).copy(allowInsecureTransport = false)
+
+        val error = client.listDirectory(profile).exceptionOrNull()
+
+        assertTrue(error?.message.orEmpty().contains("Unencrypted HTTP is disabled"))
     }
 
     @Test fun shareResolvesRelativeStreamsAndJsonEscapes() = runBlocking {
@@ -157,7 +165,7 @@ class JellyfinPlexProtocolClientTest {
         val client = JellyfinProtocolClient()
         val initial = NetworkHostProfile("jf", "Jellyfin", NetworkProtocol.JELLYFIN,
             "127.0.0.1", server.port, username = "alice", password = "password",
-            authMode = NetworkAuthMode.USER_PASSWORD)
+            authMode = NetworkAuthMode.USER_PASSWORD, allowInsecureTransport = true)
         val signedIn = client.prepareProfile(initial).getOrThrow()
         // One device id per saved server, or signing in on a second phone signs the first one out.
         assertTrue("DeviceId=\"rc-player-jf\"" in signInHeader)
@@ -189,7 +197,8 @@ class JellyfinPlexProtocolClientTest {
         serveLibraries("api-key", "owner")
 
         val profile = NetworkHostProfile("jf", "Jellyfin", NetworkProtocol.JELLYFIN,
-            "127.0.0.1", server.port, password = "api-key", authMode = NetworkAuthMode.TOKEN)
+            "127.0.0.1", server.port, password = "api-key", authMode = NetworkAuthMode.TOKEN,
+            allowInsecureTransport = true)
 
         val libraries = JellyfinProtocolClient().listDirectory(profile).getOrThrow()
         assertEquals(listOf("library-1"), libraries.map { it.fullPath })
@@ -229,7 +238,8 @@ class JellyfinPlexProtocolClientTest {
 
         val client = PlexProtocolClient()
         val profile = NetworkHostProfile("plex", "Plex", NetworkProtocol.PLEX,
-            "127.0.0.1", server.port, password = "plex-secret", authMode = NetworkAuthMode.TOKEN)
+            "127.0.0.1", server.port, password = "plex-secret", authMode = NetworkAuthMode.TOKEN,
+            allowInsecureTransport = true)
         val roots = client.listDirectory(profile).getOrThrow()
         assertEquals("plex-secret", providerHeaders(profile)["X-Plex-Token"])
         assertEquals(listOf("Movies", "Series"), roots.map { it.name })

@@ -35,13 +35,17 @@ class UnifiedNetworkRoutingTest {
     }
 
     @Test fun publicStreamsStayDirect() {
-        for (protocol in listOf(NetworkProtocol.DLNA, NetworkProtocol.HTTP, NetworkProtocol.RC_SHARE)) {
+        val dlna = repository.toVideoItem(NetworkHostProfile("id", "Test", NetworkProtocol.DLNA, "host"), entry)
+        assertEquals(entry.streamUri, dlna.uri)
+        assertNull(parseProfileUri(dlna.uri))
+
+        for (protocol in listOf(NetworkProtocol.HTTP, NetworkProtocol.RC_SHARE)) {
             val host = NetworkHostProfile("id", "Test", protocol, "host")
             val item = repository.toVideoItem(host, entry)
-            assertEquals(entry.streamUri, item.uri)
+            assertEquals("rchttp://id/TV%20shows/a%2B%23%25%3F.mp4", item.uri)
             assertEquals(MediaSourceType.NETWORK, item.sourceType)
             assertEquals("id", item.smbShareId)
-            assertNull(parseProfileUri(item.uri))
+            assertEquals(Triple("rchttp", "id", "TV shows/a+#%?.mp4"), parseProfileUri(item.uri))
         }
     }
 
@@ -49,12 +53,10 @@ class UnifiedNetworkRoutingTest {
         val withSidecar = entry.copy(sidecarPath = "TV shows/a+#%?.srt")
         for ((protocol, prefix) in mapOf(
             NetworkProtocol.SMB to "smb://id/", NetworkProtocol.SFTP to "rcsftp://id/",
-            NetworkProtocol.HTTP to "http://host:80/",
+            NetworkProtocol.HTTP to "rchttp://id/",
         )) {
             val host = NetworkHostProfile("id", "Test", protocol, "host", port = 80)
-            assertEquals(prefix + "TV%20shows/a%2B%23%25%3F.srt".let {
-                if (protocol == NetworkProtocol.HTTP) "TV%20shows/a+%23%25%3F.srt" else it
-            }, repository.toVideoItem(host, withSidecar).subtitleUri)
+            assertEquals(prefix + "TV%20shows/a%2B%23%25%3F.srt", repository.toVideoItem(host, withSidecar).subtitleUri)
             assertNull(repository.toVideoItem(host, entry).subtitleUri)
         }
     }
@@ -112,7 +114,8 @@ class UnifiedNetworkRoutingTest {
                         seen
                     }
                 }
-                val profile = NetworkHostProfile("id", "Test", NetworkProtocol.FTP, "127.0.0.1", control.localPort)
+                val profile = NetworkHostProfile("id", "Test", NetworkProtocol.FTP, "127.0.0.1", control.localPort,
+                    allowInsecureTransport = true)
                 FtpConnection().use { ftp ->
                     ftp.connect(profile)
                     ftp.retrieve("/films/a.mp4", 3).use { assertEquals("def", it.reader().readText()) }

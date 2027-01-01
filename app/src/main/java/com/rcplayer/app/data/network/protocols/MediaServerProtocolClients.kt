@@ -11,6 +11,7 @@ import java.net.URLEncoder
 class JellyfinProtocolClient {
     suspend fun prepareProfile(profile: NetworkHostProfile): Result<NetworkHostProfile> = networkCall {
         require(profile.protocol == NetworkProtocol.JELLYFIN)
+        profile.requireSecureOrOptedIn()
         if (profile.authMode == NetworkAuthMode.TOKEN) {
             require(profile.password.isNotBlank()) { "Enter a Jellyfin access token or API key." }
             profile
@@ -37,6 +38,7 @@ class JellyfinProtocolClient {
 
     suspend fun listDirectory(profile: NetworkHostProfile, path: String = ""): Result<List<NetworkEntry>> = browse {
         require(profile.protocol == NetworkProtocol.JELLYFIN)
+        profile.requireSecureOrOptedIn()
         val headers = jellyfinHeaders(profile)
         val userId = jellyfinUserId(profile, headers)
         val uri = if (path.isBlank()) {
@@ -102,6 +104,7 @@ class JellyfinProtocolClient {
 class PlexProtocolClient {
     suspend fun listDirectory(profile: NetworkHostProfile, path: String = ""): Result<List<NetworkEntry>> = browse {
         require(profile.protocol == NetworkProtocol.PLEX)
+        profile.requireSecureOrOptedIn()
         require(profile.password.isNotBlank()) { "Enter the Plex X-Plex-Token." }
         val headers = plexHeaders(profile)
         val requestPath = path.ifBlank { "/library/sections" }

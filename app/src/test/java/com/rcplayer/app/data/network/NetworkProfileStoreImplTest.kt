@@ -133,6 +133,20 @@ class NetworkProfileStoreImplTest {
         assertEquals(profile, NetworkProfileStoreImpl(persistence).profilesFlow.first().single())
     }
 
+    @Test fun transportConsentAndSshHostKeyPinPersistAndAreRemovedOnDelete() = runBlocking {
+        val profile = profiles.first().copy(
+            allowInsecureTransport = true,
+            trustedSshHostKeyFingerprint = "SHA256:trusted-key",
+        )
+        store.saveProfile(profile)
+
+        assertEquals(profile, NetworkProfileStoreImpl(persistence).profilesFlow.first().single())
+        store.deleteProfile(profile.id)
+        val keys = persistence.data.first().asMap().keys.map { it.name }
+        assertFalse("network:allowInsecureTransport:${profile.id}" in keys)
+        assertFalse("network:sshHostKeyFingerprint:${profile.id}" in keys)
+    }
+
     @Test fun legacySmbFavoriteToggleSurvivesReopening() = runBlocking {
         val legacy = profiles.first().copy(isFavorite = false)
         val legacyStore = NetworkProfileStoreImpl(persistence, flowOf(listOf(legacy.toSmbShareConfig())))

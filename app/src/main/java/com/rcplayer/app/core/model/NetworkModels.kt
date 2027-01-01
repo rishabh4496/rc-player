@@ -39,6 +39,8 @@ data class NetworkHostProfile(
     val lastActiveHost: String? = null,
     val isFavorite: Boolean = false,
     val authMode: NetworkAuthMode = NetworkAuthMode.USER_PASSWORD,
+    val allowInsecureTransport: Boolean = false,
+    val trustedSshHostKeyFingerprint: String? = null,
 ) {
     fun allCandidateHosts(): List<String> = buildList {
         lastActiveHost?.trim()?.takeIf { it.isNotEmpty() }?.let(::add)

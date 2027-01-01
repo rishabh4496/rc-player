@@ -344,9 +344,8 @@ fun NetworkHubScreen(
                         Box(Modifier.padding(horizontal = horizontalPad, vertical = 6.dp)) {
                             NetworkErrorCard(
                                 message = message,
-                                supportsCredentials = active.protocol.supportsCredentials,
                                 onRetry = viewModel::refreshCurrentDirectory,
-                                onEditLogin = { showEditor(active, edit = true, login = true) },
+                                onEditHost = { showEditor(active, edit = true) },
                             )
                         }
                     }
@@ -794,9 +793,8 @@ private fun NetworkEntryDetail(entry: NetworkEntry, viewMode: BrowserViewMode) {
 @Composable
 private fun NetworkErrorCard(
     message: String,
-    supportsCredentials: Boolean,
     onRetry: () -> Unit,
-    onEditLogin: () -> Unit,
+    onEditHost: () -> Unit,
 ) {
     val p = RcTheme.palette
     MediaCard {
@@ -808,13 +806,11 @@ private fun NetworkErrorCard(
             ) {
                 Text("Retry", color = p.accent, fontWeight = FontWeight.Bold)
             }
-            if (supportsCredentials) {
-                TextButton(
-                    onClick = onEditLogin,
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) {
-                    Text("Edit login", color = p.accent, fontWeight = FontWeight.SemiBold)
-                }
+            TextButton(
+                onClick = onEditHost,
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) {
+                Text("Edit host", color = p.accent, fontWeight = FontWeight.SemiBold)
             }
         }
     }
@@ -1454,6 +1450,10 @@ internal fun HostEditor(
     var share by rememberSaveable { mutableStateOf(initial?.shareName.orEmpty()) }
     var path by rememberSaveable { mutableStateOf(initial?.basePath.orEmpty()) }
     var https by rememberSaveable { mutableStateOf(initial?.useHttps ?: false) }
+    var allowInsecureTransport by rememberSaveable { mutableStateOf(initial?.allowInsecureTransport ?: false) }
+    var trustedSshHostKeyFingerprint by rememberSaveable {
+        mutableStateOf(initial?.trustedSshHostKeyFingerprint.orEmpty())
+    }
     var username by remember { mutableStateOf(initial?.username.orEmpty()) }
     var password by remember { mutableStateOf(initial?.password.orEmpty()) }
     var domain by remember { mutableStateOf(initial?.domain.orEmpty()) }
@@ -1477,8 +1477,16 @@ internal fun HostEditor(
         else savedProfiles.filter { it.id != id && it.protocol == protocol }
     }
     val web = protocol in setOf(
-        NetworkProtocol.WEBDAV, NetworkProtocol.HTTP, NetworkProtocol.JELLYFIN, NetworkProtocol.PLEX,
+        NetworkProtocol.WEBDAV, NetworkProtocol.HTTP, NetworkProtocol.RC_SHARE,
+        NetworkProtocol.JELLYFIN, NetworkProtocol.PLEX,
     )
+    val supportsTls = web || protocol == NetworkProtocol.FTP
+    val plainTransportSelected = when (protocol) {
+        NetworkProtocol.FTP -> !https
+        NetworkProtocol.WEBDAV, NetworkProtocol.HTTP, NetworkProtocol.RC_SHARE,
+        NetworkProtocol.JELLYFIN, NetworkProtocol.PLEX -> !https
+        else -> false
+    }
     val smb = protocol.requiresShareName
     val credentials = protocol.supportsCredentials
     val valid = host.isNotBlank() && (port.toIntOrNull() ?: 0) in 1..65535
@@ -1519,6 +1527,7 @@ internal fun HostEditor(
                                     if (protocol != option) {
                                         protocol = option
                                         port = option.defaultPort.toString()
+                                        allowInsecureTransport = false
                                         authMode = if (option == NetworkProtocol.PLEX) NetworkAuthMode.TOKEN
                                             else NetworkAuthMode.USER_PASSWORD
                                     }
@@ -1538,12 +1547,46 @@ internal fun HostEditor(
                     if (smb) HostField("Share (optional, blank lists all)", share) { share = it }
                     if (credentials && !smb) HostField("Base Path", path) { path = it }
                     if (protocol == NetworkProtocol.DLNA) HostField("Control URL", control, KeyboardType.Uri) { control = it }
-                    if (web) Row(
+                    if (supportsTls) Row(
                         modifier = Modifier.heightIn(min = 48.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text("HTTPS", Modifier.weight(1f), color = p.textPrimary)
+                        Text(if (protocol == NetworkProtocol.FTP) "Use FTPS" else "Use HTTPS", Modifier.weight(1f), color = p.textPrimary)
                         HubSwitch(https) { https = it }
+                    }
+                    if (plainTransportSelected) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    if (protocol == NetworkProtocol.FTP) "Allow plaintext FTP" else "Allow unencrypted HTTP",
+                                    color = p.textPrimary,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                                Text(
+                                    "The server can read credentials and media on this network.",
+                                    color = p.textMuted,
+                                    fontSize = 11.sp,
+                                )
+                            }
+                            HubSwitch(allowInsecureTransport) { allowInsecureTransport = it }
+                        }
+                    }
+                    if (protocol == NetworkProtocol.SFTP) {
+                        HostField(
+                            "Trusted SSH SHA-256 fingerprint",
+                            trustedSshHostKeyFingerprint,
+                        ) { trustedSshHostKeyFingerprint = it }
+                        Text(
+                            "A new or changed SSH key is rejected. The first failed connection shows its fingerprint; verify it with the server administrator before entering it here.",
+                            color = p.textMuted,
+                            fontSize = 11.sp,
+                        )
                     }
                 }
                 if (credentials) {
@@ -1763,7 +1806,7 @@ internal fun HostEditor(
                                     username = if (credentials) username.trim() else "",
                                     password = if (credentials) password else "",
                                     domain = if (smb) domain.trim() else "",
-                                    useHttps = web && https,
+                                    useHttps = supportsTls && https,
                                     controlUrl = control.trim().takeIf { protocol == NetworkProtocol.DLNA && it.isNotEmpty() },
                                     knownHosts = mergedKnown,
                                     deviceFingerprint = initial?.deviceFingerprint,
@@ -1772,6 +1815,9 @@ internal fun HostEditor(
                                     lastActiveHost = primaryHost,
                                     isFavorite = initial?.isFavorite ?: false,
                                     authMode = authMode,
+                                    allowInsecureTransport = allowInsecureTransport,
+                                    trustedSshHostKeyFingerprint = trustedSshHostKeyFingerprint.trim()
+                                        .takeIf(String::isNotEmpty),
                                 ),
                             )
                         },

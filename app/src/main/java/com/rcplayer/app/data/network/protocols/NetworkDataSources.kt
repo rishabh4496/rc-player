@@ -135,7 +135,9 @@ internal class AuthHttpDataSource(
 ) : DataSource by http {
     override fun open(dataSpec: DataSpec): Long {
         val (profile, path) = profileResolver.resolve(dataSpec.uri,
-            NetworkProtocol.WEBDAV, NetworkProtocol.HTTP, NetworkProtocol.JELLYFIN, NetworkProtocol.PLEX)
+            NetworkProtocol.WEBDAV, NetworkProtocol.HTTP, NetworkProtocol.RC_SHARE,
+            NetworkProtocol.JELLYFIN, NetworkProtocol.PLEX)
+        profile.requireSecureOrOptedIn()
         val target = mediaServerStreamUri(profile, path)
         val headers = when (profile.protocol) {
             NetworkProtocol.JELLYFIN, NetworkProtocol.PLEX -> providerHeaders(profile)

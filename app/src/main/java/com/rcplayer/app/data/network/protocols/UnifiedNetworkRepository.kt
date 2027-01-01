@@ -102,9 +102,7 @@ class UnifiedNetworkRepository(
         val scheme = when (profile.protocol) {
             FTP -> "rcftp"
             SFTP -> "rcsftp"
-            WEBDAV -> "rchttp"
-            HTTP -> if (profile.username.isNotBlank()) "rchttp" else null
-            JELLYFIN, PLEX -> "rchttp"
+            WEBDAV, HTTP, RC_SHARE, JELLYFIN, PLEX -> "rchttp"
             else -> null
         }
         fun uriFor(path: String, streamUri: String? = null) = when {
