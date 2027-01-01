@@ -68,14 +68,14 @@ internal class FtpConnection : Closeable {
             controlEncoding = "UTF-8"
             dataTimeout = java.time.Duration.ofSeconds(10)
             connect(profile.host, profile.port)
+            if (!login(profile.username.ifBlank { "anonymous" }, profile.password)) {
+                throw IOException("FTP authentication failed. Check username and password.")
+            }
             if (this is FTPSClient) {
                 execPBSZ(0)
                 if (replyCode >= 400) throw IOException("FTPS server refused protected data-channel setup.")
                 execPROT("P")
                 if (replyCode >= 400) throw IOException("FTPS server refused protected data-channel setup.")
-            }
-            if (!login(profile.username.ifBlank { "anonymous" }, profile.password)) {
-                throw IOException("FTP authentication failed. Check username and password.")
             }
             enterLocalPassiveMode()
             if (!setFileType(FTP.BINARY_FILE_TYPE)) throw IOException("FTP server refused binary transfer.")

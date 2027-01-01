@@ -85,6 +85,7 @@ class MainActivity : ComponentActivity() {
     private var shortcutTargetState by mutableStateOf<String?>(null)
     private var shortcutHostIdState by mutableStateOf<String?>(null)
     private var openPlayerRequest by mutableStateOf(false)
+    private var latestExternalOpenRequest = 0L
 
     private val pipActionReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent?) {
@@ -361,9 +362,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun openExternalVideo(uri: Uri) {
+        val requestId = ++latestExternalOpenRequest
         val webLink = uri.scheme.equals("http", ignoreCase = true) || uri.scheme.equals("https", ignoreCase = true)
         if (webLink && isM3uPlaylistLink(uri.toString())) {
-            openExternalPlaylist(uri.toString())
+            openExternalPlaylist(uri.toString(), requestId)
             return
         }
         lifecycleScope.launch {
@@ -384,6 +386,7 @@ class MainActivity : ComponentActivity() {
                     Triple(source, displayName(uri), remember)
                 }
             }
+            if (requestId != latestExternalOpenRequest) return@launch
             if (video == null) {
                 Toast.makeText(this@MainActivity, "RC Player can't open this video.", Toast.LENGTH_LONG).show()
                 return@launch
@@ -395,9 +398,11 @@ class MainActivity : ComponentActivity() {
     }
 
     /** Downloads a pasted .m3u link and queues its supported entries in file order. */
-    private fun openExternalPlaylist(link: String) {
+    private fun openExternalPlaylist(link: String, requestId: Long) {
         lifecycleScope.launch {
-            when (val result = withContext(Dispatchers.IO) { loadM3uPlaylist(link) }) {
+            val result = withContext(Dispatchers.IO) { loadM3uPlaylist(link) }
+            if (requestId != latestExternalOpenRequest) return@launch
+            when (result) {
                 is M3uLoadResult.Failed -> Toast.makeText(this@MainActivity, result.message, Toast.LENGTH_LONG).show()
                 is M3uLoadResult.Loaded -> {
                     if (result.skipped > 0) {

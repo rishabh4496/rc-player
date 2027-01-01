@@ -78,6 +78,9 @@ class PlaylistFetchTest {
             mapOf(
                 "/list.m3u" to Reply(200, "#EXTM3U\n#EXTINF:-1,First\nzeta.mp4\nalpha.mp4\n\nmid.mkv\nnotes.txt\n"),
                 "/same-origin.m3u" to Reply(302, location = "/list.m3u"),
+                "/redirect/start.m3u" to Reply(302, location = "/nested/next.m3u"),
+                "/nested/next.m3u" to Reply(302, location = "final/list.m3u"),
+                "/nested/final/list.m3u" to Reply(200, "#EXTM3U\nmovie.mp4\n"),
                 "/elsewhere.m3u" to Reply(302, location = "$elsewhereRoot/list.m3u"),
                 "/cross-entries.m3u" to Reply(200, "$elsewhereRoot/list.m3u\n"),
                 "/missing.m3u" to Reply(404, "gone"),
@@ -106,6 +109,12 @@ class PlaylistFetchTest {
     fun followsRedirectsThatStayOnTheSameOrigin() {
         val result = loadM3uPlaylist("$root/same-origin.m3u") as M3uLoadResult.Loaded
         assertEquals(3, result.items.size)
+    }
+
+    @Test
+    fun resolvesChainedRelativeRedirectsFromTheCurrentPlaylistUrl() {
+        val result = loadM3uPlaylist("$root/redirect/start.m3u") as M3uLoadResult.Loaded
+        assertEquals(listOf("$root/nested/final/movie.mp4"), result.items.map { it.uri })
     }
 
     @Test

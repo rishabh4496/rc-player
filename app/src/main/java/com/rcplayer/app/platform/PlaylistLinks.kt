@@ -173,8 +173,8 @@ private fun encodeReference(raw: String): String? {
 private fun isHex(char: Char): Boolean = char in '0'..'9' || char in 'a'..'f' || char in 'A'..'F'
 
 /** The only redirect target the playlist fetch follows: a same-origin web URI without credentials. */
-private fun resolveSameOriginRedirect(origin: URI, location: String): URI? =
-    resolveReference(origin, location)?.takeIf { isWebUri(it) && it.userInfo == null && sameOrigin(origin, it) }
+private fun resolveSameOriginRedirect(origin: URI, current: URI, location: String): URI? =
+    resolveReference(current, location)?.takeIf { isWebUri(it) && it.userInfo == null && sameOrigin(origin, it) }
 
 private class PlaylistFetchException(override val message: String) : IOException(message)
 
@@ -192,7 +192,7 @@ private fun fetchPlaylistText(playlist: URI): Pair<URI, String> {
                 HttpURLConnection.HTTP_OK -> return current to connection.inputStream.use(::readPlaylistText)
                 in 300..399 -> {
                     current = connection.getHeaderField("Location")
-                        ?.let { resolveSameOriginRedirect(playlist, it) }
+                        ?.let { resolveSameOriginRedirect(playlist, current, it) }
                         ?: throw PlaylistFetchException(
                             "The playlist redirects to another server, which RC Player doesn't follow.",
                         )
