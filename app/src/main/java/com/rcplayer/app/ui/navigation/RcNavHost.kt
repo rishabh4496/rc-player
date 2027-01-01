@@ -1,5 +1,6 @@
 package com.rcplayer.app.ui.navigation
 
+import com.rcplayer.app.ui.components.RcRevealScrim
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.movableContentOf
 import androidx.activity.compose.BackHandler
@@ -17,6 +18,7 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -36,9 +38,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.IntOffset
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.exoplayer.ExoPlayer
+import kotlin.math.abs
 import com.rcplayer.app.core.contracts.RcTheme
 import com.rcplayer.app.core.contracts.RcNavStyle
 import com.rcplayer.app.core.contracts.RcTransition
@@ -83,6 +87,7 @@ fun RcNavHost(
     openPlayerRequest: Boolean = false,
     onPlayerRequestConsumed: () -> Unit = {},
     onStartPlayback: () -> Unit,
+    onStopPlayback: () -> Unit = {},
     onRequestToggleOrientation: () -> Unit,
     onPlayerVisibilityChanged: (Boolean) -> Unit,
     initialShortcutTarget: String? = null,
@@ -157,28 +162,34 @@ fun RcNavHost(
         }
     }
     val closePlayer: () -> Unit = {
-        playerViewModel.stopSpeedBoost()
+        // The container saves the resume position, so it must run before anything clears the item.
+        onStopPlayback()
+        playerViewModel.stopPlayback()
         showPlayer = false
         onPlayerVisibilityChanged(false)
     }
 
     if (showPlayer) {
         BackHandler { closePlayer() }
-        PlayerScreen(
-            viewModel = playerViewModel,
-            exoPlayer = exoPlayer,
-            onBack = closePlayer,
-            onOpenSettingsLab = {
-                returnToPlayerFromSettings = true
-                showPlayer = false
-                onPlayerVisibilityChanged(false)
-                selectedTab = RcDestination.LAB
-            },
-            onRequestToggleOrientation = onRequestToggleOrientation,
-            onEnterPip = onEnterPip,
-            onPickExternalSubtitle = onPickExternalSubtitle,
-            modifier = modifier,
-        )
+        Box(modifier.fillMaxSize()) {
+            PlayerScreen(
+                viewModel = playerViewModel,
+                exoPlayer = exoPlayer,
+                onBack = closePlayer,
+                onOpenSettingsLab = {
+                    playerViewModel.pausePlayback()
+                    returnToPlayerFromSettings = true
+                    showPlayer = false
+                    onPlayerVisibilityChanged(false)
+                    selectedTab = RcDestination.LAB
+                },
+                onRequestToggleOrientation = onRequestToggleOrientation,
+                onEnterPip = onEnterPip,
+                onPickExternalSubtitle = onPickExternalSubtitle,
+                modifier = Modifier.fillMaxSize(),
+            )
+            RcRevealScrim()
+        }
         return
     }
 
@@ -253,10 +264,18 @@ fun RcNavHost(
         }
     }
     val style = RcTheme.style
+    val selectTab: (RcDestination) -> Unit = {
+        returnToPlayerFromSettings = false
+        selectedTab = it
+    }
     val animatedTabContent: @Composable (Modifier) -> Unit = { contentModifier ->
         AnimatedContent(
             targetState = selectedTab,
-            modifier = contentModifier,
+            modifier = contentModifier.swipeBetweenCategories(
+                selected = selectedTab,
+                enabled = !showPlayer,
+                onSelect = selectTab,
+            ),
             transitionSpec = {
                 tabTransition(
                     style.transition,
@@ -275,10 +294,6 @@ fun RcNavHost(
     val canvasModifier = modifier
         .fillMaxSize()
         .rcBackdrop()
-    val selectTab: (RcDestination) -> Unit = {
-        returnToPlayerFromSettings = false
-        selectedTab = it
-    }
 
     if (style.nav == RcNavStyle.TOP_TABS) {
         Column(canvasModifier.windowInsetsPadding(WindowInsets.safeDrawing)) {
@@ -319,6 +334,29 @@ fun RcNavHost(
                 movableTabContent(Modifier.fillMaxSize())
             }
             RcBottomNavBar(selected = selectedTab, onSelect = selectTab)
+        }
+    }
+}
+
+private fun Modifier.swipeBetweenCategories(
+    selected: RcDestination,
+    enabled: Boolean,
+    onSelect: (RcDestination) -> Unit,
+) = pointerInput(selected, enabled) {
+    if (!enabled) return@pointerInput
+    val destinations = RcDestination.entries
+    var dragDistance = 0f
+    var selectedBySwipe = false
+    detectHorizontalDragGestures { change, delta ->
+        if (!selectedBySwipe) {
+            dragDistance += delta
+            if (abs(dragDistance) >= size.width * 0.18f) {
+                val currentIndex = destinations.indexOf(selected)
+                val step = if (dragDistance < 0f) 1 else -1
+                val nextIndex = (currentIndex + step).coerceIn(0, destinations.lastIndex)
+                if (nextIndex != currentIndex) onSelect(destinations[nextIndex])
+                selectedBySwipe = true
+            }
         }
     }
 }

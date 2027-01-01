@@ -1,0 +1,3 @@
+# Compile the app's own code ahead of time, so first launch and first scroll are not interpreted.
+HSPLcom/rcplayer/app/**->**(**)**
+Lcom/rcplayer/app/**;

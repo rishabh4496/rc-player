@@ -1,5 +1,14 @@
 package com.rcplayer.app.ui.library
 
+import com.rcplayer.app.ui.components.rememberRcRichMotion
+import com.rcplayer.app.ui.components.rememberRcEntrance
+import com.rcplayer.app.ui.components.rcTilt3d
+import com.rcplayer.app.ui.components.rcSheenOnce
+import com.rcplayer.app.ui.components.rcEnter
+import com.rcplayer.app.ui.components.RcEntrance
+import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.ui.platform.LocalConfiguration
 import com.rcplayer.app.ui.components.iconColumns
 import com.rcplayer.app.ui.components.RcScreenHeader
@@ -10,21 +19,17 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -39,23 +44,22 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.ChevronRight
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.Lan
-import androidx.compose.material.icons.filled.Link
-import androidx.compose.material.icons.filled.Movie
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Smartphone
-import androidx.compose.material.icons.filled.UploadFile
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.Lan
+import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Smartphone
+import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -95,15 +99,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
-import coil3.video.VideoFrameDecoder
-import coil3.video.videoFrameMillis
 import com.rcplayer.app.core.contracts.RcTheme
 import com.rcplayer.app.core.model.BrowserGroupMode
 import com.rcplayer.app.core.model.BrowserPresentation
 import com.rcplayer.app.core.model.BrowserPresentationOrdering
 import com.rcplayer.app.core.model.BrowserSection
 import com.rcplayer.app.core.model.BrowserViewMode
-import com.rcplayer.app.core.model.MediaSourceType
 import com.rcplayer.app.core.model.SmbShareConfig
 import com.rcplayer.app.core.model.VideoItem
 import com.rcplayer.app.data.library.EpisodeOrdering
@@ -112,10 +113,13 @@ import com.rcplayer.app.ui.adaptive.rememberDeviceLayoutProfile
 import com.rcplayer.app.ui.components.RcBrandLogo
 import com.rcplayer.app.ui.components.BrowserOptionsButton
 import com.rcplayer.app.ui.components.poster.PosterCard
+import com.rcplayer.app.ui.components.poster.PosterVideoThumbnail
 import com.rcplayer.app.ui.components.rcFocusableRing
 import java.text.DateFormat
 import java.util.Date
 import java.util.Locale
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 
 
 @Composable
@@ -187,7 +191,7 @@ internal fun PlaybackActions(play: () -> Unit, enqueue: () -> Unit) {
         modifier = Modifier.size(48.dp),
     ) {
         Icon(
-            imageVector = Icons.Default.PlayArrow,
+            imageVector = Icons.Rounded.PlayArrow,
             contentDescription = "Play",
             tint = p.accent,
             modifier = Modifier.size(22.dp),
@@ -198,7 +202,7 @@ internal fun PlaybackActions(play: () -> Unit, enqueue: () -> Unit) {
         modifier = Modifier.size(48.dp),
     ) {
         Icon(
-            imageVector = Icons.AutoMirrored.Filled.PlaylistAdd,
+            imageVector = Icons.AutoMirrored.Rounded.PlaylistAdd,
             contentDescription = "Add to queue",
             tint = p.secondaryAccent,
             modifier = Modifier.size(22.dp),
@@ -236,6 +240,8 @@ fun HomeLibraryScreen(
     LaunchedEffect(viewModel) { viewModel.refresh() }
 
     val sections = rememberVideoSections(state.localVideos, state.presentation.groupBy)
+    // Restarts once the first videos arrive, so a cold start animates them too.
+    val entrance = rememberRcEntrance(state.localVideos.isNotEmpty())
 
     PullToRefreshBox(
         isRefreshing = state.isRefreshing,
@@ -260,11 +266,35 @@ fun HomeLibraryScreen(
             posters = true,
             fixedColumns = libraryColumnsFor(state.presentation.viewMode, LocalConfiguration.current.screenWidthDp),
         ) {
-            // 1. Header
+            // 1. Header: brand, quick sources and actions share one row.
             fullRow {
+                val screenWidthDp = LocalConfiguration.current.screenWidthDp
+                // A phone has no room for the other actions beside an open search field.
+                val allActions = !searching || screenWidthDp >= 600
                 RcScreenHeader(
                     title = "RC Player",
-                    leading = { RcBrandLogo(size = 34.dp) },
+                    leading = {
+                        RcBrandLogo(
+                            size = 28.dp,
+                            modifier = Modifier.semantics { contentDescription = "RC Player" },
+                        )
+                    },
+                    content = {
+                        if (searching) {
+                            MediaFilter(state.searchQuery, "Search videos & titles", viewModel::onSearchQueryChange)
+                        } else {
+                            QuickSourcesStrip(
+                                modifier = Modifier.rcEnter(entrance, 0),
+                                compact = screenWidthDp < 700,
+                                localCount = state.totalLocalVideoCount,
+                                savedShares = state.savedShares,
+                                onOpenLocal = onPickLocalFiles,
+                                onOpenNetwork = { onOpenSmbBrowser(state.savedShares.firstOrNull()) },
+                                onImportVideo = onPickLocalFiles,
+                                onOpenLink = { showLinkDialog = true },
+                            )
+                        }
+                    },
                 ) {
                     IconButton(
                         onClick = {
@@ -274,46 +304,37 @@ fun HomeLibraryScreen(
                         modifier = Modifier.size(48.dp),
                     ) {
                         Icon(
-                            imageVector = if (searching) Icons.Default.Close else Icons.Default.Search,
+                            imageVector = if (searching) Icons.Rounded.Close else Icons.Rounded.Search,
                             contentDescription = if (searching) "Close search" else "Search library",
                             tint = if (searching) p.accent else p.textPrimary,
                         )
                     }
-                    IconButton(
-                        onClick = onPickLocalFiles,
-                        modifier = Modifier.size(48.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Add,
-                            contentDescription = "Add local videos",
-                            tint = p.accent,
+                    if (allActions) {
+                        IconButton(
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                viewModel.refresh()
+                            },
+                            enabled = !state.isRefreshing,
+                            modifier = Modifier.size(48.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = "Refresh library",
+                                tint = if (state.isRefreshing) p.textMuted.copy(alpha = 0.4f) else p.textPrimary,
+                            )
+                        }
+                        BrowserOptionsButton(
+                            presentation = state.presentation,
+                            sortFields = BrowserPresentationOrdering.localSortFields,
+                            groupModes = BrowserPresentationOrdering.localGroupModes,
+                            folderViewEnabled = state.folderViewEnabled,
+                            onToggleFolderView = viewModel::toggleFolderView,
+                            onSortFieldSelected = { viewModel.setPresentation(state.presentation.copy(sortField = it)) },
+                            onSortOrderSelected = { viewModel.setPresentation(state.presentation.copy(sortOrder = it)) },
+                            onGroupModeSelected = { viewModel.setPresentation(state.presentation.copy(groupBy = it)) },
+                            onViewModeSelected = { viewModel.setPresentation(state.presentation.copy(viewMode = it)) },
                         )
-                    }
-                    IconButton(
-                        onClick = {
-                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                            viewModel.refresh()
-                        },
-                        enabled = !state.isRefreshing,
-                        modifier = Modifier.size(48.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Refresh,
-                            contentDescription = "Refresh library",
-                            tint = if (state.isRefreshing) p.textMuted.copy(alpha = 0.4f) else p.textPrimary,
-                        )
-                    }
-                }
-            }
-
-            fullRow {
-                AnimatedVisibility(
-                    visible = searching,
-                    enter = fadeIn() + expandVertically(),
-                    exit = fadeOut() + shrinkVertically(),
-                ) {
-                    Box(Modifier.padding(bottom = 2.dp)) {
-                        MediaFilter(state.searchQuery, "Search videos & titles", viewModel::onSearchQueryChange)
                     }
                 }
             }
@@ -331,48 +352,19 @@ fun HomeLibraryScreen(
                 }
             }
 
-            // Keep the home focused on browsing; recent playback stays as small item metadata.
             if (!searching) {
-                // 2. Slim Quick Sources Strip
-                fullRow {
-                    QuickSourcesStrip(
-                        localCount = state.totalLocalVideoCount,
-                        savedShares = state.savedShares,
-                        onOpenLocal = onPickLocalFiles,
-                        onOpenNetwork = { onOpenSmbBrowser(state.savedShares.firstOrNull()) },
-                        onImportVideo = onPickLocalFiles,
-                        onOpenLink = { showLinkDialog = true },
-                    )
-                }
-            }
-
-            // 3. Compact Library Controls
-            fullRow {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        text = if (state.folderViewEnabled && state.selectedFolder == null && !searching) "Folders" else "Library",
-                        color = p.textPrimary,
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.weight(1f),
-                    )
-                    BrowserOptionsButton(
-                        presentation = state.presentation,
-                        sortFields = BrowserPresentationOrdering.localSortFields,
-                        groupModes = BrowserPresentationOrdering.localGroupModes,
-                        folderViewEnabled = state.folderViewEnabled,
-                        onToggleFolderView = viewModel::toggleFolderView,
-                        onSortFieldSelected = { viewModel.setPresentation(state.presentation.copy(sortField = it)) },
-                        onSortOrderSelected = { viewModel.setPresentation(state.presentation.copy(sortOrder = it)) },
-                        onGroupModeSelected = { viewModel.setPresentation(state.presentation.copy(groupBy = it)) },
-                        onViewModeSelected = { viewModel.setPresentation(state.presentation.copy(viewMode = it)) },
-                    )
+                if (state.recentVideos.isNotEmpty() && state.selectedFolder == null) {
+                    val recent = state.recentVideos.first()
+                    fullRow {
+                        ContinueWatchingHero(
+                            entrance = entrance,
+                            video = recent,
+                            onResume = {
+                                viewModel.playVideo(recent, state.recentVideos)
+                                onOpenPlayer()
+                            },
+                        )
+                    }
                 }
             }
 
@@ -394,7 +386,7 @@ fun HomeLibraryScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                             contentDescription = "All folders",
                             tint = p.accent,
                             modifier = Modifier.size(18.dp),
@@ -415,7 +407,7 @@ fun HomeLibraryScreen(
                 if (state.folders.isEmpty() && !state.isRefreshing) {
                     fullRow {
                         EmptyLibraryCard(
-                            message = "No local folders yet. Tap + to add videos.",
+                            message = "No local folders yet. Tap here to add videos.",
                             onPickLocalFiles = onPickLocalFiles,
                         )
                     }
@@ -429,7 +421,7 @@ fun HomeLibraryScreen(
             } else if (state.localVideos.isEmpty() && !state.isRefreshing) {
                 fullRow {
                     EmptyLibraryCard(
-                        message = if (state.searchQuery.isNotBlank()) "No matching videos found." else "No local videos yet. Tap + to add files.",
+                        message = if (state.searchQuery.isNotBlank()) "No matching videos found." else "No local videos yet. Tap here to add files.",
                         onPickLocalFiles = onPickLocalFiles,
                     )
                 }
@@ -439,6 +431,7 @@ fun HomeLibraryScreen(
                     viewModel,
                     onOpenPlayer,
                     recent = false,
+                    entrance = entrance,
                     importedUris = state.importedUris,
                     presentation = state.presentation,
                     tmdbLibraryService = tmdbLibraryService,
@@ -458,11 +451,11 @@ internal fun MediaFilter(value: String, hint: String, change: (String) -> Unit) 
         modifier = Modifier.fillMaxWidth(),
         singleLine = true,
         placeholder = { Text(hint, color = p.textMuted, fontSize = 13.sp) },
-        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = p.textMuted) },
+        leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = p.textMuted) },
         trailingIcon = if (value.isNotEmpty()) {
             {
                 IconButton(onClick = { change("") }, modifier = Modifier.size(48.dp)) {
-                    Icon(Icons.Default.Close, contentDescription = "Clear search", tint = p.textMuted)
+                    Icon(Icons.Rounded.Close, contentDescription = "Clear search", tint = p.textMuted)
                 }
             }
         } else {
@@ -504,7 +497,6 @@ fun RecentScreen(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun QuickSourcesStrip(
     localCount: Int,
@@ -513,43 +505,136 @@ private fun QuickSourcesStrip(
     onOpenNetwork: () -> Unit,
     onImportVideo: () -> Unit,
     onOpenLink: () -> Unit,
+    modifier: Modifier = Modifier,
+    compact: Boolean = false,
 ) {
     val p = RcTheme.palette
     val share = savedShares.firstOrNull()
-    // Wraps rather than scrolls, so no source is hidden off the edge of a narrow screen.
-    FlowRow(
-        modifier = Modifier.fillMaxWidth(),
+    Row(
+        modifier = modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (!compact) {
+            SourcePill(
+                label = "Device",
+                count = localCount,
+                icon = Icons.Rounded.Smartphone,
+                tint = p.textPrimary,
+                highlighted = false,
+                onClick = onOpenLocal,
+            )
+        }
         SourcePill(
-            label = "Device ($localCount)",
-            icon = Icons.Default.Smartphone,
-            tint = p.textPrimary,
-            highlighted = false,
-            onClick = onOpenLocal,
-        )
-        SourcePill(
-            label = share?.displayName ?: "Network Shares",
-            icon = Icons.Default.Lan,
+            compact = compact,
+            label = "Network",
+            count = savedShares.size,
+            icon = Icons.Rounded.Lan,
             tint = if (share != null) p.accent else p.textPrimary,
             highlighted = share != null,
             showLiveDot = share != null,
             onClick = onOpenNetwork,
         )
         SourcePill(
-            label = "Files & Cloud",
-            icon = Icons.Default.UploadFile,
+            compact = compact,
+            label = "Import",
+            icon = Icons.Rounded.UploadFile,
             tint = p.accent,
             highlighted = false,
             onClick = onImportVideo,
         )
         SourcePill(
+            compact = compact,
             label = "Open Link",
-            icon = Icons.Default.Link,
+            icon = Icons.Rounded.Link,
             tint = p.textPrimary,
             highlighted = false,
             onClick = onOpenLink,
+        )
+    }
+}
+
+@Composable
+private fun ContinueWatchingHero(video: VideoItem, entrance: RcEntrance, onResume: () -> Unit) {
+    val p = RcTheme.palette
+    val progress = EpisodeOrdering.watchProgressFraction(video).coerceIn(0f, 1f)
+    val remainingMs = (video.durationMs - video.lastPositionMs).coerceAtLeast(0L)
+    val interactions = remember { MutableInteractionSource() }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .rcEnter(entrance, 1)
+            .rcTilt3d(interactions, maxDegrees = 4f, pressedScale = 0.98f)
+            .rcSurface(
+                RcTheme.style.cardShape,
+                interaction = Modifier.clickable(
+                    interactionSource = interactions,
+                    indication = LocalIndication.current,
+                    onClick = onResume,
+                ),
+            )
+            .rcSheenOnce(rememberRcRichMotion(), p.accent)
+            .padding(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(width = 112.dp, height = 63.dp)
+                .clip(RcTheme.style.innerShape),
+        ) {
+            PosterVideoThumbnail(
+                videoUri = video.uri,
+                sourceType = video.sourceType,
+                contentDescription = video.title,
+                modifier = Modifier.fillMaxSize(),
+            )
+            Box(
+                Modifier.fillMaxSize().background(
+                    Brush.horizontalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.24f))),
+                ),
+            )
+            Icon(
+                Icons.Rounded.PlayArrow,
+                contentDescription = null,
+                tint = Color.White,
+                modifier = Modifier.align(Alignment.Center).size(24.dp),
+            )
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            Text("CONTINUE WATCHING", color = p.accent, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.7.sp)
+            Text(
+                video.title,
+                color = p.textPrimary,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                if (remainingMs > 0L) "${timestamp(remainingMs)} remaining" else "Resume playback",
+                color = p.textMuted,
+                fontSize = 11.sp,
+                style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
+                maxLines = 1,
+            )
+            LinearProgressIndicator(
+                progress = { progress },
+                modifier = Modifier.fillMaxWidth().height(2.dp).clip(CircleShape),
+                color = p.accent,
+                trackColor = p.border.copy(alpha = 0.55f),
+            )
+        }
+        Text(
+            "Resume",
+            modifier = Modifier
+                .rcSurface(RcTheme.style.buttonShape, highlighted = true)
+                .clickable(onClick = onResume)
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            color = p.accent,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
         )
     }
 }
@@ -583,17 +668,19 @@ private fun SourcePill(
     label: String,
     icon: ImageVector,
     tint: Color,
+    count: Int? = null,
     highlighted: Boolean,
     showLiveDot: Boolean = false,
+    compact: Boolean = false,
     onClick: () -> Unit,
 ) {
     val p = RcTheme.palette
     Row(
         modifier = Modifier
-            .heightIn(min = 48.dp)
+            .heightIn(min = 40.dp)
             .rcSurface(RcTheme.style.buttonShape, highlighted = highlighted)
             .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 10.dp),
+            .padding(horizontal = 13.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(7.dp),
     ) {
@@ -606,10 +693,11 @@ private fun SourcePill(
         }
         Icon(
             imageVector = icon,
-            contentDescription = null,
+            contentDescription = if (compact) label else null,
             tint = tint,
-            modifier = Modifier.size(16.dp),
+            modifier = Modifier.size(if (compact) 18.dp else 16.dp),
         )
+        if (compact) return@Row
         Text(
             text = label,
             color = tint,
@@ -618,6 +706,14 @@ private fun SourcePill(
             style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
             maxLines = 1,
         )
+        if (count != null) {
+            Text(
+                text = count.toString(),
+                color = p.textMuted,
+                fontSize = 11.sp,
+                style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
+            )
+        }
     }
 }
 
@@ -632,9 +728,9 @@ private fun EmptyLibraryCard(message: String, onPickLocalFiles: () -> Unit) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Icon(Icons.Default.Movie, contentDescription = null, tint = p.textMuted, modifier = Modifier.size(22.dp))
+            Icon(Icons.Rounded.Movie, contentDescription = null, tint = p.textMuted, modifier = Modifier.size(22.dp))
             Text(message, color = p.textMuted, fontSize = 13.sp, modifier = Modifier.weight(1f))
-            Icon(Icons.Default.Add, contentDescription = "Add videos", tint = p.accent, modifier = Modifier.size(20.dp))
+            Icon(Icons.Rounded.Add, contentDescription = "Add videos", tint = p.accent, modifier = Modifier.size(20.dp))
         }
     }
 }
@@ -669,7 +765,7 @@ private fun LazyGridScope.folderRows(
                         VideoTitle(folder.displayName)
                         FolderDetails(videoLabel, folder.watchedCount)
                     }
-                    Icon(Icons.Default.ChevronRight, contentDescription = null, tint = p.textMuted, modifier = Modifier.size(20.dp))
+                    Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = p.textMuted, modifier = Modifier.size(20.dp))
                 }
             } else {
                 Column(
@@ -700,7 +796,7 @@ private fun FolderIcon(large: Boolean = false) {
             .background(p.accent.copy(alpha = 0.14f)),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(Icons.Default.Folder, contentDescription = null, tint = p.accent, modifier = Modifier.size(if (large) 26.dp else 22.dp))
+        Icon(Icons.Rounded.Folder, contentDescription = null, tint = p.accent, modifier = Modifier.size(if (large) 26.dp else 22.dp))
     }
 }
 
@@ -730,6 +826,7 @@ private fun LazyGridScope.videoRows(
     presentation: BrowserPresentation = BrowserPresentation(),
     tmdbLibraryService: TmdbLibraryService? = null,
     tmdbArtworkEnabled: Boolean = false,
+    entrance: RcEntrance? = null,
 ) {
     val effective = if (recent) {
         BrowserPresentation(viewMode = BrowserViewMode.ADAPTIVE)
@@ -765,7 +862,8 @@ private fun LazyGridScope.videoRows(
                 )
             }
         } else {
-            items(section.items, key = { it.id }, contentType = { effective.viewMode }) { video ->
+            itemsIndexed(section.items, key = { _, it -> it.id }, contentType = { _, _ -> effective.viewMode }) { index, video ->
+                val rise = entrance?.let { Modifier.rcEnter(it, index + 2) } ?: Modifier
                 val onPlay = {
                     viewModel.playVideo(video, onScreen)
                     onOpenPlayer()
@@ -783,13 +881,22 @@ private fun LazyGridScope.videoRows(
                     )
                 } else {
                     TmdbLibraryArtwork(video, tmdbLibraryService, tmdbArtworkEnabled) { posterUrl, onDetails, onPosterError ->
+                        val context = LocalContext.current
+                        val cardDetails = listOfNotNull(
+                            video.sizeBytes.takeIf { it > 0L }
+                                ?.let { Formatter.formatShortFileSize(context, it) },
+                            video.dateAddedEpochMs.takeIf { it > 0L }
+                                ?.let { "Added ${DateFormat.getDateInstance(DateFormat.SHORT).format(Date(it))}" },
+                        ).joinToString(" · ").ifBlank { null }
                         PosterCard(
+                            modifier = rise,
                             title = video.title,
                             subtitle = if (recent && video.lastPositionMs > 0L) {
                                 "Resume ${timestamp(video.lastPositionMs)}"
                             } else recentlyPlayedLabel(video),
                             subtitleIsMetadata = !(recent && video.lastPositionMs > 0L),
                             duration = video.durationMs.takeIf { it > 0L }?.let(::timestamp),
+                            details = cardDetails,
                             progress = EpisodeOrdering.watchProgressFraction(video).takeIf { it > 0.02f },
                             watched = EpisodeOrdering.isWatched(video),
                             resolution = video.resolutionLabel,
@@ -813,7 +920,7 @@ private fun LazyGridScope.videoRows(
                                         onError = { onPosterError() },
                                     )
                                 } else {
-                                    CoilVideoBackdrop(video = video, placeholderIconSize = 28.dp)
+                                    CoilVideoBackdrop(video = video)
                                 }
                             },
                         )
@@ -833,6 +940,7 @@ private fun VideoTileCard(
     onRemoveFromLibrary: (() -> Unit)? = null,
 ) {
     val p = RcTheme.palette
+    val context = LocalContext.current
     var removeMenuExpanded by remember { mutableStateOf(false) }
     MediaCard(interaction = Modifier.clickable(onClick = onPlay)) {
         Row(
@@ -843,7 +951,7 @@ private fun VideoTileCard(
             Box(
                 modifier = Modifier.size(width = 62.dp, height = 58.dp).clip(RcTheme.style.innerShape),
             ) {
-                CoilVideoBackdrop(video, placeholderIconSize = 22.dp)
+                CoilVideoBackdrop(video)
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 VideoTitle(video.title)
@@ -851,6 +959,9 @@ private fun VideoTileCard(
                     text = listOfNotNull(
                         video.durationMs.takeIf { it > 0L }?.let(::timestamp),
                         video.resolutionLabel,
+                        video.sizeBytes.takeIf { it > 0L }?.let { Formatter.formatShortFileSize(context, it) },
+                        video.dateAddedEpochMs.takeIf { it > 0L }
+                            ?.let { "Added ${DateFormat.getDateInstance(DateFormat.SHORT).format(Date(it))}" },
                         if (recent && video.lastPositionMs > 0L) "Resume" else null,
                     ).joinToString(" · "),
                     color = p.textMuted,
@@ -869,7 +980,7 @@ private fun VideoTileCard(
                 }
             }
             IconButton(onClick = onQueue, modifier = Modifier.size(48.dp)) {
-                Icon(Icons.AutoMirrored.Filled.PlaylistAdd, "Add ${video.title} to queue", tint = p.textMuted, modifier = Modifier.size(18.dp))
+                Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, "Add ${video.title} to queue", tint = p.textMuted, modifier = Modifier.size(18.dp))
             }
             if (onRemoveFromLibrary != null) {
                 Box {
@@ -877,7 +988,7 @@ private fun VideoTileCard(
                         onClick = { removeMenuExpanded = true },
                         modifier = Modifier.size(48.dp),
                     ) {
-                        Icon(Icons.Default.MoreVert, "More options for ${video.title}", tint = p.textMuted, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Rounded.MoreVert, "More options for ${video.title}", tint = p.textMuted, modifier = Modifier.size(18.dp))
                     }
                     androidx.compose.material3.DropdownMenu(
                         expanded = removeMenuExpanded,
@@ -912,7 +1023,7 @@ private fun VideoBrowseRow(
     val duration = video.durationMs.takeIf { it > 0L }?.let(::timestamp)
     val size = video.sizeBytes.takeIf { it > 0L }?.let { Formatter.formatShortFileSize(context, it) }
     val added = video.dateAddedEpochMs.takeIf { it > 0L }
-        ?.let { DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(it)) }
+        ?.let { "Added ${DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(it))}" }
     val detail = listOfNotNull(
         duration,
         video.resolutionLabel,
@@ -934,7 +1045,7 @@ private fun VideoBrowseRow(
                     modifier = Modifier.size(width = 112.dp, height = 72.dp)
                         .clip(RcTheme.style.innerShape),
                 ) {
-                    CoilVideoBackdrop(video = video, placeholderIconSize = 24.dp)
+                    CoilVideoBackdrop(video = video)
                 }
             } else {
                 Box(
@@ -943,7 +1054,7 @@ private fun VideoBrowseRow(
                         .background(p.accent.copy(alpha = 0.14f)),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Icons.Default.Movie, null, tint = p.accent, modifier = Modifier.size(22.dp))
+                    Icon(Icons.Rounded.Movie, null, tint = p.accent, modifier = Modifier.size(22.dp))
                 }
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -970,7 +1081,7 @@ private fun VideoBrowseRow(
                 }
             }
             IconButton(onClick = onQueue, modifier = Modifier.size(48.dp)) {
-                Icon(Icons.AutoMirrored.Filled.PlaylistAdd, contentDescription = "Add ${video.title} to queue", tint = p.textMuted)
+                Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, contentDescription = "Add ${video.title} to queue", tint = p.textMuted)
             }
             if (onRemoveFromLibrary != null) {
                 Box {
@@ -978,7 +1089,7 @@ private fun VideoBrowseRow(
                         onClick = { removeMenuExpanded = true },
                         modifier = Modifier.size(48.dp),
                     ) {
-                        Icon(Icons.Default.MoreVert, contentDescription = "More options for ${video.title}", tint = p.textMuted)
+                        Icon(Icons.Rounded.MoreVert, contentDescription = "More options for ${video.title}", tint = p.textMuted)
                     }
                     androidx.compose.material3.DropdownMenu(
                         expanded = removeMenuExpanded,
@@ -1013,43 +1124,13 @@ internal fun VideoTitle(title: String) {
 @Composable
 private fun BoxScope.CoilVideoBackdrop(
     video: VideoItem,
-    placeholderIconSize: androidx.compose.ui.unit.Dp,
 ) {
-    val p = RcTheme.palette
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(
-                Brush.linearGradient(
-                    listOf(Color(0xFF141922), Color(0xFF0A0D12)),
-                ),
-            ),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            imageVector = Icons.Default.Movie,
-            contentDescription = null,
-            tint = p.textMuted.copy(alpha = 0.42f),
-            modifier = Modifier.size(placeholderIconSize),
-        )
-    }
-    if (video.sourceType == MediaSourceType.LOCAL && video.uri.isNotBlank()) {
-        val context = LocalContext.current
-        val request = remember(context, video.uri) {
-            ImageRequest.Builder(context)
-                .data(video.uri)
-                .videoFrameMillis(2_000L)
-                .decoderFactory(VideoFrameDecoder.Factory())
-                .crossfade(true)
-                .build()
-        }
-        AsyncImage(
-            model = request,
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize(),
-        )
-    }
+    PosterVideoThumbnail(
+        videoUri = video.uri,
+        sourceType = video.sourceType,
+        contentDescription = null,
+        modifier = Modifier.fillMaxSize(),
+    )
 }
 
 private fun timestamp(ms: Long): String {

@@ -106,6 +106,7 @@ class EnhanceEffect(
     internal val onFirstFrameDrawn: (() -> Unit)? = null,
     private val casBoostProvider: () -> Float = { 0f },
     private val externalComparisonManaged: Boolean = false,
+    private val bypassProvider: () -> Boolean = { false },
 ) : GlEffect {
     override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram =
         EnhanceShaderProgram(
@@ -120,6 +121,7 @@ class EnhanceEffect(
             externalComparisonManaged = externalComparisonManaged,
             onRuntimeError = onRuntimeError,
             onFirstFrameDrawn = onFirstFrameDrawn,
+            bypassProvider = bypassProvider,
         )
 }
 
@@ -165,6 +167,7 @@ private class EnhanceShaderProgram(
     private val externalComparisonManaged: Boolean,
     private val onRuntimeError: (String) -> Unit = {},
     private val onFirstFrameDrawn: (() -> Unit)? = null,
+    private val bypassProvider: () -> Boolean = { false },
 ) : BaseGlShaderProgram(useHdr, 1) {
     private val vao = IntArray(1)
     private val vbo = IntArray(1)
@@ -236,7 +239,7 @@ private class EnhanceShaderProgram(
 
             glBindVertexArray(vao[0])
             try {
-                val source = if (upscale) {
+                val source = if (upscale && !bypassProvider()) {
                     val target = checkNotNull(intermediate)
                     draw(gsrProgram ?: error("GSR program is unavailable"), target) {
                         bind("uInput", 0, original)
@@ -316,8 +319,8 @@ private class EnhanceShaderProgram(
             return ok && glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE
         }
 
-        if (halfFloat && tryAttach(GL_RGBA16F, GL_HALF_FLOAT)) return target
-        halfFloat = false
+        if (useHdr && halfFloat && tryAttach(GL_RGBA16F, GL_HALF_FLOAT)) return target
+        if (useHdr) halfFloat = false
         check(tryAttach(GL_RGBA8, GL_UNSIGNED_BYTE)) { "Incomplete GPU framebuffer ${width}x$height" }
         GlUtil.checkGlError()
         return target

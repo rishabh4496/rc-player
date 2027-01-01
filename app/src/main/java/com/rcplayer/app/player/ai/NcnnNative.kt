@@ -20,5 +20,7 @@ internal object NcnnNative {
     ): Long
     external fun process(handle: Long, rgbaInput: ByteBuffer, width: Int, height: Int, rgbaOutput: ByteBuffer): Boolean
     external fun cancel(handle: Long)
+    external fun resetCancel(handle: Long)
+    external fun isCancelled(handle: Long): Boolean
     external fun destroy(handle: Long)
 }

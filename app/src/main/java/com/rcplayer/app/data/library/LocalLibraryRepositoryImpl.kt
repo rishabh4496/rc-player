@@ -6,6 +6,7 @@ import android.content.ContentUris
 import android.content.Intent
 import android.content.SharedPreferences
 import android.net.Uri
+import android.provider.DocumentsContract
 import android.provider.MediaStore.Video.Media
 import android.provider.OpenableColumns
 import com.rcplayer.app.core.contracts.MediaLibraryRepository
@@ -36,6 +37,27 @@ internal fun mergeLibrary(
         )
     }
 }
+
+internal fun mediaStoreVideoIdForDocument(authority: String?, documentId: String?): Long? {
+    if (authority != MEDIA_DOCUMENTS_AUTHORITY || documentId == null) return null
+    val separator = documentId.indexOf(':')
+    if (separator <= 0 || !documentId.substring(0, separator).equals("video", ignoreCase = true)) return null
+    return documentId.substring(separator + 1).toLongOrNull()
+}
+
+internal fun externalStorageRelativePathForDocument(authority: String?, documentId: String?): String? {
+    if (authority != EXTERNAL_STORAGE_DOCUMENTS_AUTHORITY || documentId == null) return null
+    val separator = documentId.indexOf(':')
+    if (separator <= 0 || separator == documentId.lastIndex) return null
+    val relativePath = documentId.substring(separator + 1).replace('\\', '/').trim('/')
+    if (relativePath.isEmpty()) return null
+    return relativePath.substringBeforeLast('/', "")
+        .takeIf { it.isNotEmpty() }
+        ?.let { "$it/" }
+}
+
+private const val MEDIA_DOCUMENTS_AUTHORITY = "com.android.providers.media.documents"
+private const val EXTERNAL_STORAGE_DOCUMENTS_AUTHORITY = "com.android.externalstorage.documents"
 
 class LocalLibraryRepositoryImpl(
     private val contentResolver: ContentResolver,
@@ -126,33 +148,36 @@ class LocalLibraryRepositoryImpl(
         }
     }
 
-    override fun isImportedUri(uri: String): Boolean = imports.containsKey(uri)
+    override fun isImportedUri(uri: String): Boolean =
+        imports.containsKey(uri) || imports.values.any { it.uri == uri }
 
     override suspend fun removeImportedUri(uri: String) = withContext(Dispatchers.IO) {
         val removed = mutex.withLock {
-            if (imports.remove(uri) == null) return@withLock false
+            val entry = imports.entries.firstOrNull { (id, item) -> id == uri || item.uri == uri }
+                ?: return@withLock null
+            val item = imports.remove(entry.key) ?: return@withLock null
             loadRecent()
-            recent.value = recent.value.filterNot { it.id == uri }
-            local.value = local.value.filterNot { it.id == uri }
+            recent.value = recent.value.filterNot { it.id == entry.key || it.uri == item.uri }
+            local.value = local.value.filterNot { it.id == entry.key || it.uri == item.uri }
             val importedUris = LibraryPersistenceCodec.decodeStringList(
                 preferences.getString(KEY_IMPORTED_URIS, null).orEmpty(),
-            ).filterNot { it == uri }
+            ).filterNot { it == item.uri }
             preferences.edit()
                 .putString(KEY_IMPORTED_URIS, LibraryPersistenceCodec.encodeStringList(importedUris))
                 .putString(KEY_RECENT, LibraryPersistenceCodec.encodeVideoItems(recent.value))
                 .apply()
-            true
+            entry.key to item.uri
         }
-        if (removed) {
-            settingsStore.saveResumePosition(uri, 0L)
+        if (removed != null) {
+            settingsStore.saveResumePosition(removed.first, 0L)
             runCatching {
                 contentResolver.releasePersistableUriPermission(
-                    Uri.parse(uri),
+                    Uri.parse(removed.second),
                     Intent.FLAG_GRANT_READ_URI_PERMISSION,
                 )
             }
         }
-        removed
+        removed != null
     }
 
     private fun readDocument(uri: Uri): VideoItem {
@@ -167,11 +192,42 @@ class LocalLibraryRepositoryImpl(
                 if (sizeIndex >= 0) size = cursor.getLong(sizeIndex)
             }
         }
+        val documentId = runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull()
+        val mediaStoreUri = mediaStoreVideoIdForDocument(uri.authority, documentId)
+            ?.let { ContentUris.withAppendedId(Media.EXTERNAL_CONTENT_URI, it) }
+            ?: findExternalStorageMediaStoreUri(
+                title = title,
+                sizeBytes = size,
+                relativePath = externalStorageRelativePathForDocument(uri.authority, documentId),
+            )
+        val canonicalId = mediaStoreUri?.toString() ?: uri.toString()
         return VideoItem(
-            uri.toString(), title, uri.toString(), MediaSourceType.LOCAL,
+            canonicalId, title, uri.toString(), MediaSourceType.LOCAL,
             sizeBytes = size,
             dateAddedEpochMs = importedAt(uri.toString()),
         )
+    }
+
+    private fun findExternalStorageMediaStoreUri(
+        title: String,
+        sizeBytes: Long,
+        relativePath: String?,
+    ): Uri? {
+        if (relativePath == null || Build.VERSION.SDK_INT < 29) return null
+        val selection = "${Media.DISPLAY_NAME} = ? AND ${Media.SIZE} = ? AND ${Media.RELATIVE_PATH} = ?"
+        val args = arrayOf(title, sizeBytes.toString(), relativePath)
+        return contentResolver.query(
+            Media.EXTERNAL_CONTENT_URI,
+            arrayOf(Media._ID),
+            selection,
+            args,
+            null,
+        )?.use { cursor ->
+            if (!cursor.moveToFirst()) return@use null
+            val id = cursor.getLong(0)
+            // Keep ambiguous same-name, same-size documents separate.
+            if (cursor.moveToNext()) null else ContentUris.withAppendedId(Media.EXTERNAL_CONTENT_URI, id)
+        }
     }
 
     private fun importedAt(uri: String): Long {

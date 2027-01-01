@@ -43,7 +43,7 @@ data class AiModelSpec(
     val ncnnOutputBlob: String = "output",
     val ncnnTilePadding: Int = 12,
     val ncnnOutputCrop: Int = 0,
-    val ncnnTileSize: Int = 128,
+    val ncnnTileSize: Int = 256,
 )
 
 val AiModelSpec.artifacts: List<AiModelArtifact>
@@ -261,7 +261,7 @@ object AiModelCatalog {
             ncnnInputBlob = "in0",
             ncnnOutputBlob = "out0",
             ncnnTilePadding = 18,
-            ncnnOutputCrop = 18,
+            ncnnOutputCrop = 14,
             ncnnTileSize = 256,
         ),
         AiModelSpec(
@@ -288,8 +288,8 @@ object AiModelCatalog {
             ),
             ncnnInputBlob = "in0",
             ncnnOutputBlob = "out0",
-            ncnnTilePadding = 18,
-            ncnnOutputCrop = 18,
+            ncnnTilePadding = 20,
+            ncnnOutputCrop = 19,
             ncnnTileSize = 256,
         ),
         anime4k(

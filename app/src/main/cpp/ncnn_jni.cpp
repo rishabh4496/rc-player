@@ -2,11 +2,13 @@
 #include <android/log.h>
 #include <net.h>
 #include <gpu.h>
+#include <cpu.h>
 
 #include "ncnn_tile_geometry.h"
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cstdint>
 #include <cstring>
@@ -70,15 +72,78 @@ void release_gpu() {
     if (gpu_reference_count == 0) ncnn::destroy_gpu_instance();
 }
 
+// Accepts only real hardware Vulkan devices. Software rasterizers (SwiftShader, llvmpipe, and
+// NCNN's CPU/virtual device types) are slower than the CPU path and must never be selected.
+bool is_hardware_vulkan_device(int gpu_index) {
+    if (gpu_index < 0 || gpu_index >= ncnn::get_gpu_count()) return false;
+    const ncnn::GpuInfo& info = ncnn::get_gpu_info(gpu_index);
+    std::string name = info.device_name() != nullptr ? info.device_name() : "";
+    std::transform(name.begin(), name.end(), name.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    const bool software_name = name.find("swiftshader") != std::string::npos ||
+                               name.find("llvmpipe") != std::string::npos;
+    // NCNN device types: 0 discrete, 1 integrated, 2 virtual, 3 CPU.
+    const bool software_type = info.type() == 2 || info.type() == 3;
+    if (software_name || software_type) {
+        __android_log_print(ANDROID_LOG_WARN, kLogTag,
+                            "NCNN rejected Vulkan device %d '%s' (type %d): software renderer",
+                            gpu_index, info.device_name() != nullptr ? info.device_name() : "",
+                            info.type());
+        return false;
+    }
+    __android_log_print(ANDROID_LOG_INFO, kLogTag,
+                        "NCNN selected Vulkan device %d '%s': fp16 packed=%d storage=%d arithmetic=%d uniform=%d",
+                        gpu_index, info.device_name() != nullptr ? info.device_name() : "",
+                        info.support_fp16_packed() ? 1 : 0, info.support_fp16_storage() ? 1 : 0,
+                        info.support_fp16_arithmetic() ? 1 : 0, info.support_fp16_uniform() ? 1 : 0);
+    return true;
+}
+
 bool load_model(Engine& engine, const std::string& param_path, const std::string& weights_path, bool use_gpu) {
     engine.net.clear();
-    engine.net.opt.use_vulkan_compute = use_gpu;
-    engine.net.opt.num_threads = use_gpu ? 4 : 2;
-    if (use_gpu) engine.net.set_vulkan_device(ncnn::get_gpu_device(0));
-    const bool loaded = engine.net.load_param(param_path.c_str()) == 0 &&
-        engine.net.load_model(weights_path.c_str()) == 0;
-    engine.using_gpu = loaded && use_gpu;
-    return loaded;
+    engine.using_gpu = false;
+
+    // Options must be configured before load_param/load_model so the graph is built with them.
+    engine.net.opt.lightmode = true;
+    engine.net.opt.use_packing_layout = true;
+    engine.net.opt.use_winograd_convolution = true;
+    engine.net.opt.use_sgemm_convolution = true;
+    if (use_gpu) {
+        if (!is_hardware_vulkan_device(0)) return false;
+        const ncnn::GpuInfo& info = ncnn::get_gpu_info(0);
+        engine.net.opt.use_vulkan_compute = true;
+        engine.net.opt.use_fp16_packed = info.support_fp16_packed();
+        engine.net.opt.use_fp16_storage = info.support_fp16_storage();
+        engine.net.opt.use_fp16_arithmetic = info.support_fp16_arithmetic();
+        engine.net.opt.use_fp16_uniform = info.support_fp16_uniform();
+        engine.net.opt.num_threads = std::clamp(ncnn::get_big_cpu_count(), 2, 4);
+        engine.net.set_vulkan_device(ncnn::get_gpu_device(0));
+    } else {
+        const int big_cores = std::clamp(ncnn::get_big_cpu_count(), 2, 6);
+        ncnn::set_cpu_powersave(2);
+        ncnn::set_omp_dynamic(0);
+        ncnn::set_omp_num_threads(big_cores);
+        engine.net.opt.use_vulkan_compute = false;
+        engine.net.opt.num_threads = big_cores;
+        engine.net.opt.use_fp16_packed = true;
+        engine.net.opt.use_fp16_storage = true;
+    }
+    const int param_status = engine.net.load_param(param_path.c_str());
+    if (param_status != 0) {
+        __android_log_print(use_gpu ? ANDROID_LOG_WARN : ANDROID_LOG_ERROR, kLogTag,
+                            "NCNN x%d failed to load model config on %s: status %d",
+                            engine.scale, use_gpu ? "Vulkan" : "CPU", param_status);
+        return false;
+    }
+    const int weights_status = engine.net.load_model(weights_path.c_str());
+    if (weights_status != 0) {
+        __android_log_print(use_gpu ? ANDROID_LOG_WARN : ANDROID_LOG_ERROR, kLogTag,
+                            "NCNN x%d failed to load model weights on %s: status %d",
+                            engine.scale, use_gpu ? "Vulkan" : "CPU", weights_status);
+        return false;
+    }
+    engine.using_gpu = use_gpu;
+    return true;
 }
 
 void destroy_engine(Engine* engine) {
@@ -134,12 +199,22 @@ bool process_frame(
             ncnn::Mat tile;
             if (engine.output_crop > 0) {
                 padded_rgba.resize(static_cast<size_t>(source_width) * source_height * 4u);
+                const bool horizontally_inside = source_x0 >= 0 && source_x0 + source_width <= width;
+                const size_t inside_row_bytes = static_cast<size_t>(source_width) * 4u;
                 for (int tile_y = 0; tile_y < source_height; ++tile_y) {
                     const int source_y = std::clamp(source_y0 + tile_y, 0, height - 1);
+                    const size_t dst_row = static_cast<size_t>(tile_y) * source_width * 4u;
+                    if (horizontally_inside) {
+                        // Interior tiles: the whole row is contiguous in the source frame.
+                        const size_t src_row = (static_cast<size_t>(source_y) * width + source_x0) * 4u;
+                        std::memcpy(padded_rgba.data() + dst_row, rgba_input + src_row, inside_row_bytes);
+                        continue;
+                    }
+                    // Edge tiles: clamp each pixel to the frame border.
                     for (int tile_x = 0; tile_x < source_width; ++tile_x) {
                         const int source_x = std::clamp(source_x0 + tile_x, 0, width - 1);
                         const size_t src = (static_cast<size_t>(source_y) * width + source_x) * 4u;
-                        const size_t dst = (static_cast<size_t>(tile_y) * source_width + tile_x) * 4u;
+                        const size_t dst = dst_row + static_cast<size_t>(tile_x) * 4u;
                         std::memcpy(padded_rgba.data() + dst, rgba_input + src, 4u);
                     }
                 }
@@ -157,17 +232,59 @@ bool process_frame(
                     source_height
                 );
             }
-            if (tile.empty()) return false;
+            if (tile.empty()) {
+                __android_log_print(ANDROID_LOG_ERROR, kLogTag,
+                                    "NCNN x%d could not create input tile at %d,%d (%dx%d)",
+                                    scale, x, y, source_width, source_height);
+                return false;
+            }
             tile.substract_mean_normalize(nullptr, input_norm);
 
             ncnn::Extractor extractor = engine.net.create_extractor();
             extractor.set_light_mode(true);
-            if (extractor.input(engine.input_blob.c_str(), tile) != 0) return false;
+            const int input_status = extractor.input(engine.input_blob.c_str(), tile);
+            if (input_status != 0) {
+                __android_log_print(ANDROID_LOG_ERROR, kLogTag,
+                                    "NCNN x%d input blob '%s' failed at tile %d,%d (%dx%d): status %d",
+                                    scale, engine.input_blob.c_str(), x, y, source_width, source_height,
+                                    input_status);
+                return false;
+            }
             ncnn::Mat enhanced;
-            if (extractor.extract(engine.output_blob.c_str(), enhanced) != 0 || enhanced.empty()) return false;
+            const int output_status = extractor.extract(engine.output_blob.c_str(), enhanced);
+            if (output_status != 0 || enhanced.empty()) {
+                __android_log_print(ANDROID_LOG_ERROR, kLogTag,
+                                    "NCNN x%d output blob '%s' failed at tile %d,%d (%dx%d): status %d empty %d",
+                                    scale, engine.output_blob.c_str(), x, y, source_width, source_height,
+                                    output_status, enhanced.empty() ? 1 : 0);
+                return false;
+            }
+            const int copy_width = center_width * scale;
+            const int copy_height = center_height * scale;
             const int expected_width = source_width * scale - engine.output_crop * scale * 2;
             const int expected_height = source_height * scale - engine.output_crop * scale * 2;
-            if (enhanced.w != expected_width || enhanced.h != expected_height || enhanced.c != 3) {
+            if (enhanced.c != 3 || enhanced.w < copy_width || enhanced.h < copy_height) {
+                __android_log_print(ANDROID_LOG_ERROR, kLogTag,
+                                    "Unexpected model output %dx%dx%d for tile %dx%d (needs at least %dx%d)",
+                                    enhanced.w, enhanced.h, enhanced.c, source_width, source_height,
+                                    copy_width, copy_height);
+                return false;
+            }
+            int crop_x = 0;
+            int crop_y = 0;
+            if (enhanced.w == expected_width && enhanced.h == expected_height) {
+                crop_x = engine.output_crop > 0
+                    ? (tile_padding - engine.output_crop) * scale
+                    : (x - source_x0) * scale;
+                crop_y = engine.output_crop > 0
+                    ? (tile_padding - engine.output_crop) * scale
+                    : (y - source_y0) * scale;
+            } else if (engine.output_crop > 0) {
+                // Upstream models can shift the border by a few pixels; center the copy window
+                // instead of failing playback. The window is always kept inside the output.
+                crop_x = std::clamp((enhanced.w - copy_width) / 2, 0, enhanced.w - copy_width);
+                crop_y = std::clamp((enhanced.h - copy_height) / 2, 0, enhanced.h - copy_height);
+            } else {
                 __android_log_print(ANDROID_LOG_ERROR, kLogTag, "Unexpected model output %dx%dx%d for tile %dx%d",
                                     enhanced.w, enhanced.h, enhanced.c, source_width, source_height);
                 return false;
@@ -176,14 +293,6 @@ bool process_frame(
             tile_rgba.resize(static_cast<size_t>(enhanced.w) * enhanced.h * 4u);
             enhanced.to_pixels(tile_rgba.data(), ncnn::Mat::PIXEL_RGB2RGBA);
 
-            const int crop_x = engine.output_crop > 0
-                ? (tile_padding - engine.output_crop) * scale
-                : (x - source_x0) * scale;
-            const int crop_y = engine.output_crop > 0
-                ? (tile_padding - engine.output_crop) * scale
-                : (y - source_y0) * scale;
-            const int copy_width = center_width * scale;
-            const int copy_height = center_height * scale;
             const size_t copy_bytes = static_cast<size_t>(copy_width) * 4u;
             for (int row = 0; row < copy_height; ++row) {
                 const size_t src = (static_cast<size_t>(crop_y + row) * enhanced.w + crop_x) * 4u;
@@ -268,11 +377,24 @@ Java_com_rcplayer_app_player_ai_NcnnNative_process(
     auto* output = static_cast<unsigned char*>(env->GetDirectBufferAddress(output_buffer));
     const jlong input_capacity = env->GetDirectBufferCapacity(input_buffer);
     const jlong output_capacity = env->GetDirectBufferCapacity(output_buffer);
-    if (engine == nullptr || input == nullptr || output == nullptr || width <= 0 || height <= 0) return JNI_FALSE;
+    if (engine == nullptr || input == nullptr || output == nullptr || width <= 0 || height <= 0) {
+        __android_log_print(ANDROID_LOG_ERROR, kLogTag,
+                            "NCNN received invalid frame buffers: handle=%d input=%d output=%d size=%dx%d",
+                            engine != nullptr ? 1 : 0, input != nullptr ? 1 : 0,
+                            output != nullptr ? 1 : 0, width, height);
+        return JNI_FALSE;
+    }
 
     const jlong expected_input = static_cast<jlong>(width) * height * 4;
     const jlong expected_output = expected_input * engine->scale * engine->scale;
-    if (input_capacity < expected_input || output_capacity < expected_output) return JNI_FALSE;
+    if (input_capacity < expected_input || output_capacity < expected_output) {
+        __android_log_print(ANDROID_LOG_ERROR, kLogTag,
+                            "NCNN x%d frame buffer too small for %dx%d: input %lld/%lld bytes, output %lld/%lld bytes",
+                            engine->scale, width, height,
+                            static_cast<long long>(input_capacity), static_cast<long long>(expected_input),
+                            static_cast<long long>(output_capacity), static_cast<long long>(expected_output));
+        return JNI_FALSE;
+    }
     const auto start = std::chrono::steady_clock::now();
     bool success = process_frame(*engine, input, width, height, output);
     if (!success && !engine->cancel_requested.load(std::memory_order_relaxed) && engine->using_gpu) {
@@ -284,6 +406,15 @@ Java_com_rcplayer_app_player_ai_NcnnNative_process(
         }
         if (load_model(*engine, engine->param_path, engine->weights_path, false)) {
             success = process_frame(*engine, input, width, height, output);
+            if (!success && !engine->cancel_requested.load(std::memory_order_relaxed)) {
+                __android_log_print(ANDROID_LOG_ERROR, kLogTag,
+                                    "NCNN x%d CPU retry failed for %dx%d frame",
+                                    engine->scale, width, height);
+            }
+        } else {
+            __android_log_print(ANDROID_LOG_ERROR, kLogTag,
+                                "NCNN x%d could not load CPU fallback model",
+                                engine->scale);
         }
     }
     if (success) ++engine->processed_frames;
@@ -301,6 +432,18 @@ extern "C" JNIEXPORT void JNICALL
 Java_com_rcplayer_app_player_ai_NcnnNative_cancel(JNIEnv*, jobject, jlong handle) {
     auto* engine = reinterpret_cast<Engine*>(handle);
     if (engine != nullptr) engine->cancel_requested.store(true, std::memory_order_relaxed);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_rcplayer_app_player_ai_NcnnNative_resetCancel(JNIEnv*, jobject, jlong handle) {
+    auto* engine = reinterpret_cast<Engine*>(handle);
+    if (engine != nullptr) engine->cancel_requested.store(false, std::memory_order_relaxed);
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_rcplayer_app_player_ai_NcnnNative_isCancelled(JNIEnv*, jobject, jlong handle) {
+    auto* engine = reinterpret_cast<Engine*>(handle);
+    return engine != nullptr && engine->cancel_requested.load(std::memory_order_relaxed) ? JNI_TRUE : JNI_FALSE;
 }
 
 extern "C" JNIEXPORT void JNICALL

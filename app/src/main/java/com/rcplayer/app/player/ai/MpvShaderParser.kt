@@ -33,6 +33,14 @@ object MpvShaderParser {
     private val hookFunction = Regex("""\bvec4\s+hook\s*\(\s*(?:void)?\s*\)\s*\{""")
     private val directive = Regex("""//!([A-Z]+)(?:\s+(.*))?""")
 
+    /** Uses mediump arithmetic while keeping sampling coordinates and pixel-size uniforms precise. */
+    fun toMediumpFragmentSource(highpSource: String): String = highpSource
+        .replaceFirst(Regex("precision\\s+highp\\s+float\\s*;"), "precision mediump float;")
+        .replace(Regex("(?m)^in\\s+vec2\\s+vTexCoord\\s*;"), "in highp vec2 vTexCoord;")
+        .replace(Regex("(?m)^uniform\\s+vec2\\s+u_[A-Za-z0-9_]+_(?:size|pt)\\s*;")) {
+            it.value.replaceFirst("uniform vec2", "uniform highp vec2")
+        }
+
     fun parse(source: String): ParsedMpvShader {
         require(source.isNotBlank()) { "Empty shader" }
         val lines = source.removePrefix("\uFEFF").lines()

@@ -1,5 +1,9 @@
 package com.rcplayer.app.ui.player
 
+import com.rcplayer.app.ui.components.RcRevealScrim
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.AnimatedContent
 import com.rcplayer.app.ui.components.rcFocusableRing
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.semantics
@@ -14,6 +18,7 @@ import com.rcplayer.app.core.model.ResizeMode
 import androidx.core.util.Consumer
 import androidx.core.app.PictureInPictureModeChangedInfo
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.DisposableEffect
 import androidx.activity.ComponentActivity
 import android.content.ContextWrapper
@@ -65,7 +70,11 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.material3.*
 import com.rcplayer.app.ui.components.RcButton as Button
 import com.rcplayer.app.ui.components.RcOutlinedButton as OutlinedButton
@@ -203,6 +212,12 @@ fun PlayerScreen(
         picker = it
     }
     val closePicker = { picker = null }
+    LaunchedEffect(picker != null) {
+        viewModel.setPlayerPanelOpen(picker != null)
+    }
+    DisposableEffect(viewModel) {
+        onDispose { viewModel.setPlayerPanelOpen(false) }
+    }
     val panel: @Composable (Picker, Modifier) -> Unit = { selected, panelModifier ->
         LivePanel(selected, state, viewModel, onOpenSettingsLab, onPickExternalSubtitle,
             showPicker, closePicker, panelModifier, state.gesturesEnabled, viewModel::toggleGesturesEnabled)
@@ -264,7 +279,9 @@ fun PlayerScreen(
         val controls: @Composable () -> Unit = {
             Title(state.playback, Modifier.padding(top = 14.dp))
         }
+        val menuOpen = LocalOverflowMenuOpen.current.value
         LaunchedEffect(
+            menuOpen,
             portraitControlsVisible,
             portraitControlInteraction,
             state.playback.isPlaying,
@@ -276,7 +293,8 @@ fun PlayerScreen(
         ) {
             if (
                 portraitControlsVisible && state.playback.isPlaying && state.playback.errorMessage == null &&
-                state.scrubPositionMs == null && selected == null && !perksOpen && !state.isControlsLocked
+                state.scrubPositionMs == null && selected == null && !perksOpen && !state.isControlsLocked &&
+                !menuOpen
             ) {
                 delay(3_500)
                 portraitControlsVisible = false
@@ -370,6 +388,8 @@ fun PlayerScreen(
                         PlayerVideoSurface(persistentPlayerView, exoPlayer, state, viewModel, wide = false, locked = state.isControlsLocked,
                             drawer = state.isQueueDrawerOpen, panelOpen = selected != null,
                             gestureSettings = state.gestureSettings, scrollVertical = comparisonScrollVertical,
+                            showBuffering = sideBySide || !portraitControlsVisible || selected != null || perksOpen ||
+                                state.isControlsLocked,
                             onSingleTap = {
                                 portraitControlInteraction++
                                 portraitControlsVisible = !portraitControlsVisible
@@ -549,12 +569,6 @@ internal fun playerViewResizeMode(mode: ResizeMode): Int = when (mode) {
     ResizeMode.STRETCH -> AspectRatioFrameLayout.RESIZE_MODE_FILL
 }
 
-private data class GestureHint(
-    val label: String,
-    val progress: Float? = null,
-    val isScrub: Boolean = false,
-)
-
 @Composable
 internal fun PlayerVideoSurface(
     playerView: PlayerView,
@@ -568,17 +582,14 @@ internal fun PlayerVideoSurface(
     panelOpen: Boolean = false,
     gestureSettings: PlayerSettings = PlayerSettings(),
     scrollVertical: Boolean = false,
+    /** False while the transport controls are over the video; their play button already spins. */
+    showBuffering: Boolean = true,
 ) {
     val p = RcTheme.palette
-    var hint by remember { mutableStateOf<GestureHint?>(null) }
+    var isScrubOverlayActive by remember { mutableStateOf(false) }
     val zoomScale by vm.zoomScale.collectAsStateWithLifecycle()
     val panOffset by vm.panOffset.collectAsStateWithLifecycle()
     val sessionBrightness by vm.sessionBrightness.collectAsStateWithLifecycle()
-    LaunchedEffect(hint) {
-        val shown = hint ?: return@LaunchedEffect
-        delay(1_250)
-        if (hint == shown) hint = null
-    }
 
     Box(Modifier.fillMaxSize()) {
         Video(playerView, exoPlayer, state.playback.resizeMode, state.subtitleStyle,
@@ -597,11 +608,11 @@ internal fun PlayerVideoSurface(
             panY = panOffset.second,
             onSingleTap = onSingleTap,
             onTogglePlayPause = vm::togglePlayPause,
-            onDoubleTapSeek = { delta -> vm.seekBy(delta); hint = GestureHint(signedDelta(delta)) },
-            onScrubStart = { vm.beginScrub(); hint = GestureHint("", isScrub = true) },
-            onScrubUpdate = { vm.updateScrub(it); hint = GestureHint("", isScrub = true) },
-            onScrubFinish = { vm.finishScrub(it); hint = null },
-            onScrubCancel = { vm.cancelScrub(); hint = null },
+            onDoubleTapSeek = { delta -> vm.seekBy(delta) },
+            onScrubStart = { vm.beginScrub(); isScrubOverlayActive = true },
+            onScrubUpdate = { vm.updateScrub(it) },
+            onScrubFinish = { vm.finishScrub(it); isScrubOverlayActive = false },
+            onScrubCancel = { vm.cancelScrub(); isScrubOverlayActive = false },
             onBrightnessChange = vm::setSessionBrightness,
             onAudioBoostChange = vm::setAudioBoostDb,
             onSpeedBoostStart = { vm.startSpeedBoost() },
@@ -613,68 +624,45 @@ internal fun PlayerVideoSurface(
             ComparisonOverlay(state.playback, vm, panelOpen, scrollVertical, Modifier.matchParentSize())
         }
 
-        if (state.isSpeedBoosted) {
+        AnimatedVisibility(
+            visible = state.isSpeedBoosted,
+            enter = fadeIn(tween(120)) + scaleIn(initialScale = 0.9f, animationSpec = tween(140)),
+            exit = fadeOut(tween(160)),
+            modifier = Modifier.align(Alignment.TopCenter).padding(top = 20.dp),
+        ) {
             Text(
                 "2.0× SPEED",
-                Modifier.align(Alignment.TopCenter).padding(top = 18.dp)
-                    .background(p.accent.copy(alpha = 0.18f), RcTheme.style.corner(24.dp))
-                    .border(1.dp, p.accent.copy(alpha = 0.8f), RcTheme.style.corner(24.dp))
+                Modifier
+                    .rcOverlaySurface(RoundedCornerShape(24.dp), backing = 0.82f)
                     .padding(horizontal = 16.dp, vertical = 8.dp),
                 color = p.accent,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.ExtraBold,
             )
-        } else if (hint?.isScrub == true && state.scrubPositionMs != null) {
-            val livePos by vm.positionMs.collectAsStateWithLifecycle()
-            val delta = state.scrubPositionMs - livePos
+        }
+        AnimatedVisibility(
+            visible = !state.isSpeedBoosted && isScrubOverlayActive && state.scrubPositionMs != null && state.scrubPreviewEnabled,
+            enter = fadeIn(tween(100)) + scaleIn(initialScale = 0.92f, animationSpec = tween(130)),
+            exit = fadeOut(tween(140)),
+            modifier = Modifier
+                .align(if (wide) Alignment.BottomCenter else Alignment.Center)
+                .padding(bottom = if (wide) 82.dp else 8.dp),
+        ) {
+            val targetMs = state.scrubPositionMs ?: 0L
             Column(
-                Modifier.align(if (wide) Alignment.BottomCenter else Alignment.Center)
-                    .padding(bottom = if (wide) 74.dp else 8.dp)
-                    .rcOverlaySurface(RcTheme.style.corner(12.dp), backing = 0.9f)
-                    .padding(8.dp),
+                Modifier
+                    .rcOverlaySurface(RcTheme.style.corner(14.dp), backing = 0.86f)
+                    .padding(6.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                if (state.scrubPreviewEnabled) Frame(state.scrubPreviewBytes, Modifier.size(128.dp, 72.dp))
-                activeChapterTitle(state.scrubPositionMs, state.playback.chapters)?.let { title ->
+                Frame(state.scrubPreviewBytes, Modifier.size(144.dp, 81.dp))
+                activeChapterTitle(targetMs, state.playback.chapters)?.let { title ->
                     Text(title, color = p.accent, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                Text(
-                    "${shortTimestamp(state.scrubPositionMs)} (${signedDelta(delta)})",
-                    color = p.textPrimary,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
-                )
-            }
-        } else if (hint != null) {
-            val currentHint = hint!!
-            if (currentHint.progress != null) {
-                Column(
-                    Modifier.align(Alignment.Center).rcOverlaySurface(RcTheme.style.corner(14.dp), backing = 0.9f)
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Text(currentHint.label, color = p.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                    Spacer(Modifier.height(8.dp))
-                    LinearProgressIndicator(
-                        progress = { currentHint.progress.coerceIn(0f, 1f) },
-                        Modifier.width(116.dp),
-                        color = p.accent,
-                        trackColor = p.border,
-                    )
-                }
-            } else {
-                Text(
-                    currentHint.label,
-                    Modifier.align(Alignment.Center).rcOverlaySurface(RcTheme.style.corner(28.dp), backing = 0.9f)
-                        .padding(horizontal = 20.dp, vertical = 12.dp),
-                    color = p.textPrimary,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold,
-                )
             }
         }
-        Status(state, vm)
+        Status(state, vm, showBuffering)
         if (locked) LockShield(vm::toggleControlsLock)
     }
 }
@@ -947,7 +935,7 @@ private fun Landscape(
     val locked = state.isControlsLocked
     val drawer = state.isQueueDrawerOpen
     val canHide = playback.isPlaying && playback.errorMessage == null && !locked &&
-        !drawer && !picking && !perksOpen && state.scrubPositionMs == null
+        !drawer && !picking && !perksOpen && !LocalOverflowMenuOpen.current.value && state.scrubPositionMs == null
     LaunchedEffect(visible, canHide, interaction) {
         if (visible && canHide) {
             delay(3500)
@@ -1005,6 +993,7 @@ private fun Landscape(
             panelOpen = picking,
             gestureSettings = gestureSettings,
             scrollVertical = scrollVertical,
+            showBuffering = locked || !visible || picking,
             onSingleTap = {
                 when {
                     picking -> closePicker()
@@ -1029,21 +1018,38 @@ private fun Landscape(
             Column(Modifier.fillMaxSize().graphicsLayer {
                 rotationX = chromeRotationX
                 cameraDistance = 30f * density
-            }.background(Brush.verticalGradient(listOf(
-                Color.Black.copy(alpha = .72f), Color.Transparent, Color.Black.copy(alpha = .84f),
-            ))).displayCutoutPadding().padding(horizontal = 12.dp, vertical = 6.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    Action(Icons.AutoMirrored.Filled.ArrowBack, "Back", back)
+            }.background(Brush.verticalGradient(
+                0f to Color.Black.copy(alpha = .56f),
+                0.24f to Color.Transparent,
+                0.68f to Color.Transparent,
+                1f to Color.Black.copy(alpha = .74f),
+            )).displayCutoutPadding().padding(horizontal = 16.dp, vertical = 10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Box(Modifier.rcOverlaySurface(CircleShape, backing = 0.62f)) {
+                        Action(Icons.AutoMirrored.Filled.ArrowBack, "Back", back)
+                    }
                     Title(playback, Modifier.weight(1f), wide = true)
                     if (playback.activeAiModelId != null || playback.aiErrorMessage != null) {
-                        Pill(playback.aiStatusBadge)
+                        val aiTone = when {
+                            playback.aiStandInName != null -> p.accent
+                            playback.aiInferenceSlow -> p.warning
+                            playback.aiErrorMessage != null -> p.error
+                            else -> p.accent
+                        }
+                        Pill(playback.aiStatusBadge, tone = aiTone, onClick = { pick(Picker.AI) })
                     } else if (playback.hdrUiState.statusBadge != "SDR VIDEO") {
-                        Pill(playback.hdrUiState.statusBadge)
+                        Pill(playback.hdrUiState.statusBadge, onClick = { pick(Picker.HDR) })
                     }
-                    onEnterPip?.let { Action(Icons.Default.PictureInPictureAlt, "Picture in picture", it) }
-                    CastAction(onOpenCast)
-                    Action(Icons.Default.Lock, "Lock controls", { changeTray(false); vm.toggleControlsLock() })
-                    Action(Icons.Default.FullscreenExit, "Portrait", rotate)
+                    Row(
+                        Modifier.rcOverlaySurface(RoundedCornerShape(24.dp), backing = 0.62f)
+                            .padding(horizontal = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        onEnterPip?.let { Action(Icons.Rounded.PictureInPictureAlt, "Picture in picture", it) }
+                        CastAction(onOpenCast)
+                        Action(Icons.Rounded.Lock, "Lock controls", { changeTray(false); vm.toggleControlsLock() })
+                        Action(Icons.Rounded.FullscreenExit, "Portrait", rotate)
+                    }
                 }
                 CastControlBar(castState, vm::toggleCastPlayback, vm::seekCastTo, vm::stopCasting)
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -1234,10 +1240,25 @@ internal fun Title(playback: PlaybackState, modifier: Modifier, wide: Boolean = 
 }
 
 @Composable
-internal fun Pill(label: String) {
+internal fun Pill(
+    label: String,
+    tone: Color = RcTheme.palette.accent,
+    onClick: (() -> Unit)? = null,
+) {
     val p = RcTheme.palette
-    Text(label, Modifier.background(p.card.copy(alpha = .9f), RcTheme.style.corner(8.dp))
-        .padding(horizontal = 8.dp, vertical = 5.dp), p.accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+    val shape = RcTheme.style.corner(10.dp)
+    Text(
+        label,
+        Modifier
+            .clip(shape)
+            .background(p.card.copy(alpha = .92f), shape)
+            .border(0.75.dp, tone.copy(alpha = 0.35f), shape)
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .padding(horizontal = 9.dp, vertical = 5.dp),
+        tone,
+        fontSize = 11.sp,
+        fontWeight = FontWeight.Bold,
+    )
 }
 
 @Composable
@@ -1294,11 +1315,12 @@ private fun Transport(
     inVideoOverlay: Boolean = playFocusRequester != null,
 ) {
     val p = RcTheme.palette
+    val haptics = LocalHapticFeedback.current
     val overlayStyle = inVideoOverlay || playFocusRequester != null
     val profileButtonSize = rememberDeviceLayoutProfile().playerControlButtonSize
     val buttonSize = when {
-        playFocusRequester != null -> (profileButtonSize - 10.dp).coerceAtLeast(56.dp)
-        inVideoOverlay -> (profileButtonSize - 8.dp).coerceAtLeast(48.dp)
+        playFocusRequester != null -> (profileButtonSize - 6.dp).coerceAtLeast(60.dp)
+        inVideoOverlay -> (profileButtonSize - 8.dp).coerceAtLeast(50.dp)
         else -> profileButtonSize
     }
     val style = RcTheme.style
@@ -1307,9 +1329,14 @@ private fun Transport(
     fun Secondary(icon: ImageVector, label: String, click: () -> Unit, enabled: Boolean = true) {
         if (overlayStyle) {
             FilledIconButton(
-                onClick = click,
+                onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    click()
+                },
                 enabled = enabled,
-                modifier = Modifier.size(48.dp),
+                modifier = Modifier
+                    .size(48.dp)
+                    .border(0.75.dp, Color.White.copy(alpha = if (enabled) 0.22f else 0.08f), look.secondaryShape),
                 shape = look.secondaryShape,
                 colors = IconButtonDefaults.filledIconButtonColors(
                     containerColor = look.secondaryContainer,
@@ -1317,38 +1344,59 @@ private fun Transport(
                     disabledContainerColor = look.secondaryContainer.copy(alpha = look.secondaryContainer.alpha / 2f),
                     disabledContentColor = Color.White.copy(alpha = .4f),
                 ),
-            ) { Icon(icon, label, Modifier.size(20.dp)) }
+            ) { Icon(icon, label, Modifier.size(22.dp)) }
         } else {
             Action(icon, label, click, enabled)
         }
     }
-    Row(Modifier.widthIn(max = 440.dp).fillMaxWidth()
-        .heightIn(min = if (overlayStyle) 52.dp else 60.dp).focusGroup(),
+    Row(Modifier.widthIn(max = 420.dp).fillMaxWidth()
+        .heightIn(min = if (overlayStyle) 56.dp else 64.dp).focusGroup(),
         horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-        Secondary(Icons.Default.Replay10, "Back 10 seconds", { vm.seekBy(-10000) })
-        Secondary(Icons.Default.SkipPrevious, "Previous", vm::playPrevious, state.queue.hasPrevious)
+        Secondary(Icons.Rounded.Replay10, "Back 10 seconds", { vm.seekBy(-10000) })
+        Secondary(Icons.Rounded.SkipPrevious, "Previous", vm::playPrevious, state.queue.hasPrevious)
         var playButtonModifier: Modifier = Modifier.size(buttonSize)
         if (playFocusRequester != null) playButtonModifier = playButtonModifier.focusRequester(playFocusRequester)
         if (style.surface == RcSurfaceKind.NEUMORPHIC) {
             playButtonModifier = playButtonModifier.rcSoftShadow(look.playShape)
         }
-        val ring = look.ring ?: if (playFocusRequester != null) Color.White.copy(alpha = .32f) else null
-        if (ring != null) playButtonModifier = playButtonModifier.border(1.5.dp, ring, look.playShape)
-        FilledIconButton(onClick = vm::togglePlayPause, modifier = playButtonModifier, shape = look.playShape,
-            colors = IconButtonDefaults.filledIconButtonColors(containerColor = look.playContainer, contentColor = look.playContent)) {
-            val glyph = if (look.playContainer == Color.Transparent) 34.dp else 26.dp
-            when {
-                state.playback.isBuffering -> CircularProgressIndicator(
-                    modifier = Modifier.size(26.dp),
-                    color = look.playContent,
-                    strokeWidth = 2.5.dp,
-                )
-                state.playback.isPlaying -> Icon(Icons.Default.Pause, "Pause", Modifier.size(glyph))
-                else -> Icon(Icons.Default.PlayArrow, "Play", Modifier.size(glyph))
+        val ring = look.ring ?: if (playFocusRequester != null) Color.White.copy(alpha = .28f) else null
+        if (ring != null) playButtonModifier = playButtonModifier.border(1.dp, ring, look.playShape)
+        FilledIconButton(
+            onClick = {
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                vm.togglePlayPause()
+            },
+            modifier = playButtonModifier,
+            shape = look.playShape,
+            colors = IconButtonDefaults.filledIconButtonColors(containerColor = look.playContainer, contentColor = look.playContent),
+        ) {
+            val glyph = if (look.playContainer == Color.Transparent) 36.dp else 30.dp
+            AnimatedContent(
+                targetState = when {
+                    state.playback.isBuffering -> 0
+                    state.playback.isPlaying -> 1
+                    else -> 2
+                },
+                transitionSpec = {
+                    (scaleIn(spring(dampingRatio = 0.6f, stiffness = 600f), initialScale = 0.4f) + fadeIn(tween(90))) togetherWith
+                        (scaleOut(tween(90), targetScale = 0.4f) + fadeOut(tween(90)))
+                },
+                contentAlignment = Alignment.Center,
+                label = "play pause",
+            ) { face ->
+                when (face) {
+                    0 -> CircularProgressIndicator(
+                        modifier = Modifier.size(26.dp),
+                        color = look.playContent,
+                        strokeWidth = 2.5.dp,
+                    )
+                    1 -> Icon(Icons.Rounded.Pause, "Pause", Modifier.size(glyph))
+                    else -> Icon(Icons.Rounded.PlayArrow, "Play", Modifier.size(glyph))
+                }
             }
         }
-        Secondary(Icons.Default.SkipNext, "Next", vm::playNext, state.queue.hasNext)
-        Secondary(Icons.Default.Forward10, "Forward 10 seconds", { vm.seekBy(10000) })
+        Secondary(Icons.Rounded.SkipNext, "Next", vm::playNext, state.queue.hasNext)
+        Secondary(Icons.Rounded.Forward10, "Forward 10 seconds", { vm.seekBy(10000) })
     }
 }
 
@@ -1362,18 +1410,18 @@ private class TransportLook(
 )
 
 private fun transportLook(kind: RcSurfaceKind, p: RcPalette): TransportLook {
-    val dim = Color.Black.copy(alpha = .42f)
+    val dim = Color(0x990A0D14)
     val round = CircleShape
     return when (kind) {
-        RcSurfaceKind.FROSTED -> TransportLook(round, Color.White.copy(alpha = .16f), Color.White, p.accent, round, Color.White.copy(alpha = .10f))
-        RcSurfaceKind.LIQUID -> TransportLook(round, Color.White.copy(alpha = .22f), Color.White, Color.White.copy(alpha = .6f), round, Color.White.copy(alpha = .14f))
-        RcSurfaceKind.TONAL -> TransportLook(RoundedCornerShape(30), p.accent, p.onAccent, null, RoundedCornerShape(35), p.card)
+        RcSurfaceKind.FROSTED -> TransportLook(round, Color(0xA6141926), Color.White, Color.White.copy(alpha = .34f), round, Color(0x8A0E121C))
+        RcSurfaceKind.LIQUID -> TransportLook(round, Color.White.copy(alpha = .22f), Color.White, Color.White.copy(alpha = .48f), round, Color.White.copy(alpha = .13f))
+        RcSurfaceKind.TONAL -> TransportLook(RoundedCornerShape(30), p.accent, p.onAccent, null, RoundedCornerShape(35), p.card.copy(alpha = .85f))
         RcSurfaceKind.ONE_UI -> TransportLook(round, p.accent, p.onAccent, null, round, dim)
         RcSurfaceKind.SOFT -> TransportLook(RoundedCornerShape(38), p.accent, p.onAccent, null, RoundedCornerShape(38), dim)
-        RcSurfaceKind.GROUPED -> TransportLook(round, Color.Transparent, Color.White, null, round, Color.Transparent)
-        RcSurfaceKind.FLAT -> TransportLook(round, Color.Transparent, p.accent, p.accent, round, Color.Transparent)
+        RcSurfaceKind.GROUPED -> TransportLook(round, Color(0x880B0E14), Color.White, Color.White.copy(alpha = .26f), round, Color(0x660B0E14))
+        RcSurfaceKind.FLAT -> TransportLook(round, Color(0x88000000), p.accent, p.accent.copy(alpha = .7f), round, Color(0x55000000))
         RcSurfaceKind.HUD -> TransportLook(CutCornerShape(28), p.accent, p.onAccent, null, CutCornerShape(28), dim)
-        RcSurfaceKind.CINEMA -> TransportLook(round, Color.White, Color.Black, null, round, Color.Transparent)
+        RcSurfaceKind.CINEMA -> TransportLook(round, Color.White, Color.Black, null, round, Color(0x72000000))
         RcSurfaceKind.NEUMORPHIC -> TransportLook(round, p.cardElevated, p.accent, null, round, p.card)
     }
 }
@@ -1489,6 +1537,9 @@ private fun IsolatedPlayerTimeline(
         }
     }
 }
+/** Whether the toolbar's "More" menu is open; the auto-hide timers wait while it is. */
+private val LocalOverflowMenuOpen = compositionLocalOf { mutableStateOf(false) }
+
 @Composable
 private fun Tools(
     state: PlayerUiState,
@@ -1499,22 +1550,24 @@ private fun Tools(
     setPerksOpen: (Boolean) -> Unit,
 ) {
     val playback = state.playback
-    var overflowExpanded by remember { mutableStateOf(false) }
+    val overflowMenu = LocalOverflowMenuOpen.current
+    var overflowExpanded by overflowMenu
+    DisposableEffect(overflowMenu) { onDispose { overflowMenu.value = false } }
     val tools = listOf(
-        PlayerTool("speed", "Speed", Icons.Default.Speed, playback.speed != 1f),
-        PlayerTool("audio", "Audio", Icons.Default.Audiotrack,
+        PlayerTool("speed", "Speed", Icons.Rounded.Speed, playback.speed != 1f),
+        PlayerTool("audio", "Audio", Icons.Rounded.Audiotrack,
             playback.eqPreset != EqPreset.FLAT || playback.audioDelayMs != 0),
-        PlayerTool("subs", "Subs", Icons.Default.Subtitles,
+        PlayerTool("subs", "Subs", Icons.Rounded.Subtitles,
             playback.subtitleTracks.any { it.selected } || playback.externalSubtitleUri != null),
-        PlayerTool("compare", "Compare", Icons.Default.CompareArrows, playback.comparisonMode != ComparisonMode.OFF),
-        PlayerTool("more", "More", Icons.Default.MoreVert, overflowExpanded),
+        PlayerTool("compare", "Compare", Icons.Rounded.CompareArrows, playback.comparisonMode != ComparisonMode.OFF),
+        PlayerTool("more", "More", Icons.Rounded.MoreVert, overflowExpanded),
     )
     val overflowTools = listOf(
-        PlayerTool("resize", "Resize", Icons.Default.AspectRatio, playback.resizeMode != ResizeMode.FIT),
-        PlayerTool("picture", "Picture", Icons.Default.Tune,
+        PlayerTool("resize", "Resize", Icons.Rounded.AspectRatio, playback.resizeMode != ResizeMode.FIT),
+        PlayerTool("picture", "Picture", Icons.Rounded.Tune,
             playback.vividEnabled || playback.sharpenEnabled || playback.upscaleEnabled),
-        PlayerTool("ai", "AI", Icons.Default.AutoAwesome, playback.activeAiModelId != null),
-        PlayerTool("queue", "Queue", Icons.Default.Queue, state.isQueueDrawerOpen),
+        PlayerTool("ai", "AI", Icons.Rounded.AutoAwesome, playback.activeAiModelId != null),
+        PlayerTool("queue", "Queue", Icons.AutoMirrored.Rounded.QueueMusic, state.isQueueDrawerOpen),
     )
     FloatingPlayerToolbar(
         tools = tools,
@@ -2050,12 +2103,12 @@ private fun LivePanel(
                         } else {
                             state.installedAiModels.forEach { installed ->
                                 Option(
-                                    "${installed.spec.displayName} · ${if (installed.spec.runtime == AiModelRuntime.NCNN) "NCNN frame inference" else "GPU shader"} (${installed.spec.scaleFactor}×)",
+                                    "${installed.spec.shortName} · ${installed.spec.scaleFactor}× · ${if (installed.spec.runtime == AiModelRuntime.NCNN) "Neural, heavy" else "Real-time GPU"}",
                                     state.activeAiModelId == installed.spec.id,
                                 ) { vm.selectAiModel(installed.spec.id) }
                             }
                             Text(
-                                "Enhancements run on SDR video. Real-ESRGAN AnimeVideo-v3 and Real-CUGAN run in the background. If inference falls behind, AI pauses and original playback continues. Frame readback can briefly stall. Use Before / after split in Picture to compare.",
+                                "Enhancement runs on SDR video. Real-time GPU models are made for live playback. A neural model that cannot keep up hands over to a real-time model, so playback stays smooth. To compare, use Picture → Comparison mode → Split and set Strength to 100%.",
                                 color = p.textMuted,
                                 fontSize = 11.sp,
                                 modifier = Modifier.padding(top = 4.dp),
@@ -2079,7 +2132,12 @@ private fun LivePanel(
                             }
                         }
                         playback.aiErrorMessage?.let { err ->
-                            Text(err, color = p.error, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp))
+                            val statusColor = when {
+                                playback.aiStandInName != null -> p.textMuted
+                                playback.aiInferenceSlow -> p.warning
+                                else -> p.error
+                            }
+                            Text(err, color = statusColor, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp))
                         }
                         TextButton(
                             onClick = {

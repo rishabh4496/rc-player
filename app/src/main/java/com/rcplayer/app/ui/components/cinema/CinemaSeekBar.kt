@@ -4,7 +4,9 @@ import com.rcplayer.app.ui.components.rcTrackThickness
 import com.rcplayer.app.ui.components.drawRcTrack
 import com.rcplayer.app.ui.components.drawRcThumb
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -110,12 +112,32 @@ fun CinemaSeekBar(
     var isFocused by remember { mutableStateOf(false) }
     var isDragging by remember { mutableStateOf(false) }
     var dragPositionMs by remember { mutableLongStateOf(currentPosition) }
+    var committedSeekMs by remember { mutableStateOf<Long?>(null) }
+    var committedSeekUntilMs by remember { mutableLongStateOf(0L) }
+    var pendingKeySeekMs by remember { mutableStateOf<Long?>(null) }
+    var pendingKeySeekUntilMs by remember { mutableLongStateOf(0L) }
+    var lastChapterIndex by remember { mutableStateOf(-1) }
     var showRemaining by remember { mutableStateOf(false) }
 
     val active = isFocused || isDragging
-    val grow by animateFloatAsState(if (active) 1f else 0f, label = "cinema seek grow")
+    val grow by animateFloatAsState(
+        targetValue = if (active) 1f else 0f,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = Spring.DampingRatioNoBouncy),
+        label = "cinema seek grow",
+    )
     val seekStyle = RcTheme.style.seek
-    val displayedPosition = if (isDragging) dragPositionMs else currentPosition
+    val nowUptime = android.os.SystemClock.elapsedRealtime()
+    val heldCommit = committedSeekMs?.takeIf {
+        nowUptime < committedSeekUntilMs && kotlin.math.abs(currentPosition - it) > 450L
+    }
+    if (committedSeekMs != null && heldCommit == null) {
+        committedSeekMs = null
+    }
+    val displayedPosition = when {
+        isDragging -> dragPositionMs
+        heldCommit != null -> heldCommit
+        else -> currentPosition
+    }
     val shownPosition = displayedPosition.coerceIn(0L, durationMs.coerceAtLeast(0L))
     val remainingMs = (durationMs.coerceAtLeast(0L) - shownPosition).coerceAtLeast(0L)
     val timeStyle = LocalTextStyle.current.copy(
@@ -187,8 +209,14 @@ fun CinemaSeekBar(
                                 false
                             } else {
                                 val logicalDirection = if (isRtl) -direction else direction
-                                val target = (currentPosition + logicalDirection * 5_000L)
+                                val keyNow = android.os.SystemClock.elapsedRealtime()
+                                val base = pendingKeySeekMs?.takeIf { keyNow < pendingKeySeekUntilMs } ?: currentPosition
+                                val target = (base + logicalDirection * 5_000L)
                                     .coerceIn(0L, durationMs)
+                                pendingKeySeekMs = target
+                                pendingKeySeekUntilMs = keyNow + 700L
+                                committedSeekMs = target
+                                committedSeekUntilMs = keyNow + 450L
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 onPreviewState(target)
                                 onSeekState(target)
@@ -266,6 +294,13 @@ fun CinemaSeekBar(
                                                 isRtl = isRtl,
                                                 insetPx = trackInsetPx,
                                             )
+                                            if (chapters.isNotEmpty()) {
+                                                val chapterIdx = chapters.indexOfLast { it.startMs <= dragPositionMs }
+                                                if (chapterIdx != lastChapterIndex && lastChapterIndex != -1) {
+                                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                }
+                                                lastChapterIndex = chapterIdx
+                                            }
                                             if (onScrubMoveState != null) onScrubMoveState?.invoke(dragPositionMs)
                                             else onPreviewState(dragPositionMs)
                                             change.consume()
@@ -274,8 +309,11 @@ fun CinemaSeekBar(
 
                                     if (!change.pressed) {
                                         finishedNormally = true
+                                        lastChapterIndex = -1
                                         if (isDrag) {
                                             isDragging = false
+                                            committedSeekMs = dragPositionMs
+                                            committedSeekUntilMs = android.os.SystemClock.elapsedRealtime() + 420L
                                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                             if (onScrubFinishState != null) onScrubFinishState?.invoke(dragPositionMs)
                                             else onSeekState(dragPositionMs)
@@ -287,6 +325,8 @@ fun CinemaSeekBar(
                                                 isRtl = isRtl,
                                                 insetPx = trackInsetPx,
                                             )
+                                            committedSeekMs = target
+                                            committedSeekUntilMs = android.os.SystemClock.elapsedRealtime() + 420L
                                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                             onPreviewState(target)
                                             onSeekState(target)
@@ -335,10 +375,10 @@ fun CinemaSeekBar(
                         chapters.forEach { chapter ->
                             val x = cinemaXForPosition(chapter.startMs, effectiveDuration, isRtl, leftX, rightX)
                             drawLine(
-                                color = Color.White.copy(alpha = 0.78f),
-                                start = Offset(x, centerY - thicknessPx / 2f - 2.dp.toPx()),
-                                end = Offset(x, centerY + thicknessPx / 2f + 2.dp.toPx()),
-                                strokeWidth = 1.dp.toPx(),
+                                color = Color.Black.copy(alpha = 0.72f),
+                                start = Offset(x, centerY - thicknessPx / 2f),
+                                end = Offset(x, centerY + thicknessPx / 2f),
+                                strokeWidth = 2.dp.toPx(),
                             )
                         }
                     }

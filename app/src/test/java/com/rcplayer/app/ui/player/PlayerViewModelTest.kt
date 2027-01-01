@@ -100,9 +100,14 @@ class PlayerViewModelTest {
         var appliedAudioDelayMs: Int? = null
         var appliedSubtitleDelayMs: Int? = null
         var appliedHdrPreference: HdrModePreference? = null
+        var stopPlaybackCalls = 0
         private fun update(change: PlaybackState.() -> PlaybackState) {
             stateFlow.value = stateFlow.value.change()
             positionMsFlow.value = stateFlow.value.positionMs
+        }
+        override fun stopPlayback() {
+            stopPlaybackCalls += 1
+            update { copy(currentItem = null, isPlaying = false, isBuffering = false, positionMs = 0L) }
         }
         override fun next() { playlist.next()?.let { stateFlow.value = PlaybackState(it) } }
         override fun previous() { playlist.previous()?.let { stateFlow.value = PlaybackState(it) } }
@@ -734,5 +739,33 @@ class PlayerViewModelTest {
         assertEquals(candidate, downloaded)
         assertEquals(cachedFile.toURI().toString(), engine.externalSubtitleUri)
         cachedFile.delete()
+    }
+
+    @Test fun stopPlaybackStopsEngineClearsScrubAndSpeedBoost() = runTest {
+        val vm = player()
+        engine.playPause()
+        runCurrent()
+        assertTrue(vm.uiState.value.playback.isPlaying)
+
+        vm.startSpeedBoost(2f)
+        vm.beginScrub()
+        vm.updateScrub(4_000L)
+        vm.stopPlayback()
+        runCurrent()
+
+        assertEquals(1, engine.stopPlaybackCalls)
+        assertFalse(vm.uiState.value.playback.isPlaying)
+        assertFalse(vm.uiState.value.isSpeedBoosted)
+        assertNull(vm.uiState.value.scrubPositionMs)
+    }
+
+    @Test fun beginScrubReadsLivePositionFlowInsteadOfFrozenUiState() = runTest {
+        val vm = player()
+        engine.positionMsFlow.value = 7_500L
+
+        vm.beginScrub()
+        runCurrent()
+
+        assertEquals(7_500L, vm.uiState.value.scrubPositionMs)
     }
 }

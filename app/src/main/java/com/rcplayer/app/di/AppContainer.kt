@@ -304,6 +304,21 @@ class AppContainer(appContext: Context) {
                 .distinctUntilChanged()
                 .collect { playbackEngine.setHdrRemasterStrength(it) }
         }
+        // Keep a real-time shader ready to stand in for a neural model that cannot keep up.
+        appScope.launch {
+            aiModelManager.modelsFlow
+                .map { list ->
+                    val installed = list.filter { it.isInstalled }.map { it.spec.id }.toSet()
+                    liveStandInId(installed)
+                }
+                .distinctUntilChanged()
+                .collectLatest { id ->
+                    val shader = id?.let {
+                        runCatching { withContext(Dispatchers.IO) { aiModelManager.readInstalledShader(it) } }.getOrNull()
+                    }
+                    playbackEngine.setAiLiveStandIn(id?.let(AiModelCatalog::findById), shader)
+                }
+        }
         // Bind the selected model and live strength provider to RcPlaybackEngine's combined effects list.
         // The engine omits all enhancement effects for HDR source tracks.
         appScope.launch {
@@ -467,6 +482,35 @@ class AppContainer(appContext: Context) {
         }
     }
 
+    /**
+     * Stops playback completely when leaving the player screen, persists the final resume
+     * position, clears the loaded-queue signature so selecting any video starts cleanly, and
+     * dismisses the playback notification service.
+     */
+    fun stopPlayback() {
+        loadQueueJob?.cancel()
+        loadQueueJob = null
+        prefetchJob?.cancel()
+        val state = playbackEngine.stateFlow.value
+        val current = state.currentItem
+        val pos = playbackEngine.positionMsFlow.value.coerceAtLeast(0L)
+        if (current != null && current.id != unsavedItemId) {
+            lastSavedPositionItemId = current.id
+            lastSavedPositionMs = pos
+            val updatedItem = if (state.durationMs > 0L && current.durationMs <= 0L) {
+                current.copy(durationMs = state.durationMs)
+            } else {
+                current
+            }
+            appScope.launch {
+                runCatching { mediaLibraryRepository.recordPlayback(updatedItem, pos) }
+            }
+        }
+        lastLoadedQueueSignature = emptyList()
+        playbackEngine.stopPlayback()
+        RcMediaSessionService.stopNow(context)
+    }
+
     private suspend fun resumeStartFor(item: VideoItem): Long =
         ResumePolicy.startPosition(settingsStore.getResumePosition(item.id), item.durationMs)
 
@@ -497,3 +541,11 @@ class AppContainer(appContext: Context) {
         playbackEngine.release()
     }
 }
+
+/** Lightest installed shader first: a substitute is only useful if it certainly keeps up. */
+internal fun liveStandInId(installedIds: Set<String>): String? = listOf(
+    "fsrcnnx_x2_fast",
+    "fsrcnn_s_x2_fast",
+    "nnedi3_nns16_win8x6_x2",
+    "anime4k_upscale_cnn_x2_s",
+).firstOrNull { it in installedIds }
