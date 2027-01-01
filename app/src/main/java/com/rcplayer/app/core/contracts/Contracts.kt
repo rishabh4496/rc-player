@@ -118,6 +118,12 @@ interface PlaybackEngine {
     val positionMsFlow: StateFlow<Long>
         get() = kotlinx.coroutines.flow.MutableStateFlow(stateFlow.value.positionMs)
 
+    /**
+     * Where the player is in [itemId] right now, or null when it is on another video. [stateFlow]
+     * and [positionMsFlow] can each be a step behind during a change of video. Main thread only.
+     */
+    fun livePositionMs(itemId: String): Long? = positionMsFlow.value
+
     fun loadQueue(items: List<VideoItem>, startIndex: Int, startPositionMs: Long = 0L)
     fun playPause()
     fun seekTo(positionMs: Long)

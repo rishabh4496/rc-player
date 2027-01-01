@@ -581,6 +581,9 @@ class RcPlaybackEngine(
     )
     override val stateFlow = state.asStateFlow()
 
+    override fun livePositionMs(itemId: String): Long? =
+        exoPlayer.currentPosition.coerceAtLeast(0L).takeIf { exoPlayer.currentMediaItem?.mediaId == itemId }
+
     private val renderersFactory = object : AudioDelayRenderersFactory(context, audioDelayMs::get) {
         override fun getCodecAdapterFactory(): MediaCodecAdapter.Factory = HdrMediaCodecAdapterFactory(
             delegate = super.getCodecAdapterFactory(),

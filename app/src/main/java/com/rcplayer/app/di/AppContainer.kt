@@ -60,6 +60,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.InputStream
 import java.util.concurrent.atomic.AtomicReference
@@ -70,6 +71,8 @@ private data class PlaybackAudioSettings(
     val eqBands: List<Int>,
     val audioBoostDb: Int,
 )
+
+private const val POSITION_SAVE_INTERVAL_MS = 3_000L
 
 @OptIn(UnstableApi::class)
 class AppContainer(appContext: Context) {
@@ -232,6 +235,7 @@ class AppContainer(appContext: Context) {
     private var lastSavedPositionItemId: String? = null
     private var unsavedItemId: String? = null
     private var lastSavedPositionMs: Long = -1L
+    private var closingPlayer = false
 
     init {
         appScope.launch {
@@ -429,22 +433,36 @@ class AppContainer(appContext: Context) {
         appScope.launch {
             playbackEngine.stateFlow.collect { state ->
                 val item = state.currentItem ?: return@collect
-                if (item.id == unsavedItemId) return@collect
-                val pos = state.positionMs
+                if (closingPlayer || item.id == unsavedItemId) return@collect
+                // state.positionMs only moves on player events, so ask the player where it is.
+                val pos = playbackEngine.livePositionMs(item.id) ?: return@collect
                 val itemChanged = item.id != lastSavedPositionItemId
                 val delta = kotlin.math.abs(pos - lastSavedPositionMs)
                 if (itemChanged || (!state.isPlaying && delta >= 500L) || delta >= 3_000L) {
-                    lastSavedPositionItemId = item.id
-                    lastSavedPositionMs = pos
-                    val updatedItem = if (state.durationMs > 0L && item.durationMs <= 0L) {
-                        item.copy(durationMs = state.durationMs)
-                    } else {
-                        item
-                    }
-                    runCatching { mediaLibraryRepository.recordPlayback(updatedItem, pos) }
+                    savePosition(item, pos, state.durationMs)
                 }
             }
         }
+        // Steady playback raises no state changes, so the position is also saved on a timer.
+        appScope.launch {
+            playbackEngine.stateFlow.map { it.isPlaying }.distinctUntilChanged().collectLatest { playing ->
+                while (playing) {
+                    delay(POSITION_SAVE_INTERVAL_MS)
+                    val state = playbackEngine.stateFlow.value
+                    val item = state.currentItem ?: continue
+                    if (item.id == unsavedItemId) continue
+                    val pos = playbackEngine.livePositionMs(item.id) ?: continue
+                    savePosition(item, pos, state.durationMs)
+                }
+            }
+        }
+    }
+
+    private suspend fun savePosition(item: VideoItem, positionMs: Long, durationMs: Long) {
+        lastSavedPositionItemId = item.id
+        lastSavedPositionMs = positionMs
+        val updatedItem = if (durationMs > 0L && item.durationMs <= 0L) item.copy(durationMs = durationMs) else item
+        runCatching { mediaLibraryRepository.recordPlayback(updatedItem, positionMs) }
     }
 
     /**
@@ -493,21 +511,16 @@ class AppContainer(appContext: Context) {
         prefetchJob?.cancel()
         val state = playbackEngine.stateFlow.value
         val current = state.currentItem
-        val pos = playbackEngine.positionMsFlow.value.coerceAtLeast(0L)
-        if (current != null && current.id != unsavedItemId) {
-            lastSavedPositionItemId = current.id
-            lastSavedPositionMs = pos
-            val updatedItem = if (state.durationMs > 0L && current.durationMs <= 0L) {
-                current.copy(durationMs = state.durationMs)
-            } else {
-                current
-            }
-            appScope.launch {
-                runCatching { mediaLibraryRepository.recordPlayback(updatedItem, pos) }
-            }
+        if (current != null && current.id != unsavedItemId && playbackEngine.livePositionMs(current.id) != null) {
+            // The position flow, unlike the player, already shows where a pending tap seek lands.
+            val pos = playbackEngine.positionMsFlow.value.coerceAtLeast(0L)
+            appScope.launch { savePosition(current, pos, state.durationMs) }
         }
         lastLoadedQueueSignature = emptyList()
+        // Tearing the player down emits states that must not overwrite the position just saved.
+        closingPlayer = true
         playbackEngine.stopPlayback()
+        closingPlayer = false
         RcMediaSessionService.stopNow(context)
     }
 
