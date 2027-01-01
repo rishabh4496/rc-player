@@ -1,5 +1,6 @@
 package com.rcplayer.app.ui.components
 
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
@@ -303,20 +304,23 @@ private fun RcNavItem(
 
         RcNavStyle.FLOATING_CAPSULE -> {
             val shape = s.corner(26.dp)
+            // Four full-size capsules need about 280dp; narrower split-screen windows drop the label.
+            val narrow = LocalConfiguration.current.screenWidthDp < 300
             Row(
                 modifier = modifier
                     .clip(shape)
                     .then(tab)
                     .background(Color.White.copy(alpha = 0.17f * glow), shape)
                     .heightIn(min = 48.dp)
-                    .widthIn(min = 56.dp)
+                    .widthIn(min = if (narrow) 48.dp else 56.dp)
                     .animateContentSize()
-                    .padding(horizontal = 14.dp),
+                    .padding(horizontal = if (narrow) 0.dp else 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
             ) {
-                NavIcon(item, selected, if (selected) Color.White else p.textMuted, label = if (selected) null else item.label)
-                if (selected) NavLabel(item.label, Color.White, true, 13.sp)
+                val showLabel = selected && !narrow
+                NavIcon(item, selected, if (selected) Color.White else p.textMuted, label = if (showLabel) null else item.label)
+                if (showLabel) NavLabel(item.label, Color.White, true, 13.sp)
             }
         }
 

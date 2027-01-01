@@ -1,5 +1,13 @@
 package com.rcplayer.app.ui.player
 
+import com.rcplayer.app.core.model.ResizeMode
+import androidx.core.util.Consumer
+import androidx.core.app.PictureInPictureModeChangedInfo
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.runtime.DisposableEffect
+import androidx.activity.ComponentActivity
+import android.content.ContextWrapper
+import android.content.Context
 import com.rcplayer.app.ui.components.poster.PosterVideoThumbnail
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.only
@@ -164,6 +172,13 @@ fun PlayerScreen(
             state.isQueueDrawerOpen -> viewModel.toggleQueueDrawer()
             state.isControlsLocked -> viewModel.toggleControlsLock()
         }
+    }
+    if (rememberInPictureInPicture()) {
+        // The tiny window holds the picture and its subtitles only.
+        Box(modifier.fillMaxSize().background(Color.Black)) {
+            Video(exoPlayer, ResizeMode.FIT, state.subtitleStyle, 1f, 0f, 0f)
+        }
+        return
     }
     if (wide) {
         Landscape(state, viewModel, exoPlayer, onBack, onRequestToggleOrientation,
@@ -343,6 +358,20 @@ fun PlayerScreen(
             }
         }
     }
+}
+
+@Composable
+private fun rememberInPictureInPicture(): Boolean {
+    var context: Context = LocalContext.current
+    while (context !is ComponentActivity && context is ContextWrapper) context = context.baseContext
+    val activity = context as? ComponentActivity ?: return false
+    var inPip by remember(activity) { mutableStateOf(activity.isInPictureInPictureMode) }
+    DisposableEffect(activity) {
+        val listener = Consumer<PictureInPictureModeChangedInfo> { inPip = it.isInPictureInPictureMode }
+        activity.addOnPictureInPictureModeChangedListener(listener)
+        onDispose { activity.removeOnPictureInPictureModeChangedListener(listener) }
+    }
+    return inPip
 }
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)

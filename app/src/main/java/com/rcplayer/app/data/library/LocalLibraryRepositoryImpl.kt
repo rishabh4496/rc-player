@@ -1,5 +1,6 @@
 package com.rcplayer.app.data.library
 
+import android.os.Build
 import android.content.ContentResolver
 import android.content.ContentUris
 import android.content.Intent
@@ -75,7 +76,7 @@ class LocalLibraryRepositoryImpl(
             Media.HEIGHT,
             Media.BUCKET_DISPLAY_NAME,
             Media.DATE_ADDED,
-        )
+        ) + if (Build.VERSION.SDK_INT >= 29) arrayOf(Media.RELATIVE_PATH) else emptyArray()
         return contentResolver.query(collection, columns, null, null, "${Media.DATE_ADDED} DESC")?.use { cursor ->
             buildList {
                 while (cursor.moveToNext()) {
@@ -83,13 +84,16 @@ class LocalLibraryRepositoryImpl(
                     val width = cursor.getInt(4)
                     val height = cursor.getInt(5)
                     val bucket = cursor.getString(6)?.trim()?.takeIf { it.isNotEmpty() }
+                    // The full relative path keeps two folders with the same name apart.
+                    val folder = (if (cursor.columnCount > 8) cursor.getString(8) else null)
+                        ?.trim('/')?.takeIf { it.isNotEmpty() } ?: bucket
                     add(
                         VideoItem(
                             id = uri, title = cursor.getString(1) ?: uri, uri = uri,
                             sourceType = MediaSourceType.LOCAL, sizeBytes = cursor.getLong(2),
                             durationMs = cursor.getLong(3),
                             resolutionLabel = if (width > 0 && height > 0) "${width}x$height" else null,
-                            folderPath = bucket,
+                            folderPath = folder,
                             dateAddedEpochMs = cursor.getLong(7) * 1_000L,
                         ),
                     )

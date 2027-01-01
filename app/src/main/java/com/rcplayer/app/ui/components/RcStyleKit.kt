@@ -1,5 +1,6 @@
 package com.rcplayer.app.ui.components
 
+import androidx.compose.ui.unit.LayoutDirection
 import android.graphics.Paint as NativePaint
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -571,8 +572,7 @@ fun RcSwitch(
             val h = size.height
             val off = Color.White.copy(alpha = 0.20f)
             val track = lerp(off, p.accent, progress)
-            val travel = size.width - h
-            val centerX = h / 2f + travel * progress
+            val centerX = switchThumbCenterX(size.width, h, progress, layoutDirection == LayoutDirection.Rtl)
             val center = Offset(centerX, h / 2f)
             val round = CornerRadius(h / 2f)
             when (s.switchStyle) {
@@ -811,3 +811,9 @@ fun Modifier.rcOverlaySurface(
     shape: Shape = RcTheme.style.cardShape,
     backing: Float = 0.78f,
 ): Modifier = clip(shape).background(Color(0xFF0B0D12).copy(alpha = backing)).rcSurface(shape)
+
+/** Where the thumb sits: it travels from the start edge, which is the right one in RTL layouts. */
+internal fun switchThumbCenterX(width: Float, height: Float, progress: Float, rtl: Boolean): Float {
+    val fromStart = height / 2f + (width - height) * progress
+    return if (rtl) width - fromStart else fromStart
+}

@@ -145,14 +145,15 @@ class LibraryViewModel(
     )
 
     private fun deriveLibraryLists(videos: List<VideoItem>, options: FilterOptions, rawQuery: String): DerivedLists {
-        val folderSummaries = videos
-            .groupBy { normalizeFolderPath(it.folderPath) }
+        val videosByFolder = videos.groupBy { normalizeFolderPath(it.folderPath) }
+        val folderNames = BrowserPresentationOrdering.folderLabels(videosByFolder.keys)
+        val folderSummaries = videosByFolder
             .entries
             .sortedWith(folderComparator(options.presentation))
             .map { (path, items) ->
                 LocalFolderSummary(
                     path = path,
-                    displayName = folderDisplayName(path),
+                    displayName = folderNames.getValue(path),
                     videoCount = items.size,
                     watchedCount = items.count { EpisodeOrdering.isWatched(it) },
                 )

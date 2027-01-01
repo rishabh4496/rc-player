@@ -86,10 +86,14 @@ class SmbBrowserViewModel(
         state.update { it.copy(presentation = presentation) }
     }
 
-    fun playFile(entry: SmbEntry, orderedEntries: List<SmbEntry>? = null) {
+    fun playFile(entry: SmbEntry) {
         val config = state.value.activeShare ?: return
-        // The repository lists only directories and supported videos. Preserve its playback order.
-        val files = (orderedEntries ?: folder).filterNot { it.isDirectory }
+        // The queue is the whole folder in on-screen order; a search only picks where to start.
+        val presentation = state.value.presentation
+        val files = BrowserPresentationOrdering.groupSmbEntries(
+            BrowserPresentationOrdering.sortSmbEntries(folder, presentation),
+            presentation.groupBy,
+        ).flatMap { it.items }.filterNot { it.isDirectory }
         val index = files.indexOf(entry)
         if (index >= 0) playlistController.setQueue(files.map { smbRepository.toVideoItem(config, it) }, index)
     }

@@ -365,7 +365,7 @@ fun NetworkHubScreen(
                                     viewMode = mode,
                                     onOpenFolder = { viewModel.openFolder(entry) },
                                     onPlay = {
-                                        viewModel.playEntry(entry, sortedVisible)
+                                        viewModel.playEntry(entry)
                                         onOpenPlayer()
                                     },
                                     onEnqueue = { viewModel.enqueueEntry(entry) },

@@ -40,10 +40,10 @@ fun <T> BrowserResults(
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val columns = when (viewMode) {
             BrowserViewMode.ADAPTIVE -> if (maxWidth >= 600.dp) layout.gridColumns.coerceAtLeast(2) else if (autoGridOnPhone) 2 else 1
-            BrowserViewMode.LARGE_ICONS -> (maxWidth / 200.dp).toInt().coerceAtLeast(2)
-            BrowserViewMode.MEDIUM_ICONS -> (maxWidth / 150.dp).toInt().coerceAtLeast(3)
-            BrowserViewMode.SMALL_ICONS -> (maxWidth / 118.dp).toInt().coerceAtLeast(4)
-            BrowserViewMode.TILES -> (maxWidth / 230.dp).toInt().coerceAtLeast(2)
+            BrowserViewMode.LARGE_ICONS -> iconColumns(maxWidth.value.toInt(), fit = 200, preferred = 2, smallest = 140)
+            BrowserViewMode.MEDIUM_ICONS -> iconColumns(maxWidth.value.toInt(), fit = 150, preferred = 3, smallest = 100)
+            BrowserViewMode.SMALL_ICONS -> iconColumns(maxWidth.value.toInt(), fit = 118, preferred = 4, smallest = 80)
+            BrowserViewMode.TILES -> iconColumns(maxWidth.value.toInt(), fit = 230, preferred = 2, smallest = 150)
             BrowserViewMode.LIST, BrowserViewMode.DETAILS, BrowserViewMode.CONTENT -> 1
         }
         val grid = viewMode in setOf(
@@ -88,6 +88,13 @@ fun <T> BrowserResults(
         }
     }
 }
+
+/**
+ * Columns for a [widthDp]-wide pane. Keeps at least [preferred] columns, unless that would make
+ * cells narrower than [smallest] dp, as in a narrow split-screen window.
+ */
+internal fun iconColumns(widthDp: Int, fit: Int, preferred: Int, smallest: Int): Int =
+    maxOf(widthDp / fit, minOf(preferred, widthDp / smallest), 1)
 
 @Composable
 private fun BrowserGroupHeader(title: String, color: androidx.compose.ui.graphics.Color, modifier: Modifier) {

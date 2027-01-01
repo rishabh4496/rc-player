@@ -103,7 +103,8 @@ class SmbjClientAdapter(
     private val readTimeoutMs: Long = 30_000L,
     private val socketTimeoutMs: Long = 60_000L,
 ) : SmbClientAdapter {
-    private fun settings(signingEnabled: Boolean) = SmbConfig.builder()
+    // Signing is left at the library default: it refuses to turn signing off while SMB 3 is allowed.
+    private fun settings() = SmbConfig.builder()
         .withSocketFactory(ProxySocketFactory(connectTimeoutMs.toInt()))
         .withTimeout(readTimeoutMs, TimeUnit.MILLISECONDS)
         .withReadTimeout(readTimeoutMs, TimeUnit.MILLISECONDS)
@@ -111,7 +112,6 @@ class SmbjClientAdapter(
         .withReadBufferSize(1024 * 1024)
         .withBufferSize(1024 * 1024)
         .withMultiProtocolNegotiate(true)
-        .withSigningEnabled(signingEnabled)
         .build()
 
     private data class Login(
@@ -120,7 +120,6 @@ class SmbjClientAdapter(
         val username: String,
         val password: String,
         val domain: String,
-        val signingEnabled: Boolean,
     )
 
     private data class Endpoint(val host: String, val port: Int)
@@ -245,7 +244,7 @@ class SmbjClientAdapter(
                     cached.acquire()?.let { return@withLock Acquired(cached, it, false) }
                 }
             }
-            val client = SMBClient(settings(login.signingEnabled))
+            val client = SMBClient(settings())
             val session = try {
                 authenticate(client, config)
             } catch (e: Exception) {
@@ -306,28 +305,19 @@ class SmbjClientAdapter(
             config.username,
             config.password,
             config.domain,
-            signingEnabled = false,
         )
         var retriedStaleSession = false
-        var retriedWithSigning = false
         while (true) {
-            val attemptLogin = login.copy(signingEnabled = retriedWithSigning)
             var acquired: Acquired? = null
             try {
-                val current = acquire(config, attemptLogin)
+                val current = acquire(config, login)
                 acquired = current
                 return block(current.live)
             } catch (e: Exception) {
-                val signingRejected = !attemptLogin.signingEnabled && e.hasAccessDeniedStatus()
-                if (signingRejected && !retriedWithSigning) {
-                    acquired?.let { retire(attemptLogin, it.live) }
-                    retriedWithSigning = true
-                    continue
-                }
                 val current = acquired ?: throw e
                 val error = e.asSmbFailure().error
                 val stale = shouldRetireSmbSession(error)
-                if (stale || current.newlyCreated) retire(attemptLogin, current.live)
+                if (stale || current.newlyCreated) retire(login, current.live)
                 if (!stale || retriedStaleSession) throw e
                 retriedStaleSession = true
             } finally {
@@ -335,11 +325,6 @@ class SmbjClientAdapter(
             }
         }
     }
-
-    private fun Exception.hasAccessDeniedStatus(): Boolean =
-        generateSequence<Throwable>(this) { it.cause }
-            .filterIsInstance<SMBApiException>()
-            .any { it.status == NtStatus.STATUS_ACCESS_DENIED }
 
     /** A blank username tries anonymous first, then guest. Only authentication failures trigger fallback. */
     private fun authenticate(client: SMBClient, config: SmbShareConfig): Session {

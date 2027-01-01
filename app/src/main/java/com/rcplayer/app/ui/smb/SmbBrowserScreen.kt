@@ -350,7 +350,7 @@ fun SmbBrowserScreen(
                         viewMode = viewMode,
                         onOpenFolder = { viewModel.openFolder(entry) },
                         onPlay = {
-                            viewModel.playFile(entry, sortedEntries)
+                            viewModel.playFile(entry)
                             onOpenPlayer()
                         },
                         onEnqueue = { viewModel.enqueueFile(entry) },

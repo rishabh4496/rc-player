@@ -1,5 +1,7 @@
 package com.rcplayer.app.ui.library
 
+import androidx.compose.ui.platform.LocalConfiguration
+import com.rcplayer.app.ui.components.iconColumns
 import com.rcplayer.app.ui.components.RcScreenHeader
 import com.rcplayer.app.ui.components.rcSurface
 import android.text.format.Formatter
@@ -234,7 +236,7 @@ fun HomeLibraryScreen(
         MediaGrid(
             Modifier.fillMaxSize(),
             posters = true,
-            fixedColumns = libraryColumnsFor(state.presentation.viewMode, rememberDeviceLayoutProfile().widthDp),
+            fixedColumns = libraryColumnsFor(state.presentation.viewMode, LocalConfiguration.current.screenWidthDp),
         ) {
             // 1. Header
             fullRow {
@@ -572,11 +574,11 @@ private fun EmptyLibraryCard(message: String, onPickLocalFiles: () -> Unit) {
     }
 }
 
-private fun libraryColumnsFor(viewMode: BrowserViewMode, widthDp: Int): Int? = when (viewMode) {
+internal fun libraryColumnsFor(viewMode: BrowserViewMode, widthDp: Int): Int? = when (viewMode) {
     BrowserViewMode.ADAPTIVE -> null
-    BrowserViewMode.LARGE_ICONS -> maxOf(2, widthDp / 260)
-    BrowserViewMode.MEDIUM_ICONS -> maxOf(3, widthDp / 180)
-    BrowserViewMode.SMALL_ICONS -> maxOf(4, widthDp / 140)
+    BrowserViewMode.LARGE_ICONS -> iconColumns(widthDp, fit = 260, preferred = 2, smallest = 140)
+    BrowserViewMode.MEDIUM_ICONS -> iconColumns(widthDp, fit = 180, preferred = 3, smallest = 100)
+    BrowserViewMode.SMALL_ICONS -> iconColumns(widthDp, fit = 140, preferred = 4, smallest = 80)
     BrowserViewMode.TILES -> maxOf(1, widthDp / 340)
     BrowserViewMode.LIST, BrowserViewMode.DETAILS, BrowserViewMode.CONTENT -> 1
 }

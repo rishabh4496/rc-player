@@ -103,6 +103,16 @@ class NetworkHubViewModelTest {
         assertEquals("1", playlist.queueFlow.value.items.last().id)
     }
 
+    @Test fun queueFollowsOnScreenSortAndIgnoresSearch() {
+        services.result = Result.success(listOf(first, folder, second))
+        vm.selectProfile(profile)
+        vm.setPresentation(BrowserPresentation(BrowserSortField.NAME, BrowserSortOrder.DESCENDING))
+        vm.updateSearchQuery("one")
+        vm.playEntry(first)
+        assertEquals(listOf("2", "1"), playlist.queueFlow.value.items.map { it.id })
+        assertEquals(1, playlist.queueFlow.value.currentIndex)
+    }
+
     @Test fun failedListingCanBeRetried() {
         services.result = Result.failure(IllegalStateException("Offline"))
         vm.selectProfile(profile)

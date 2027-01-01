@@ -713,9 +713,13 @@ class NetworkHubViewModel(
         updateTab(tab.tabId) { it.copy(presentation = presentation) }
     }
 
-    fun playEntry(entry: NetworkEntry, orderedEntries: List<NetworkEntry>? = null) {
+    fun playEntry(entry: NetworkEntry) {
         val tab = activeTab() ?: return
-        val videos = (orderedEntries ?: tab.entries).filterNot { it.isDirectory }
+        // The queue is the whole folder in on-screen order; a search only picks where to start.
+        val videos = BrowserPresentationOrdering.groupNetworkEntries(
+            BrowserPresentationOrdering.sortNetworkEntries(tab.entries, tab.presentation),
+            tab.presentation.groupBy,
+        ).flatMap { it.items }.filterNot { it.isDirectory }
         val index = videos.indexOf(entry)
         if (index >= 0) playlistController.setQueue(videos.map { networkRepository.toVideoItem(tab.profile, it) }, index)
     }

@@ -61,6 +61,30 @@ class BrowserPresentationOrderingTest {
     }
 
     @Test
+    fun foldersSharingANameStaySeparateAndAreToldApart() {
+        val items = listOf(
+            VideoItem("1", "a.mp4", "a", MediaSourceType.LOCAL, folderPath = "Download/Movies"),
+            VideoItem("2", "b.mp4", "b", MediaSourceType.LOCAL, folderPath = "DCIM/Movies"),
+        )
+
+        val sections = BrowserPresentationOrdering.groupVideos(items, BrowserGroupMode.FOLDER)
+
+        assertEquals(listOf("Movies (DCIM)", "Movies (Download)"), sections.map { it.title })
+    }
+
+    @Test
+    fun foldersDifferingOnlyInCaseKeepEveryVideo() {
+        val items = listOf(
+            VideoItem("1", "a.mp4", "a", MediaSourceType.LOCAL, folderPath = "Movies"),
+            VideoItem("2", "b.mp4", "b", MediaSourceType.LOCAL, folderPath = "movies"),
+        )
+
+        val sections = BrowserPresentationOrdering.groupVideos(items, BrowserGroupMode.FOLDER)
+
+        assertEquals(listOf("1", "2"), sections.flatMap { it.items }.map { it.id }.sorted())
+    }
+
+    @Test
     fun groupingProducesVisibleTypeAndFolderSections() {
         val items = listOf(
             VideoItem("1", "a.mp4", "a", MediaSourceType.LOCAL, folderPath = "Movies"),

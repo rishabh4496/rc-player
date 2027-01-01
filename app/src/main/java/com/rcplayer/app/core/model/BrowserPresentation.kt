@@ -134,8 +134,7 @@ object BrowserPresentationOrdering {
     ): List<BrowserSection<VideoItem>> = group(items, mode) { item ->
         when (mode) {
             BrowserGroupMode.TYPE -> fileType(item.title)
-            BrowserGroupMode.FOLDER -> item.folderPath?.substringAfterLast('/')?.substringAfterLast('\\')
-                ?.takeIf(String::isNotBlank) ?: "Root"
+            BrowserGroupMode.FOLDER -> item.folderPath?.trimEnd('/', '\\').orEmpty()
             BrowserGroupMode.KIND -> "Videos"
             BrowserGroupMode.DURATION -> durationGroup(item.durationMs)
             BrowserGroupMode.DATE -> dateGroup(item.dateAddedEpochMs, nowEpochMs)
@@ -232,9 +231,26 @@ object BrowserPresentationOrdering {
         if (items.isEmpty()) return emptyList()
         if (mode == BrowserGroupMode.NONE) return listOf(BrowserSection(null, items))
         // Time and length buckets read in their natural order, not alphabetically.
-        val rank = { key: String -> if (mode == BrowserGroupMode.FOLDER) 0 else BUCKET_ORDER.indexOf(key) }
-        return items.groupBy(keyOf)
-            .toSortedMap(compareBy<String>(rank).thenBy(String.CASE_INSENSITIVE_ORDER) { it })
-            .map { (title, entries) -> BrowserSection(title, entries) }
+        val rank = { title: String -> if (mode == BrowserGroupMode.FOLDER) 0 else BUCKET_ORDER.indexOf(title) }
+        val grouped = items.groupBy(keyOf)
+        val labels = if (mode == BrowserGroupMode.FOLDER) folderLabels(grouped.keys) else emptyMap()
+        // Sort a list, not a map: keys that differ only in case must both survive.
+        return grouped.entries
+            .map { (key, entries) -> BrowserSection(labels[key] ?: key, entries) }
+            .sortedWith(
+                compareBy<BrowserSection<T>> { rank(it.title.orEmpty()) }
+                    .thenBy(String.CASE_INSENSITIVE_ORDER) { it.title.orEmpty() },
+            )
+    }
+
+    /** Folder names for display: the last path segment, plus the parent where two folders share it. */
+    fun folderLabels(paths: Collection<String>): Map<String, String> {
+        val segments = paths.associateWith { path -> path.split('/', '\\').filter(String::isNotBlank) }
+        val shared = segments.values.groupingBy { it.lastOrNull().orEmpty().lowercase() }.eachCount()
+        return segments.mapValues { (_, parts) ->
+            val name = parts.lastOrNull() ?: return@mapValues "Root"
+            val parent = parts.getOrNull(parts.lastIndex - 1)
+            if (shared.getValue(name.lowercase()) > 1 && parent != null) "$name ($parent)" else name
+        }
     }
 }
