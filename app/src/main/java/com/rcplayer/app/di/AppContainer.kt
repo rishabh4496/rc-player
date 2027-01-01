@@ -43,6 +43,7 @@ import com.rcplayer.app.player.AndroidHdrCapabilityChecker
 import com.rcplayer.app.player.CastingService
 import com.rcplayer.app.player.RcMediaSessionService
 import com.rcplayer.app.player.RcPlaybackEngine
+import com.rcplayer.app.player.ResumePolicy
 import com.rcplayer.app.ui.lab.PictureLabViewModel
 import com.rcplayer.app.ui.library.LibraryViewModel
 import com.rcplayer.app.ui.network.NetworkHubViewModel
@@ -390,7 +391,7 @@ class AppContainer(appContext: Context) {
                     val target = queue.currentItem
                     loadQueueJob?.cancel()
                     loadQueueJob = appScope.launch {
-                        val resumePos = target?.let { settingsStore.getResumePosition(it.id) } ?: 0L
+                        val resumePos = target?.let { resumeStartFor(it) } ?: 0L
                         playbackEngine.loadQueue(queue.items, queue.currentIndex, resumePos)
                         scheduleNextSmbPrefetch(queue.nextItem)
                     }
@@ -444,17 +445,24 @@ class AppContainer(appContext: Context) {
         val queue = playlistManager.queueFlow.value
         val current = queue.currentItem ?: return
         val signature = queue.items.map { it.id }
+        val state = playbackEngine.stateFlow.value
+        // Opening a video that has run to its end plays it again rather than showing its last frame.
+        val finished = !state.isPlaying && !state.isBuffering &&
+            ResumePolicy.isFinished(state.positionMs, state.durationMs)
         val alreadyLoadingSame = signature == lastLoadedQueueSignature &&
-            (loadQueueJob?.isActive == true || playbackEngine.stateFlow.value.currentItem?.id == current.id)
+            (loadQueueJob?.isActive == true || (state.currentItem?.id == current.id && !finished))
         if (alreadyLoadingSame) return
         lastLoadedQueueSignature = signature
         loadQueueJob?.cancel()
         loadQueueJob = appScope.launch {
-            val resumePos = settingsStore.getResumePosition(current.id)
+            val resumePos = resumeStartFor(current)
             playbackEngine.loadQueue(queue.items, queue.currentIndex, resumePos)
             scheduleNextSmbPrefetch(queue.nextItem)
         }
     }
+
+    private suspend fun resumeStartFor(item: VideoItem): Long =
+        ResumePolicy.startPosition(settingsStore.getResumePosition(item.id), item.durationMs)
 
     private fun scheduleNextSmbPrefetch(nextItem: VideoItem?) {
         prefetchJob?.cancel()
