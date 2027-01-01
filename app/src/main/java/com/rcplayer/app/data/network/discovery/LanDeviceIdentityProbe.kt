@@ -357,6 +357,8 @@ internal fun probeHostIdentity(
         NetworkProtocol.FTP -> "FTP Server"
         NetworkProtocol.WEBDAV -> "WebDAV Server"
         NetworkProtocol.HTTP -> "HTTP Media Server"
+        NetworkProtocol.JELLYFIN -> "Jellyfin Media Server"
+        NetworkProtocol.PLEX -> "Plex Media Server"
     }
     return DeviceIdentity(friendlyName, hostname, nbns?.workgroup ?: cachedIdentity?.workgroup,
         nbns?.macAddress ?: cachedIdentity?.macAddress, smbGuid, rcInfo?.deviceId ?: cachedIdentity?.rcDeviceId,

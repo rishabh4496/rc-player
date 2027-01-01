@@ -12,8 +12,12 @@ enum class NetworkProtocol(
     FTP("FTP", 21, supportsCredentials = true),
     SFTP("SFTP", 22, supportsCredentials = true),
     HTTP("HTTP Share", 8080, supportsCredentials = true),
+    JELLYFIN("Jellyfin", 8096, supportsCredentials = true),
+    PLEX("Plex", 32400, supportsCredentials = true),
     RC_SHARE("RC Share", 8090, supportsCredentials = false),
 }
+
+enum class NetworkAuthMode { USER_PASSWORD, TOKEN }
 
 data class NetworkHostProfile(
     val id: String,
@@ -34,6 +38,7 @@ data class NetworkHostProfile(
     val macAddress: String? = null,
     val lastActiveHost: String? = null,
     val isFavorite: Boolean = false,
+    val authMode: NetworkAuthMode = NetworkAuthMode.USER_PASSWORD,
 ) {
     fun allCandidateHosts(): List<String> = buildList {
         lastActiveHost?.trim()?.takeIf { it.isNotEmpty() }?.let(::add)

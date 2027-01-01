@@ -116,6 +116,7 @@ import com.rcplayer.app.core.model.DiscoveredHost
 import com.rcplayer.app.core.model.BrowserPresentationOrdering
 import com.rcplayer.app.core.model.BrowserViewMode
 import com.rcplayer.app.core.model.NetworkEntry
+import com.rcplayer.app.core.model.NetworkAuthMode
 import com.rcplayer.app.core.model.NetworkHostProfile
 import com.rcplayer.app.core.model.NetworkProtocol
 import com.rcplayer.app.core.model.NetworkTabState
@@ -1446,6 +1447,7 @@ internal fun HostEditor(
 ) {
     val p = RcTheme.palette
     var protocol by rememberSaveable { mutableStateOf(initial?.protocol ?: NetworkProtocol.SMB) }
+    var authMode by rememberSaveable { mutableStateOf(initial?.authMode ?: NetworkAuthMode.USER_PASSWORD) }
     var name by rememberSaveable { mutableStateOf(initial?.displayName.orEmpty()) }
     var host by rememberSaveable { mutableStateOf(initial?.host.orEmpty()) }
     var port by rememberSaveable { mutableStateOf((initial?.port ?: protocol.defaultPort).toString()) }
@@ -1474,7 +1476,9 @@ internal fun HostEditor(
         if (!editing) emptyList()
         else savedProfiles.filter { it.id != id && it.protocol == protocol }
     }
-    val web = protocol == NetworkProtocol.WEBDAV || protocol == NetworkProtocol.HTTP
+    val web = protocol in setOf(
+        NetworkProtocol.WEBDAV, NetworkProtocol.HTTP, NetworkProtocol.JELLYFIN, NetworkProtocol.PLEX,
+    )
     val smb = protocol.requiresShareName
     val credentials = protocol.supportsCredentials
     val valid = host.isNotBlank() && (port.toIntOrNull() ?: 0) in 1..65535
@@ -1515,6 +1519,8 @@ internal fun HostEditor(
                                     if (protocol != option) {
                                         protocol = option
                                         port = option.defaultPort.toString()
+                                        authMode = if (option == NetworkProtocol.PLEX) NetworkAuthMode.TOKEN
+                                            else NetworkAuthMode.USER_PASSWORD
                                     }
                                 },
                                 label = { Text(option.label) },
@@ -1541,8 +1547,40 @@ internal fun HostEditor(
                     }
                 }
                 if (credentials) {
-                    HostField("Username", username) { username = it }
-                    HostField("Password", password, KeyboardType.Password) { password = it }
+                    if (protocol == NetworkProtocol.JELLYFIN) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            FilterChip(
+                                selected = authMode == NetworkAuthMode.USER_PASSWORD,
+                                onClick = { authMode = NetworkAuthMode.USER_PASSWORD },
+                                label = { Text("Username + password") },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = p.accent, selectedLabelColor = p.onAccent,
+                                    labelColor = p.textPrimary,
+                                ),
+                            )
+                            FilterChip(
+                                selected = authMode == NetworkAuthMode.TOKEN,
+                                onClick = { authMode = NetworkAuthMode.TOKEN },
+                                label = { Text("API key") },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = p.accent, selectedLabelColor = p.onAccent,
+                                    labelColor = p.textPrimary,
+                                ),
+                            )
+                        }
+                    }
+                    if (protocol != NetworkProtocol.PLEX &&
+                        !(protocol == NetworkProtocol.JELLYFIN && authMode == NetworkAuthMode.TOKEN)
+                    ) HostField("Username", username) { username = it }
+                    val secretLabel = when (protocol) {
+                        NetworkProtocol.JELLYFIN -> if (authMode == NetworkAuthMode.TOKEN) "API key / access token" else "Password"
+                        NetworkProtocol.PLEX -> "X-Plex-Token"
+                        else -> "Password"
+                    }
+                    HostField(secretLabel, password, KeyboardType.Password) { password = it }
+                    if (protocol == NetworkProtocol.JELLYFIN && authMode == NetworkAuthMode.USER_PASSWORD) {
+                        Text("RC Player stores the access token returned by Jellyfin.", color = p.textMuted, fontSize = 11.sp)
+                    }
                     if (smb && advanced) HostField("Domain (optional)", domain) { domain = it }
                 }
                 if (!advanced) {
@@ -1733,6 +1771,7 @@ internal fun HostEditor(
                                     macAddress = initial?.macAddress,
                                     lastActiveHost = primaryHost,
                                     isFavorite = initial?.isFavorite ?: false,
+                                    authMode = authMode,
                                 ),
                             )
                         },

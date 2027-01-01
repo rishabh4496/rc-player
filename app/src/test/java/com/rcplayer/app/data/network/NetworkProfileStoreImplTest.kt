@@ -1,6 +1,7 @@
 package com.rcplayer.app.data.network
 
 import com.rcplayer.app.core.model.NetworkHostProfile
+import com.rcplayer.app.core.model.NetworkAuthMode
 import com.rcplayer.app.core.model.NetworkProtocol
 import com.rcplayer.app.core.model.FavoriteFolderBookmark
 import kotlinx.coroutines.flow.first
@@ -118,6 +119,18 @@ class NetworkProfileStoreImplTest {
 
         NetworkProfileStoreImpl(persistence).toggleFavoriteHost(profile.id)
         assertTrue(NetworkProfileStoreImpl(persistence).profilesFlow.first().single().isFavorite)
+    }
+
+    @Test fun mediaServerAuthModePersistsWithEncryptedCredentialBundle() = runBlocking {
+        val profile = NetworkHostProfile(
+            id = "plex", displayName = "Plex", protocol = NetworkProtocol.PLEX,
+            host = "media", password = "plex-access-token", authMode = NetworkAuthMode.TOKEN,
+        )
+        store.saveProfile(profile)
+
+        val metadata = persistence.data.first().asMap().toString()
+        assertFalse(metadata.contains("plex-access-token"))
+        assertEquals(profile, NetworkProfileStoreImpl(persistence).profilesFlow.first().single())
     }
 
     @Test fun legacySmbFavoriteToggleSurvivesReopening() = runBlocking {
