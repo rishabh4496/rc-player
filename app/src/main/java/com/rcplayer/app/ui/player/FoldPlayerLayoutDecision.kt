@@ -5,9 +5,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.remember
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.window.layout.DisplayFeature
 import androidx.window.layout.FoldingFeature
 import androidx.window.layout.WindowInfoTracker
-import androidx.window.layout.WindowLayoutInfo
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
 
 enum class FoldPlayerPosture {
     STANDARD,
@@ -21,8 +23,8 @@ data class FoldPlayerLayoutDecision(
     val hingeEndPx: Int? = null,
 )
 
-fun decideFoldPlayerLayout(layoutInfo: WindowLayoutInfo): FoldPlayerLayoutDecision {
-    val fold = layoutInfo.displayFeatures
+fun decideFoldPlayerLayout(displayFeatures: List<DisplayFeature>?): FoldPlayerLayoutDecision {
+    val fold = displayFeatures.orEmpty()
         .filterIsInstance<FoldingFeature>()
         .firstOrNull { it.state == FoldingFeature.State.HALF_OPENED && it.isSeparating }
         ?: return FoldPlayerLayoutDecision(FoldPlayerPosture.STANDARD)
@@ -45,11 +47,15 @@ fun decideFoldPlayerLayout(layoutInfo: WindowLayoutInfo): FoldPlayerLayoutDecisi
 @Composable
 fun rememberFoldPlayerLayoutDecision(): FoldPlayerLayoutDecision {
     val activity = LocalActivity.current
-    val layoutInfo: State<WindowLayoutInfo> = if (activity == null) {
-        remember { androidx.compose.runtime.mutableStateOf(WindowLayoutInfo(emptyList())) }
+    val displayFeatures: State<List<DisplayFeature>?> = if (activity == null) {
+        remember { androidx.compose.runtime.mutableStateOf<List<DisplayFeature>?>(null) }
     } else {
-        remember(activity) { WindowInfoTracker.getOrCreate(activity).windowLayoutInfo(activity) }
-            .collectAsStateWithLifecycle(initialValue = WindowLayoutInfo(emptyList()))
+        val featureFlow: Flow<List<DisplayFeature>?> = remember(activity) {
+            WindowInfoTracker.getOrCreate(activity)
+                .windowLayoutInfo(activity)
+                .map { it.displayFeatures }
+        }
+        featureFlow.collectAsStateWithLifecycle(initialValue = null)
     }
-    return remember(layoutInfo.value) { decideFoldPlayerLayout(layoutInfo.value) }
+    return remember(displayFeatures.value) { decideFoldPlayerLayout(displayFeatures.value) }
 }

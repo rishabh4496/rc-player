@@ -3,7 +3,6 @@ package com.rcplayer.app.ui.player
 import android.graphics.Rect
 import androidx.window.layout.DisplayFeature
 import androidx.window.layout.FoldingFeature
-import androidx.window.layout.WindowLayoutInfo
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -13,26 +12,22 @@ class FoldPlayerLayoutDecisionTest {
     @Test
     fun mapsHalfOpenedHorizontalAndVerticalSeparatingFoldsToPosturesAndHingeBounds() {
         val tabletop = decideFoldPlayerLayout(
-            WindowLayoutInfo(
-                listOf(
-                    TestFoldingFeature(
-                        bounds = rect(0, 720, 1768, 744),
-                        orientation = FoldingFeature.Orientation.HORIZONTAL,
-                        state = FoldingFeature.State.HALF_OPENED,
-                        isSeparating = true,
-                    ),
+            listOf(
+                TestFoldingFeature(
+                    bounds = rect(0, 720, 1768, 744),
+                    orientation = FoldingFeature.Orientation.HORIZONTAL,
+                    state = FoldingFeature.State.HALF_OPENED,
+                    isSeparating = true,
                 ),
             ),
         )
         val book = decideFoldPlayerLayout(
-            WindowLayoutInfo(
-                listOf(
-                    TestFoldingFeature(
-                        bounds = rect(864, 0, 888, 2208),
-                        orientation = FoldingFeature.Orientation.VERTICAL,
-                        state = FoldingFeature.State.HALF_OPENED,
-                        isSeparating = true,
-                    ),
+            listOf(
+                TestFoldingFeature(
+                    bounds = rect(864, 0, 888, 2208),
+                    orientation = FoldingFeature.Orientation.VERTICAL,
+                    state = FoldingFeature.State.HALF_OPENED,
+                    isSeparating = true,
                 ),
             ),
         )
@@ -48,39 +43,44 @@ class FoldPlayerLayoutDecisionTest {
     @Test
     fun ignoresFlatNonSeparatingAndNonFoldingWindowFeatures() {
         val flat = decideFoldPlayerLayout(
-            WindowLayoutInfo(
-                listOf(
-                    TestFoldingFeature(
-                        bounds = rect(0, 720, 1768, 744),
-                        orientation = FoldingFeature.Orientation.HORIZONTAL,
-                        state = FoldingFeature.State.FLAT,
-                        isSeparating = true,
-                    ),
+            listOf(
+                TestFoldingFeature(
+                    bounds = rect(0, 720, 1768, 744),
+                    orientation = FoldingFeature.Orientation.HORIZONTAL,
+                    state = FoldingFeature.State.FLAT,
+                    isSeparating = true,
                 ),
             ),
         )
         val nonSeparating = decideFoldPlayerLayout(
-            WindowLayoutInfo(
-                listOf(
-                    TestFoldingFeature(
-                        bounds = rect(0, 720, 1768, 744),
-                        orientation = FoldingFeature.Orientation.HORIZONTAL,
-                        state = FoldingFeature.State.HALF_OPENED,
-                        isSeparating = false,
-                    ),
+            listOf(
+                TestFoldingFeature(
+                    bounds = rect(0, 720, 1768, 744),
+                    orientation = FoldingFeature.Orientation.HORIZONTAL,
+                    state = FoldingFeature.State.HALF_OPENED,
+                    isSeparating = false,
                 ),
             ),
         )
         val nonFoldingFeature = decideFoldPlayerLayout(
-            WindowLayoutInfo(listOf(TestDisplayFeature(rect(0, 0, 12, 1000)))),
+            listOf(TestDisplayFeature(rect(0, 0, 12, 1000))),
         )
-        val noFeatures = decideFoldPlayerLayout(WindowLayoutInfo(emptyList()))
+        val noFeatures = decideFoldPlayerLayout(emptyList())
 
         listOf(flat, nonSeparating, nonFoldingFeature, noFeatures).forEach { decision ->
             assertEquals(FoldPlayerPosture.STANDARD, decision.posture)
             assertNull(decision.hingeStartPx)
             assertNull(decision.hingeEndPx)
         }
+    }
+
+    @Test
+    fun defaultsToStandardOnTheNullActivityPath() {
+        val decision = decideFoldPlayerLayout(null)
+
+        assertEquals(FoldPlayerPosture.STANDARD, decision.posture)
+        assertNull(decision.hingeStartPx)
+        assertNull(decision.hingeEndPx)
     }
 
     private class TestFoldingFeature(
