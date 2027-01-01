@@ -359,7 +359,7 @@ private fun SettingsSegmentedTabs(
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .heightIn(min = 44.dp)
+                    .heightIn(min = 48.dp)
                     .clip(s.buttonShape)
                     .background(if (isSelected) p.accent.copy(alpha = 0.18f) else Color.Transparent)
                     .selectable(isSelected, role = Role.Tab) { onSelect(tab) }

@@ -104,8 +104,9 @@ fun Modifier.rcSurface(
     val base = raised.clip(shape).then(interaction)
     return when (kind) {
         RcSurfaceKind.FROSTED -> base
-            .background(Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.11f), Color.White.copy(alpha = 0.055f))))
-            .background(if (highlighted) p.accent.copy(alpha = 0.14f) else Color.Transparent)
+            .background(p.card.copy(alpha = GLASS_TINT))
+            .background(Brush.verticalGradient(listOf(Color.White.copy(alpha = FROST_TOP), Color.White.copy(alpha = FROST_BOTTOM))))
+            .background(if (highlighted) p.accent.copy(alpha = FROST_HIGHLIGHT) else Color.Transparent)
             .border(
                 1.dp,
                 Brush.linearGradient(
@@ -119,11 +120,12 @@ fun Modifier.rcSurface(
             )
 
         RcSurfaceKind.LIQUID -> base
-            .background(Color.White.copy(alpha = 0.075f))
-            .background(if (highlighted) p.accent.copy(alpha = 0.18f) else Color.Transparent)
+            .background(p.card.copy(alpha = GLASS_TINT))
+            .background(Color.White.copy(alpha = LIQUID_BASE))
+            .background(if (highlighted) p.accent.copy(alpha = LIQUID_HIGHLIGHT) else Color.Transparent)
             .background(
                 Brush.verticalGradient(
-                    0f to Color.White.copy(alpha = 0.10f),
+                    0f to Color.White.copy(alpha = LIQUID_SHEEN),
                     0.45f to Color.Transparent,
                     1f to Color.White.copy(alpha = 0.03f),
                 ),
@@ -209,6 +211,51 @@ fun Modifier.rcSoftShadow(shape: Shape, offset: Dp = 5.dp, blur: Dp = 11.dp): Mo
     }
 }
 
+// Glass cards carry a dark tint, like real frosted glass: glows stay bright around them
+// while text on them keeps 4.5:1 contrast.
+private const val GLASS_TINT = 0.72f
+private const val FROST_TOP = 0.075f
+private const val FROST_BOTTOM = 0.04f
+private const val FROST_HIGHLIGHT = 0.10f
+private const val LIQUID_BASE = 0.05f
+private const val LIQUID_HIGHLIGHT = 0.125f
+private const val LIQUID_SHEEN = 0.07f
+
+/** One radial glow on the screen canvas; position and radius are fractions of the screen. */
+internal data class BackdropGlow(val color: Color, val x: Float, val y: Float, val radius: Float)
+
+internal fun backdropGlows(kind: RcSurfaceKind, p: RcPalette): List<BackdropGlow> = when (kind) {
+    RcSurfaceKind.FROSTED -> listOf(
+        BackdropGlow(p.accent.copy(alpha = 0.30f), 0.05f, 0.08f, 0.42f),
+        BackdropGlow(p.secondaryAccent.copy(alpha = 0.24f), 1.0f, 0.42f, 0.46f),
+        BackdropGlow(p.accent.copy(alpha = 0.14f), 0.2f, 0.98f, 0.40f),
+    )
+    RcSurfaceKind.LIQUID -> listOf(
+        BackdropGlow(p.secondaryAccent.copy(alpha = 0.40f), 0.92f, 0.04f, 0.40f),
+        BackdropGlow(Color(0xFFFF5FA8).copy(alpha = 0.22f), 0.0f, 0.45f, 0.38f),
+        BackdropGlow(p.accent.copy(alpha = 0.34f), 0.75f, 0.95f, 0.45f),
+    )
+    RcSurfaceKind.CINEMA -> listOf(BackdropGlow(p.accent.copy(alpha = 0.13f), 0.5f, -0.05f, 0.55f))
+    RcSurfaceKind.SOFT -> listOf(BackdropGlow(p.accent.copy(alpha = 0.10f), 0.15f, -0.05f, 0.42f))
+    else -> emptyList()
+}
+
+/** The lightest each see-through surface gets: its fill layers, bottom first. Solid surfaces have none. */
+internal fun brightestFills(kind: RcSurfaceKind, p: RcPalette, highlighted: Boolean): List<Color> = when (kind) {
+    RcSurfaceKind.FROSTED -> listOfNotNull(
+        p.card.copy(alpha = GLASS_TINT),
+        Color.White.copy(alpha = FROST_TOP),
+        p.accent.copy(alpha = FROST_HIGHLIGHT).takeIf { highlighted },
+    )
+    RcSurfaceKind.LIQUID -> listOfNotNull(
+        p.card.copy(alpha = GLASS_TINT),
+        Color.White.copy(alpha = LIQUID_BASE),
+        p.accent.copy(alpha = LIQUID_HIGHLIGHT).takeIf { highlighted },
+        Color.White.copy(alpha = LIQUID_SHEEN),
+    )
+    else -> emptyList()
+}
+
 /** Screen canvas. Everything here is static and cached, so it costs nothing while idle. */
 @Composable
 fun Modifier.rcBackdrop(): Modifier {
@@ -216,25 +263,12 @@ fun Modifier.rcBackdrop(): Modifier {
     val kind = RcTheme.style.surface
     return drawWithCache {
         val base = Brush.verticalGradient(listOf(p.canvasStart, p.canvasEnd))
-        fun glow(color: Color, x: Float, y: Float, radius: Float) = Brush.radialGradient(
-            listOf(color, Color.Transparent),
-            center = Offset(size.width * x, size.height * y),
-            radius = (size.maxDimension * radius).coerceAtLeast(1f),
-        )
-        val glows = when (kind) {
-            RcSurfaceKind.FROSTED -> listOf(
-                glow(p.accent.copy(alpha = 0.30f), 0.05f, 0.08f, 0.42f),
-                glow(p.secondaryAccent.copy(alpha = 0.24f), 1.0f, 0.42f, 0.46f),
-                glow(p.accent.copy(alpha = 0.14f), 0.2f, 0.98f, 0.40f),
+        val glows = backdropGlows(kind, p).map { glow ->
+            Brush.radialGradient(
+                listOf(glow.color, Color.Transparent),
+                center = Offset(size.width * glow.x, size.height * glow.y),
+                radius = (size.maxDimension * glow.radius).coerceAtLeast(1f),
             )
-            RcSurfaceKind.LIQUID -> listOf(
-                glow(p.secondaryAccent.copy(alpha = 0.40f), 0.92f, 0.04f, 0.40f),
-                glow(Color(0xFFFF5FA8).copy(alpha = 0.22f), 0.0f, 0.45f, 0.38f),
-                glow(p.accent.copy(alpha = 0.34f), 0.75f, 0.95f, 0.45f),
-            )
-            RcSurfaceKind.CINEMA -> listOf(glow(p.accent.copy(alpha = 0.13f), 0.5f, -0.05f, 0.55f))
-            RcSurfaceKind.SOFT -> listOf(glow(p.accent.copy(alpha = 0.10f), 0.15f, -0.05f, 0.42f))
-            else -> emptyList()
         }
         onDrawBehind {
             drawRect(base)

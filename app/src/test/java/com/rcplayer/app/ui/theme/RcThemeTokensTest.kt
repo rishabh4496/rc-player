@@ -1,5 +1,8 @@
 package com.rcplayer.app.ui.theme
 
+import com.rcplayer.app.ui.components.brightestFills
+import com.rcplayer.app.ui.components.backdropGlows
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
@@ -76,6 +79,28 @@ class RcThemeTokensTest {
                 }
             }
         }
+    }
+
+    /** Glass styles draw see-through cards over coloured glows, which solid palette checks miss. */
+    @Test fun mutedTextStaysReadableOnGlassOverItsGlows() {
+        val failures = mutableListOf<String>()
+        RcThemeId.entries.forEach { id ->
+            listOf(RcUiStyle.GLASSMORPHISM, RcUiStyle.LIQUID_GLASS).forEach { style ->
+                val tokens = styleTokensFor(style)
+                val p = paletteFor(id).adaptedTo(tokens)
+                listOf(false, true).forEach { highlighted ->
+                    backdropGlows(tokens.surface, p).forEachIndexed { index, glow ->
+                        var surface = glow.color.compositeOver(p.canvasStart)
+                        brightestFills(tokens.surface, p, highlighted).forEach { surface = it.compositeOver(surface) }
+                        val ratio = contrastRatio(p.textMuted, surface)
+                        if (ratio < 4.5f) {
+                            failures += "${id.name}/${style.name} glow $index highlighted=$highlighted: %.2f".format(ratio)
+                        }
+                    }
+                }
+            }
+        }
+        assertTrue(failures.joinToString("\n"), failures.isEmpty())
     }
 
     @Test fun savedStylesFromEarlierBuildsStillResolve() {

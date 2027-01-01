@@ -778,21 +778,21 @@ private fun VideoTileCard(
                 recentlyPlayedLabel(video)?.let { played ->
                     Text(
                         text = played,
-                        color = p.textMuted.copy(alpha = 0.58f),
-                        fontSize = 9.sp,
+                        color = p.textMuted,
+                        fontSize = 11.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
-            IconButton(onClick = onQueue, modifier = Modifier.size(40.dp)) {
+            IconButton(onClick = onQueue, modifier = Modifier.size(48.dp)) {
                 Icon(Icons.AutoMirrored.Filled.PlaylistAdd, "Add ${video.title} to queue", tint = p.textMuted, modifier = Modifier.size(18.dp))
             }
             if (onRemoveFromLibrary != null) {
                 Box {
                     IconButton(
                         onClick = { removeMenuExpanded = true },
-                        modifier = Modifier.size(40.dp),
+                        modifier = Modifier.size(48.dp),
                     ) {
                         Icon(Icons.Default.MoreVert, "More options for ${video.title}", tint = p.textMuted, modifier = Modifier.size(18.dp))
                     }
@@ -879,8 +879,8 @@ private fun VideoBrowseRow(
                 recentlyPlayedLabel(video)?.let { played ->
                     Text(
                         text = played,
-                        color = p.textMuted.copy(alpha = 0.58f),
-                        fontSize = 9.sp,
+                        color = p.textMuted,
+                        fontSize = 11.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )

@@ -101,11 +101,12 @@ fun FloatingPlayerToolbar(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center,
                     ) {
-                        Icon(tool.icon, contentDescription = tool.label, modifier = Modifier.size(19.dp), tint = color)
+                        // The text below names the tool; a description here would be read twice.
+                        Icon(tool.icon, contentDescription = null, modifier = Modifier.size(19.dp), tint = color)
                         Text(
                             tool.label,
                             color = color,
-                            fontSize = 9.sp,
+                            fontSize = 11.sp,
                             fontWeight = if (tool.selected) FontWeight.SemiBold else FontWeight.Medium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,

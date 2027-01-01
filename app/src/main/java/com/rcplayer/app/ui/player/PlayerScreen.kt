@@ -1,5 +1,15 @@
 package com.rcplayer.app.ui.player
 
+import com.rcplayer.app.ui.components.rcFocusableRing
+import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.Key
+import androidx.compose.foundation.layout.sizeIn
 import com.rcplayer.app.core.model.ResizeMode
 import androidx.core.util.Consumer
 import androidx.core.app.PictureInPictureModeChangedInfo
@@ -274,6 +284,14 @@ fun PlayerScreen(
             }
         }
         Column(modifier.fillMaxSize().rcBackdrop()
+            // Remotes and keyboards cannot tap the video, so any arrow press brings the controls back.
+            .onPreviewKeyEvent { event ->
+                if (event.type == KeyEventType.KeyDown && event.key in DirectionKeys) {
+                    portraitControlsVisible = true
+                    portraitControlInteraction++
+                }
+                false
+            }
             .safeDrawingPadding()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Action(Icons.AutoMirrored.Filled.ArrowBack, "Back", onBack)
@@ -359,6 +377,10 @@ fun PlayerScreen(
         }
     }
 }
+
+private val DirectionKeys = setOf(
+    Key.DirectionLeft, Key.DirectionRight, Key.DirectionUp, Key.DirectionDown, Key.DirectionCenter,
+)
 
 @Composable
 private fun rememberInPictureInPicture(): Boolean {
@@ -554,7 +576,7 @@ private fun PlayerVideoSurface(
             ) {
                 if (state.scrubPreviewEnabled) Frame(state.scrubPreviewBytes, Modifier.size(128.dp, 72.dp))
                 activeChapterTitle(state.scrubPositionMs, state.playback.chapters)?.let { title ->
-                    Text(title, color = p.accent, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(title, color = p.accent, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 Text(
                     "${shortTimestamp(state.scrubPositionMs)} (${signedDelta(delta)})",
@@ -628,6 +650,7 @@ private fun ComparisonOverlay(
                 }
                 Box(
                     Modifier.offset(x = maxWidth * dividerX - 24.dp).width(48.dp).fillMaxHeight()
+                        .adjustableDivider("Comparison divider", dividerX, xLimit, vertical = false, vm::setComparisonDivider)
                         .pointerInput(widthPx, xLimit) {
                             var dragX = latestDividerX
                             detectDragGestures(onDragStart = { dragX = latestDividerX }) { change, drag ->
@@ -639,7 +662,7 @@ private fun ComparisonOverlay(
                     contentAlignment = Alignment.Center,
                 ) {
                     Box(Modifier.width(2.dp).fillMaxHeight().background(Color.White.copy(alpha = .82f)))
-                    ComparisonHandle("Drag comparison divider")
+                    ComparisonHandle()
                 }
             }
             ComparisonMode.SIDE_BY_SIDE -> {
@@ -650,6 +673,7 @@ private fun ComparisonOverlay(
             ComparisonMode.SCROLL_SWIPE -> {
                 if (scrollVertical) {
                     Box(Modifier.offset(y = maxHeight * dividerY - 24.dp).fillMaxWidth().height(48.dp)
+                        .adjustableDivider("Vertical wipe", dividerY, .96f, vertical = true, vm::setComparisonDividerY)
                         .pointerInput(heightPx) {
                             var dragY = latestDividerY
                             detectDragGestures(onDragStart = { dragY = latestDividerY }) { change, drag ->
@@ -659,10 +683,11 @@ private fun ComparisonOverlay(
                             }
                         }, contentAlignment = Alignment.Center) {
                         Box(Modifier.fillMaxWidth().height(2.dp).background(Color.White.copy(alpha = .82f)))
-                        ComparisonHandle("Drag vertical wipe")
+                        ComparisonHandle()
                     }
                 } else {
                     Box(Modifier.offset(x = maxWidth * dividerX - 24.dp).width(48.dp).fillMaxHeight()
+                        .adjustableDivider("Horizontal wipe", dividerX, xLimit, vertical = false, vm::setComparisonDivider)
                         .pointerInput(widthPx, xLimit) {
                             var dragX = latestDividerX
                             detectDragGestures(onDragStart = { dragX = latestDividerX }) { change, drag ->
@@ -672,7 +697,7 @@ private fun ComparisonOverlay(
                             }
                         }, contentAlignment = Alignment.Center) {
                         Box(Modifier.width(2.dp).fillMaxHeight().background(Color.White.copy(alpha = .82f)))
-                        ComparisonHandle("Drag horizontal wipe")
+                        ComparisonHandle()
                     }
                 }
                 ComparisonLabel("ORIGINAL", Modifier.align(Alignment.TopStart).padding(start = 10.dp, top = 46.dp))
@@ -692,6 +717,8 @@ private fun ComparisonOverlay(
                 ComparisonLabel(labels.getOrElse(3) { "AI Model" }, Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 122.dp))
                 Box(
                     Modifier.offset(x = maxWidth * dividerX - 28.dp, y = maxHeight * dividerY - 28.dp).size(56.dp)
+                        .adjustableDivider("Quad comparison, horizontal", dividerX, xLimit, vertical = false, vm::setComparisonDivider)
+                        .adjustableDivider("Quad comparison, vertical", dividerY, .96f, vertical = true, vm::setComparisonDividerY)
                         .pointerInput(widthPx, heightPx, xLimit) {
                             var dragX = latestDividerX
                             var dragY = latestDividerY
@@ -707,18 +734,44 @@ private fun ComparisonOverlay(
                             }
                         },
                     contentAlignment = Alignment.Center,
-                ) { ComparisonHandle("Adjust quad comparison") }
+                ) { ComparisonHandle() }
             }
         }
     }
 }
 
+/** Makes a drag handle usable without touch: TalkBack sees a slider and arrow keys move it. */
+private fun Modifier.adjustableDivider(
+    label: String,
+    value: Float,
+    max: Float,
+    vertical: Boolean,
+    onChange: (Float) -> Unit,
+): Modifier {
+    fun move(to: Float) = onChange(to.coerceIn(.04f, max))
+    return onKeyEvent { event ->
+        val direction = when (event.key) {
+            if (vertical) Key.DirectionUp else Key.DirectionLeft -> -1
+            if (vertical) Key.DirectionDown else Key.DirectionRight -> 1
+            else -> return@onKeyEvent false
+        }
+        if (event.type == KeyEventType.KeyDown) move(value + direction * .05f)
+        true
+    }
+        .focusable()
+        .semantics {
+            contentDescription = label
+            progressBarRangeInfo = ProgressBarRangeInfo(value, .04f..max)
+            setProgress { target -> move(target); true }
+        }
+}
+
 @Composable
-private fun ComparisonHandle(description: String) {
+private fun ComparisonHandle() {
     Surface(Modifier.size(44.dp), RoundedCornerShape(50), color = RcTheme.palette.accent,
         shadowElevation = 6.dp, border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = .6f))) {
         Box(contentAlignment = Alignment.Center) {
-            Icon(Icons.Default.DragHandle, description, tint = Color.White)
+            Icon(Icons.Default.DragHandle, null, tint = Color.White)
         }
     }
 }
@@ -726,7 +779,7 @@ private fun ComparisonHandle(description: String) {
 @Composable
 private fun ComparisonLabel(label: String, modifier: Modifier = Modifier) {
     Text(label.uppercase(Locale.ROOT), modifier.background(Color.Black.copy(alpha = .72f), RcTheme.style.corner(8.dp))
-        .padding(horizontal = 8.dp, vertical = 5.dp), color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold,
+        .padding(horizontal = 8.dp, vertical = 5.dp), color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold,
         maxLines = 1, overflow = TextOverflow.Ellipsis)
 }
 
@@ -744,7 +797,7 @@ private fun ComparisonStrip(
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
         ComparisonMode.entries.forEach { option ->
             FilterChip(selected = mode == option, onClick = { onModeChange(option) },
-                label = { Text(option.label, fontSize = 10.sp) },
+                label = { Text(option.label, fontSize = 11.sp) },
                 colors = FilterChipDefaults.filterChipColors(selectedContainerColor = p.accent.copy(alpha = .24f)))
         }
         if (mode == ComparisonMode.SCROLL_SWIPE) {
@@ -1118,7 +1171,7 @@ private fun Title(playback: PlaybackState, modifier: Modifier, wide: Boolean = f
 private fun Pill(label: String) {
     val p = RcTheme.palette
     Text(label, Modifier.background(p.card.copy(alpha = .9f), RcTheme.style.corner(8.dp))
-        .padding(horizontal = 8.dp, vertical = 5.dp), p.accent, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+        .padding(horizontal = 8.dp, vertical = 5.dp), p.accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
 }
 
 @Composable
@@ -1190,7 +1243,7 @@ private fun Transport(
             FilledIconButton(
                 onClick = click,
                 enabled = enabled,
-                modifier = Modifier.size(40.dp),
+                modifier = Modifier.size(48.dp),
                 shape = look.secondaryShape,
                 colors = IconButtonDefaults.filledIconButtonColors(
                     containerColor = look.secondaryContainer,
@@ -1358,7 +1411,7 @@ private fun IsolatedPlayerTimeline(
         ) {
             if (scrubPreviewEnabled) Frame(scrubPreviewBytes, Modifier.size(120.dp, 68.dp))
             activeChapterTitle(target, chapters)?.let { title ->
-                Text(title, color = p.accent, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(title, color = p.accent, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             Text(
                 "${shortTimestamp(target)}  (${signedDelta(target - positionMs)})",
@@ -1537,7 +1590,7 @@ private fun LivePanel(
                         }
                         Column(Modifier.fillMaxWidth().padding(top = 8.dp)
                             .rcSurface(RcTheme.style.corner(12.dp)).padding(10.dp)) {
-                            Text("GESTURE MAP", color = p.accent, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                            Text("GESTURE MAP", color = p.accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                             Text("Double tap left / right · seek 10 sec", color = p.textPrimary, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
                             Text("Swipe vertically · brightness / volume", color = p.textPrimary, fontSize = 11.sp)
                             Text("Swipe horizontally · scrub · pinch / drag · zoom", color = p.textPrimary, fontSize = 11.sp)
@@ -1781,7 +1834,7 @@ private fun LivePanel(
                             ComparisonMode.entries.forEach { mode ->
                                 FilterChip(selected = playback.comparisonMode == mode,
                                     onClick = { chooseComparisonMode(vm, mode, playback.comparisonDivider) },
-                                    label = { Text(mode.label, fontSize = 10.sp) })
+                                    label = { Text(mode.label, fontSize = 11.sp) })
                             }
                         }
                         playback.enhancementsBlockedReason?.let {
@@ -1819,22 +1872,26 @@ private fun LivePanel(
                                 "Green" to PlatformColor.GREEN,
                             ).forEach { (name, color) ->
                                 val argb = color.toLong() and 0xFFFFFFFFL
-                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Column(
+                                    Modifier.rcFocusableRing(addFocusable = false)
+                                        .selectable(state.subtitleStyle.textColorArgb == argb, role = Role.RadioButton) {
+                                            vm.updateSubtitleStyle(
+                                                argb,
+                                                state.subtitleStyle.backgroundOpacity,
+                                                state.subtitleStyle.edgeOutline,
+                                                state.subtitleStyle.bottomPaddingFraction,
+                                            )
+                                        }
+                                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                ) {
                                     Box(
                                         Modifier.size(30.dp).clip(RoundedCornerShape(50)).background(Color(color))
                                             .border(if (state.subtitleStyle.textColorArgb == argb) 2.dp else 1.dp,
                                                 if (state.subtitleStyle.textColorArgb == argb) p.accent else p.border,
-                                                RoundedCornerShape(50))
-                                            .clickable {
-                                                vm.updateSubtitleStyle(
-                                                    argb,
-                                                    state.subtitleStyle.backgroundOpacity,
-                                                    state.subtitleStyle.edgeOutline,
-                                                    state.subtitleStyle.bottomPaddingFraction,
-                                                )
-                                            },
+                                                RoundedCornerShape(50)),
                                     )
-                                    Text(name, color = p.textMuted, fontSize = 10.sp, modifier = Modifier.padding(top = 3.dp))
+                                    Text(name, color = p.textMuted, fontSize = 11.sp, modifier = Modifier.padding(top = 3.dp))
                                 }
                             }
                         }
@@ -1904,7 +1961,7 @@ private fun LivePanel(
                             ) {
                                 Column(Modifier.fillMaxWidth()) {
                                     Text(candidate.title, color = p.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text("${candidate.language} · ${candidate.format.uppercase(Locale.ROOT)} · ${candidate.sourceName}", color = p.textMuted, fontSize = 10.sp)
+                                    Text("${candidate.language} · ${candidate.format.uppercase(Locale.ROOT)} · ${candidate.sourceName}", color = p.textMuted, fontSize = 11.sp)
                                 }
                             }
                         }

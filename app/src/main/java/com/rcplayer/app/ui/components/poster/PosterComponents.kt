@@ -291,7 +291,7 @@ fun PosterCard(
                 ) {
                     IconButton(
                         onClick = { removeMenuExpanded = true },
-                        modifier = Modifier.size(38.dp),
+                        modifier = Modifier.size(48.dp),
                     ) {
                         Surface(
                             shape = CircleShape,
@@ -383,7 +383,7 @@ private fun PosterCaption(
         if (!subtitle.isNullOrBlank()) {
             Text(
                 text = subtitle,
-                color = if (subtitleIsMetadata) palette.textMuted.copy(alpha = 0.62f) else palette.textMuted,
+                color = palette.textMuted,
                 style = MaterialTheme.typography.bodySmall.tabular(),
                 fontSize = if (subtitleIsMetadata) 10.sp else MaterialTheme.typography.bodySmall.fontSize,
                 maxLines = 1,
