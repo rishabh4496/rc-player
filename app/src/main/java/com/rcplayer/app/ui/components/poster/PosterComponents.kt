@@ -85,7 +85,7 @@ import kotlinx.coroutines.withContext
 /**
  * A selectable movie or episode poster card clipped to a 16:9 cinema frame.
  *
- * When [thumbnail] is omitted, loads local video frames asynchronously via Coil 3 (`videoFrameMillis(1_500L)`)
+ * When [thumbnail] is omitted, loads local video frames asynchronously via Coil 3 (`videoFrameMillis(2_000L)`)
  * and gracefully falls back to [thumbnailBytes] or a cinema placeholder for SMB/network items.
  */
 @OptIn(ExperimentalFoundationApi::class)
@@ -394,7 +394,7 @@ private fun PosterCaption(
 }
 
 /**
- * Loads local video frames asynchronously via Coil 3 (`videoFrameMillis(1_500L)`) and falls back
+ * Loads local video frames asynchronously via Coil 3 (`videoFrameMillis(2_000L)`) and falls back
  * cleanly to decoded [thumbnailBytes] or a sleek OLED cinema placeholder for SMB/network sources.
  */
 @Composable
@@ -440,7 +440,7 @@ fun PosterVideoThumbnail(
             val request = remember(context, videoUri) {
                 ImageRequest.Builder(context)
                     .data(videoUri)
-                    .videoFrameMillis(1_500L)
+                    .videoFrameMillis(2_000L)
                     .crossfade(true)
                     .build()
             }

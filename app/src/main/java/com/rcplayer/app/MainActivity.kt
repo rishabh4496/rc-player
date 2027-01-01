@@ -14,6 +14,7 @@ import android.content.res.Configuration
 import android.os.Build
 import android.annotation.SuppressLint
 import android.os.Bundle
+import android.os.PowerManager
 import android.view.Display
 import android.view.KeyEvent
 import android.util.Rational
@@ -30,6 +31,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import com.rcplayer.app.core.model.HdrFormat
@@ -259,11 +261,33 @@ class MainActivity : ComponentActivity() {
         return refreshModeFor(screen.supportedModes.map { it.toScreenMode() }, screen.mode.toScreenMode(), fps) ?: 0
     }
 
+    override fun onStart() {
+        super.onStart()
+        container.playbackEngine.setBackgrounded(false)
+    }
+
     override fun onStop() {
         super.onStop()
-        val isPlaying = container.playbackEngine.stateFlow.value.isPlaying
-        if (!isInPictureInPictureMode && isPlaying && !backgroundAudioAllowed) {
-            container.playbackEngine.playPause()
+        // A floating window on a lit screen is still being watched. Behind a dark screen it is not.
+        val screenOn = getSystemService(PowerManager::class.java).isInteractive
+        if (!isInPictureInPictureMode || !screenOn) onPictureHidden()
+    }
+
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        // Closing the floating window stops the activity while it still reports picture-in-picture,
+        // then reports the change. Expanding it back to full screen leaves the activity started.
+        if (!isInPictureInPictureMode && lifecycle.currentState == Lifecycle.State.CREATED) {
+            onPictureHidden()
+        }
+    }
+
+    private fun onPictureHidden() {
+        val engine = container.playbackEngine
+        if (backgroundAudioAllowed) {
+            engine.setBackgrounded(true)
+        } else if (engine.stateFlow.value.isPlaying) {
+            engine.playPause()
             RcMediaSessionService.stopIfIdle(this)
         }
     }

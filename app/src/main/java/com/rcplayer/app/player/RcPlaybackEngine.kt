@@ -16,6 +16,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackException.*
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.common.Tracks
 import androidx.media3.common.VideoFrameProcessingException
 import androidx.media3.common.util.UnstableApi
@@ -49,6 +50,7 @@ import com.rcplayer.app.core.model.HdrFormat
 import com.rcplayer.app.core.model.HdrModePreference
 import com.rcplayer.app.core.model.HdrUiState
 import com.rcplayer.app.core.model.PlaybackState
+import com.rcplayer.app.core.model.MediaSourceType
 import com.rcplayer.app.core.model.MediaStatsInfo
 import com.rcplayer.app.core.model.RepeatMode
 import com.rcplayer.app.core.model.ResizeMode
@@ -488,6 +490,8 @@ class RcPlaybackEngine(
     private var aiErrorMessage: String? = null
     private var requestedSpeed: Float = 1.0f
     private var videoEffectsPipelineInitialized = false
+    private var backgrounded = false
+    private var disabledTrackTypesInForeground: Set<Int> = emptySet()
     private val appContext = context.applicationContext
     private val audioEffects = AudioEffectsController(appContext)
     private val audioDelayMs = AtomicInteger(0)
@@ -655,7 +659,7 @@ class RcPlaybackEngine(
                 replaceChaptersFromTracks(tracks)
                 updateMediaStats()
                 updateSpatialAudio()
-                updateVideoEffects()
+                if (!backgrounded) updateVideoEffects()
             }
 
             override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
@@ -871,6 +875,44 @@ class RcPlaybackEngine(
     private fun Format.codecLabel(): String? = codecs?.takeIf { it.isNotBlank() }
         ?: sampleMimeType?.takeIf { it.isNotBlank() }
 
+    /**
+     * While only audio can be heard, stop decoding picture and subtitles, which also lets the
+     * audio move to the low-power path, and hold a wake lock so playback does not stall.
+     */
+    fun setBackgrounded(value: Boolean) = runOnPlayerThread {
+        if (backgrounded == value) return@runOnPlayerThread
+        backgrounded = value
+        val hidden = listOf(C.TRACK_TYPE_VIDEO, C.TRACK_TYPE_TEXT, C.TRACK_TYPE_IMAGE)
+        val parameters = exoPlayer.trackSelectionParameters
+        if (value) disabledTrackTypesInForeground = parameters.disabledTrackTypes
+        val builder = parameters.buildUpon()
+        hidden.forEach { builder.setTrackTypeDisabled(it, value || it in disabledTrackTypesInForeground) }
+        val current = state.value
+        val offload = value && canOffloadAudio(
+            requestedSpeed, current.audioDelayMs, current.audioBoostDb, current.eqBandLevelsMb,
+        )
+        builder.setAudioOffloadPreferences(
+            TrackSelectionParameters.AudioOffloadPreferences.Builder()
+                .setAudioOffloadMode(
+                    if (offload) {
+                        TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED
+                    } else {
+                        TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED
+                    },
+                )
+                .build(),
+        )
+        exoPlayer.trackSelectionParameters = builder.build()
+        val streaming = current.currentItem?.let { it.sourceType != MediaSourceType.LOCAL } == true
+        exoPlayer.setWakeMode(
+            when {
+                !value -> C.WAKE_MODE_NONE
+                streaming -> C.WAKE_MODE_NETWORK
+                else -> C.WAKE_MODE_LOCAL
+            },
+        )
+    }
+
     private fun updateTracks(tracks: Tracks) {
         val audio = mutableListOf<TrackOption>()
         val subtitles = mutableListOf<TrackOption>()
@@ -906,6 +948,11 @@ class RcPlaybackEngine(
                     format.language, selected,
                 )
             }
+        }
+        // No picture is selected in the background; that must not read as "this video is SDR".
+        if (backgrounded) {
+            state.update { it.copy(audioTracks = audio) }
+            return
         }
         videoFormat = nextVideoFormat
         activeVideoTrack = nextVideoTrack

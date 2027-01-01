@@ -3,7 +3,6 @@ package com.rcplayer.app.player
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
-import androidx.core.content.ContextCompat
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import com.rcplayer.app.MainActivity
@@ -38,6 +37,9 @@ class RcMediaSessionService : MediaSessionService() {
         mediaSession = MediaSession.Builder(this, container.playbackEngine.exoPlayer)
             .setSessionActivity(sessionActivity)
             .build()
+            // Registered here because no controller connects to do it; without this Media3 never
+            // shows the playback notification that keeps the service in the foreground.
+            .also(::addSession)
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
@@ -56,13 +58,10 @@ class RcMediaSessionService : MediaSessionService() {
     }
 
     companion object {
+        // A plain start, called while the app is visible. Media3 promotes the service itself; a
+        // foreground start would crash the app if playback paused before it had done so.
         fun ensureRunning(context: Context) {
-            runCatching {
-                ContextCompat.startForegroundService(
-                    context,
-                    Intent(context, RcMediaSessionService::class.java),
-                )
-            }
+            runCatching { context.startService(Intent(context, RcMediaSessionService::class.java)) }
         }
 
         fun stopIfIdle(context: Context) {
