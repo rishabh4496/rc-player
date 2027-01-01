@@ -54,6 +54,7 @@ import com.rcplayer.app.ui.lab.PictureLabViewModel
 import com.rcplayer.app.ui.lab.SettingsPictureLabScreen
 import com.rcplayer.app.ui.library.HomeLibraryScreen
 import com.rcplayer.app.ui.library.LibraryViewModel
+import com.rcplayer.app.data.library.TmdbLibraryService
 import com.rcplayer.app.ui.network.FavoritesScreen
 import com.rcplayer.app.ui.network.NetworkHubScreen
 import com.rcplayer.app.ui.network.NetworkHubViewModel
@@ -75,6 +76,7 @@ fun RcNavHost(
     networkHubViewModel: NetworkHubViewModel,
     playerViewModel: PlayerViewModel,
     pictureLabViewModel: PictureLabViewModel,
+    tmdbLibraryService: TmdbLibraryService? = null,
     exoPlayer: ExoPlayer?,
     onPickLocalFiles: () -> Unit,
     onStartPlayback: () -> Unit,
@@ -178,6 +180,7 @@ fun RcNavHost(
             when (destination) {
                 RcDestination.LIBRARY -> HomeLibraryScreen(
                     viewModel = libraryViewModel,
+                    tmdbLibraryService = tmdbLibraryService,
                     onPickLocalFiles = onPickLocalFiles,
                     onOpenSmbBrowser = { share ->
                         if (share != null) {

@@ -56,6 +56,20 @@ class SettingsStoreImplTest {
         )
     }
 
+    @Test fun tmdbKeyIsStoredSeparatelyAndEnablesArtworkOnlyWhenPresent() = runTest {
+        assertEquals(false, store.settingsFlow.first().tmdbArtworkEnabled)
+        assertEquals(null, store.getTmdbApiKey())
+
+        store.setTmdbApiKey("  secret-key  ")
+        assertEquals("secret-key", store.getTmdbApiKey())
+        assertEquals(true, store.settingsFlow.first().tmdbArtworkEnabled)
+        assertEquals("secret-key", SettingsStoreImpl(persistence).getTmdbApiKey())
+
+        store.setTmdbApiKey(null)
+        assertEquals(null, store.getTmdbApiKey())
+        assertEquals(false, store.settingsFlow.first().tmdbArtworkEnabled)
+    }
+
     @Test fun legacyHdrPreferenceValuesAreNormalizedOnRead() = runTest {
         store.setDefaultHdrPreference(HdrModePreference.SDR_TONE_MAP)
         assertEquals(

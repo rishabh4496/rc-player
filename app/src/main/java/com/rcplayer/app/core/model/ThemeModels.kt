@@ -97,4 +97,5 @@ data class PlayerSettings(
     val doubleTapSeekSeconds: Int = 10,
     val longPressSpeed: Float = 2.0f,
     val seekSensitivity: GestureSensitivity = GestureSensitivity.NORMAL,
+    val tmdbArtworkEnabled: Boolean = false,
 )

@@ -14,6 +14,9 @@ import com.rcplayer.app.core.model.SmbShareConfig
 import com.rcplayer.app.core.model.VideoItem
 import com.rcplayer.app.data.ai.AiModelManagerImpl
 import com.rcplayer.app.data.library.LocalLibraryRepositoryImpl
+import com.rcplayer.app.data.library.TmdbApiClient
+import com.rcplayer.app.data.library.TmdbDiskCache
+import com.rcplayer.app.data.library.TmdbLibraryService
 import com.rcplayer.app.data.library.PlaylistManager
 import com.rcplayer.app.data.network.HostEndpointResolverImpl
 import com.rcplayer.app.data.network.NetworkProfileStoreImpl
@@ -66,6 +69,12 @@ class AppContainer(appContext: Context) {
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + exceptionHandler)
 
     val settingsStore = SettingsStoreImpl(context)
+    val tmdbLibraryService = TmdbLibraryService(
+        TmdbApiClient(
+            apiKeyProvider = settingsStore::getTmdbApiKey,
+            cache = TmdbDiskCache(context.filesDir.resolve("tmdb_library")),
+        ),
+    )
     val networkProfileStore = NetworkProfileStoreImpl(
         context = context,
         legacySmbSharesFlow = settingsStore.savedSharesFlow,
