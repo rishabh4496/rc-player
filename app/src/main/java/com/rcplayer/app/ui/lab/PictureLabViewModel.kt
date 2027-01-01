@@ -212,6 +212,10 @@ class PictureLabViewModel(
         scope.launch { settingsStore.setSubtitleSize(preset) }
     }
 
+    fun setMatchRefreshRate(enabled: Boolean) {
+        scope.launch { settingsStore.setMatchRefreshRate(enabled) }
+    }
+
     fun setBackgroundAudioEnabled(enabled: Boolean) {
         scope.launch { settingsStore.setBackgroundAudioEnabled(enabled) }
     }

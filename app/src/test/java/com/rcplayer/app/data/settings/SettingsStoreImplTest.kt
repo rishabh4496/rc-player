@@ -110,10 +110,12 @@ class SettingsStoreImplTest {
     @Test fun subtitleSizeAndBackgroundAudioSurviveReopening() = runTest {
         store.setSubtitleSize(SubtitleSizePreset.EXTRA_LARGE)
         store.setBackgroundAudioEnabled(true)
+        store.setMatchRefreshRate(true)
 
         val reopened = SettingsStoreImpl(persistence)
         assertEquals(SubtitleSizePreset.EXTRA_LARGE, reopened.settingsFlow.first().subtitleSize)
         assertEquals(true, reopened.settingsFlow.first().backgroundAudioEnabled)
+        assertEquals(true, reopened.settingsFlow.first().matchRefreshRate)
     }
 
     @Test fun v050AudioAndHomeSettingsSurviveReopening() = runTest {

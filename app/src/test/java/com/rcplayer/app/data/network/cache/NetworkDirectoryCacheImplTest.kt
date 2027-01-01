@@ -15,7 +15,16 @@ class NetworkDirectoryCacheImplTest {
         NetworkEntry("1", "my \"雪\" \n\\🎞.mp4", "/a\tb", false, 5_000_000_000L,
             "https://host/a?x=\"b\"", 12345, "video/mp4"),
         NetworkEntry("2", "Folder", "/Folder", true, itemCountHint = 9),
+        NetworkEntry("3", "b.mp4", "/b.mp4", false, sidecarPath = "/b.srt"),
     )
+
+    @Test fun readsListingsSavedBeforeSidecarSubtitles() = runBlocking {
+        val old = listOf(NetworkEntry("2", "Folder", "/Folder", true, itemCountHint = 9))
+        NetworkDirectoryCacheImpl(temp.root, clock = { 1L }).put("h", "a", old)
+        val file = files().single()
+        file.writeText(file.readText().replace(",9,null]", ",9]"))
+        assertEquals(old, NetworkDirectoryCacheImpl(temp.root).get("h", "a")?.entries)
+    }
 
     @Test fun diskRoundTripWarmsMemory() = runBlocking {
         val writer = NetworkDirectoryCacheImpl(temp.root, clock = { 42L })

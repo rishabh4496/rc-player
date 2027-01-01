@@ -77,6 +77,9 @@ fun RcNavHost(
     pictureLabViewModel: PictureLabViewModel,
     exoPlayer: ExoPlayer?,
     onPickLocalFiles: () -> Unit,
+    onOpenLink: (String) -> Unit = {},
+    openPlayerRequest: Boolean = false,
+    onPlayerRequestConsumed: () -> Unit = {},
     onStartPlayback: () -> Unit,
     onRequestToggleOrientation: () -> Unit,
     onPlayerVisibilityChanged: (Boolean) -> Unit,
@@ -145,6 +148,12 @@ fun RcNavHost(
         showPlayer = true
         onPlayerVisibilityChanged(true)
     }
+    LaunchedEffect(openPlayerRequest) {
+        if (openPlayerRequest) {
+            openPlayer()
+            onPlayerRequestConsumed()
+        }
+    }
     val closePlayer: () -> Unit = {
         playerViewModel.stopSpeedBoost()
         showPlayer = false
@@ -179,6 +188,7 @@ fun RcNavHost(
                 RcDestination.LIBRARY -> HomeLibraryScreen(
                     viewModel = libraryViewModel,
                     onPickLocalFiles = onPickLocalFiles,
+                    onOpenLink = onOpenLink,
                     onOpenSmbBrowser = { share ->
                         if (share != null) {
                             if (networkHubViewModel.uiState.value.activeProfile?.id != share.id) {

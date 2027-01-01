@@ -174,6 +174,7 @@ class AppContainer(appContext: Context) {
     private var lastLoadedQueueSignature: List<String> = emptyList()
     private var loadQueueJob: Job? = null
     private var lastSavedPositionItemId: String? = null
+    private var unsavedItemId: String? = null
     private var lastSavedPositionMs: Long = -1L
 
     init {
@@ -353,6 +354,7 @@ class AppContainer(appContext: Context) {
         appScope.launch {
             playbackEngine.stateFlow.collect { state ->
                 val item = state.currentItem ?: return@collect
+                if (item.id == unsavedItemId) return@collect
                 val pos = state.positionMs
                 val itemChanged = item.id != lastSavedPositionItemId
                 val delta = kotlin.math.abs(pos - lastSavedPositionMs)
@@ -368,6 +370,15 @@ class AppContainer(appContext: Context) {
                 }
             }
         }
+    }
+
+    /**
+     * Queues a video handed over by another app or a pasted link. [remember] is false when the
+     * permission to read it ends with this session, so it must not appear in history.
+     */
+    fun queueExternalVideo(uri: String, title: String, sourceType: MediaSourceType, remember: Boolean) {
+        unsavedItemId = uri.takeUnless { remember }
+        playlistManager.setQueue(listOf(VideoItem(id = uri, uri = uri, title = title, sourceType = sourceType)), 0)
     }
 
     fun startPlaybackFromQueue() {

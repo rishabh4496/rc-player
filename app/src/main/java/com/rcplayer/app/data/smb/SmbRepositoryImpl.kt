@@ -18,11 +18,15 @@ class SmbRepositoryImpl(
 
     override suspend fun listDirectory(config: SmbShareConfig, relativePath: String) = withContext(ioDispatcher) {
         smbResult {
-            adapter.listDirectory(config, relativePath).getOrThrow()
+            val wanted = adapter.listDirectory(config, relativePath).getOrThrow()
                 .filter { entry ->
                     if (entry.isDirectory) entry.name != "." && entry.name != ".."
-                    else entry.name.substringAfterLast('.', missingDelimiterValue = "").lowercase() in extensions
+                    else entry.name.substringAfterLast('.', missingDelimiterValue = "").lowercase() in extensions ||
+                        isSubtitleFile(entry.name)
                 }
+            attachSidecars(wanted, { it.isDirectory }, { it.name }) { video, subtitle ->
+                video.copy(sidecarPath = subtitle.fullPath)
+            }
                 .sortedWith(compareByDescending<SmbEntry> { it.isDirectory }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name })
         }
     }
@@ -45,6 +49,7 @@ class SmbRepositoryImpl(
             smbShareId = config.id,
             sizeBytes = entry.sizeBytes,
             folderPath = path.substringBeforeLast('/', ""),
+            subtitleUri = entry.sidecarPath?.let { buildSmbUri(config.id, it) },
             isHdrCandidate = hdr.containsMatchIn(name),
             resolutionLabel = when {
                 "2160p" in name || "4k" in name -> "2160p"

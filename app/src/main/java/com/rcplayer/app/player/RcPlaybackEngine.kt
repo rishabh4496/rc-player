@@ -963,7 +963,13 @@ class RcPlaybackEngine(
             syncState()
             return@runOnPlayerThread
         }
-        val mediaItems = queue.map { MediaItem.Builder().setMediaId(it.id).setUri(it.uri).build() }
+        val mediaItems = queue.map { item ->
+            MediaItem.Builder()
+                .setMediaId(item.id)
+                .setUri(item.uri)
+                .setSubtitleConfigurations(listOfNotNull(item.subtitleUri?.let { subtitleConfiguration(it) }))
+                .build()
+        }
         exoPlayer.setMediaItems(mediaItems, startIndex.coerceIn(queue.indices), startPositionMs.coerceAtLeast(0))
         updateVideoEffects()
         reapplyRequestedSpeed()
@@ -1143,10 +1149,7 @@ class RcPlaybackEngine(
         val current = exoPlayer.currentMediaItem ?: return@runOnPlayerThread
         val position = exoPlayer.currentPosition.coerceAtLeast(0L)
         val shouldPlay = exoPlayer.playWhenReady
-        val subtitle = MediaItem.SubtitleConfiguration.Builder(Uri.parse(uri))
-            .setMimeType(mimeType?.takeIf { it.isNotBlank() } ?: inferSubtitleMimeType(uri))
-            .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
-            .build()
+        val subtitle = subtitleConfiguration(uri, mimeType)
         val existing = current.localConfiguration?.subtitleConfigurations.orEmpty()
             .filterNot { it.uri == subtitle.uri }
         val replacement = current.buildUpon()
@@ -1157,6 +1160,12 @@ class RcPlaybackEngine(
         exoPlayer.playWhenReady = shouldPlay
         state.update { it.copy(externalSubtitleUri = uri) }
     }
+
+    private fun subtitleConfiguration(uri: String, mimeType: String? = null) =
+        MediaItem.SubtitleConfiguration.Builder(Uri.parse(uri))
+            .setMimeType(mimeType?.takeIf { it.isNotBlank() } ?: inferSubtitleMimeType(uri))
+            .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
+            .build()
 
     override fun setResizeMode(mode: ResizeMode) {
         state.update { it.copy(resizeMode = mode) }

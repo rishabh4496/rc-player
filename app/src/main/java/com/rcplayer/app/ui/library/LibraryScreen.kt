@@ -17,6 +17,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -46,6 +48,7 @@ import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Lan
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
@@ -53,6 +56,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Smartphone
 import androidx.compose.material.icons.filled.UploadFile
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -61,6 +65,7 @@ import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
@@ -71,6 +76,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import com.rcplayer.app.platform.parseVideoLink
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -206,12 +212,23 @@ fun HomeLibraryScreen(
     onOpenSmbBrowser: (SmbShareConfig?) -> Unit,
     onOpenPlayer: () -> Unit,
     modifier: Modifier = Modifier,
+    onOpenLink: (String) -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val p = RcTheme.palette
     val haptics = LocalHapticFeedback.current
     val pullToRefreshState = rememberPullToRefreshState()
     var searching by rememberSaveable { mutableStateOf(state.searchQuery.isNotEmpty()) }
+    var showLinkDialog by rememberSaveable { mutableStateOf(false) }
+    if (showLinkDialog) {
+        OpenLinkDialog(
+            onDismiss = { showLinkDialog = false },
+            onOpen = { link ->
+                showLinkDialog = false
+                onOpenLink(link)
+            },
+        )
+    }
 
     LaunchedEffect(viewModel) { viewModel.refresh() }
 
@@ -319,6 +336,7 @@ fun HomeLibraryScreen(
                         onOpenLocal = onPickLocalFiles,
                         onOpenNetwork = { onOpenSmbBrowser(state.savedShares.firstOrNull()) },
                         onImportVideo = onPickLocalFiles,
+                        onOpenLink = { showLinkDialog = true },
                     )
                 }
             }
@@ -471,6 +489,7 @@ fun RecentScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun QuickSourcesStrip(
     localCount: Int,
@@ -478,15 +497,15 @@ private fun QuickSourcesStrip(
     onOpenLocal: () -> Unit,
     onOpenNetwork: () -> Unit,
     onImportVideo: () -> Unit,
+    onOpenLink: () -> Unit,
 ) {
     val p = RcTheme.palette
     val share = savedShares.firstOrNull()
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState()),
+    // Wraps rather than scrolls, so no source is hidden off the edge of a narrow screen.
+    FlowRow(
+        modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         SourcePill(
             label = "Device ($localCount)",
@@ -504,13 +523,42 @@ private fun QuickSourcesStrip(
             onClick = onOpenNetwork,
         )
         SourcePill(
-            label = "Import Video",
+            label = "Files & Cloud",
             icon = Icons.Default.UploadFile,
             tint = p.accent,
             highlighted = false,
             onClick = onImportVideo,
         )
+        SourcePill(
+            label = "Open Link",
+            icon = Icons.Default.Link,
+            tint = p.textPrimary,
+            highlighted = false,
+            onClick = onOpenLink,
+        )
     }
+}
+
+@Composable
+private fun OpenLinkDialog(onDismiss: () -> Unit, onOpen: (String) -> Unit) {
+    var text by rememberSaveable { mutableStateOf("") }
+    val link = parseVideoLink(text)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Open a video link") },
+        text = {
+            OutlinedTextField(
+                value = text,
+                onValueChange = { text = it },
+                label = { Text("http or https link") },
+                supportingText = { Text("Direct video files only. Streaming playlists are not supported.") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        },
+        confirmButton = { TextButton(onClick = { link?.let(onOpen) }, enabled = link != null) { Text("Play") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
 }
 
 @Composable

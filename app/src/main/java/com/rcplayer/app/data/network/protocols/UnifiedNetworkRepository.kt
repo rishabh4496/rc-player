@@ -33,7 +33,7 @@ class UnifiedNetworkRepository(
         SMB -> smbRepository.listDirectory(profile.toSmbShareConfig(), path).map { entries ->
             entries.map {
                 NetworkEntry(smbRepository.buildSmbUri(profile.id, it.fullPath), it.name, it.fullPath,
-                    it.isDirectory, it.sizeBytes, itemCountHint = it.itemCountHint)
+                    it.isDirectory, it.sizeBytes, itemCountHint = it.itemCountHint, sidecarPath = it.sidecarPath)
             }
         }
         DLNA -> dlna.listDirectory(profile, path)
@@ -86,7 +86,8 @@ class UnifiedNetworkRepository(
     override fun toVideoItem(profile: NetworkHostProfile, entry: NetworkEntry): VideoItem {
         if (profile.protocol == SMB) {
             return smbRepository.toVideoItem(profile.toSmbShareConfig(),
-                SmbEntry(entry.name, entry.fullPath, entry.isDirectory, entry.sizeBytes, entry.itemCountHint))
+                SmbEntry(entry.name, entry.fullPath, entry.isDirectory, entry.sizeBytes, entry.itemCountHint,
+                    entry.sidecarPath))
                 .copy(durationMs = entry.durationMs)
         }
         val scheme = when (profile.protocol) {
@@ -96,15 +97,17 @@ class UnifiedNetworkRepository(
             HTTP -> if (profile.username.isNotBlank()) "rchttp" else null
             else -> null
         }
-        val uri = when {
-            scheme != null -> "$scheme://${encode(profile.id)}/${encodePath(entry.fullPath)}"
-            else -> entry.streamUri?.let { raw -> rewriteUrlHost(raw, profile.host) ?: raw }
-                ?: profile.httpUri(entry.fullPath).toASCIIString()
+        fun uriFor(path: String, streamUri: String? = null) = when {
+            scheme != null -> "$scheme://${encode(profile.id)}/${encodePath(path)}"
+            else -> streamUri?.let { raw -> rewriteUrlHost(raw, profile.host) ?: raw }
+                ?: profile.httpUri(path).toASCIIString()
         }
+        val uri = uriFor(entry.fullPath, entry.streamUri)
         return VideoItem(
             id = uri, title = entry.name, uri = uri, sourceType = MediaSourceType.NETWORK,
             smbShareId = profile.id, sizeBytes = entry.sizeBytes, durationMs = entry.durationMs,
             folderPath = entry.fullPath.substringBeforeLast('/', ""),
+            subtitleUri = entry.sidecarPath?.let { uriFor(it) },
         )
     }
 }
@@ -128,7 +131,10 @@ internal fun String.isVideo() = substringAfterLast('.', "").lowercase() in video
 
 internal suspend fun browse(block: () -> List<NetworkEntry>): Result<List<NetworkEntry>> = withContext(Dispatchers.IO) {
     try {
-        Result.success(block().sortedWith(compareByDescending<NetworkEntry> { it.isDirectory }
+        val listing = attachSidecars(block(), { it.isDirectory }, { it.name }) { video, subtitle ->
+            video.copy(sidecarPath = subtitle.fullPath)
+        }
+        Result.success(listing.sortedWith(compareByDescending<NetworkEntry> { it.isDirectory }
             .thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }))
     } catch (e: CancellationException) {
         throw e

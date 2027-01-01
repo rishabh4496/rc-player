@@ -75,6 +75,7 @@ data class PlayerSettings(
     val aiStrengthPercent: Int = 80,
     val subtitleSize: SubtitleSizePreset = SubtitleSizePreset.MEDIUM,
     val backgroundAudioEnabled: Boolean = false,
+    val matchRefreshRate: Boolean = false,
     val decoderMode: DecoderMode = DecoderMode.AUTO,
     val eqPreset: EqPreset = EqPreset.FLAT,
     val eqBandLevelsMb: List<Int> = EqPreset.FLAT.bandLevelsMb,

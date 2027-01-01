@@ -53,7 +53,7 @@ class WebDavHttpProtocolClient {
         ) return null
         val name = url.path.removePrefix(directory.path).trimEnd('/')
         val folder = collection || url.path.endsWith('/')
-        if (name.isEmpty() || name == "." || name == ".." || '/' in name || (!folder && !name.isVideo())) return null
+        if (name.isEmpty() || name == "." || name == ".." || '/' in name || (!folder && !name.isVideo() && !isSubtitleFile(name))) return null
         val path = url.path.removePrefix(profile.httpUri("").path.trimEnd('/') + "/").trimEnd('/')
         return NetworkEntry("${profile.id}/$path", name, path, folder, size, if (folder) null else url.toASCIIString())
     }

@@ -2,6 +2,11 @@ package com.rcplayer.app
 
 import android.Manifest
 import android.app.PictureInPictureParams
+import android.content.ContentResolver
+import android.net.Uri
+import android.provider.MediaStore
+import android.provider.OpenableColumns
+import android.widget.Toast
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
@@ -9,6 +14,7 @@ import android.content.res.Configuration
 import android.os.Build
 import android.annotation.SuppressLint
 import android.os.Bundle
+import android.view.Display
 import android.view.KeyEvent
 import android.util.Rational
 import android.view.WindowManager
@@ -25,16 +31,24 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
 import com.rcplayer.app.core.model.HdrFormat
 import com.rcplayer.app.core.model.HdrUiState
 import com.rcplayer.app.core.model.OrientationPreference
 import com.rcplayer.app.core.model.PlayerSettings
 import com.rcplayer.app.platform.RcShortcutsManager
+import com.rcplayer.app.platform.ScreenMode
+import com.rcplayer.app.platform.externalVideoSource
+import com.rcplayer.app.platform.refreshModeFor
 import com.rcplayer.app.player.RcMediaSessionService
 import com.rcplayer.app.ui.navigation.RcNavHost
 import com.rcplayer.app.ui.theme.RcPlayerTheme
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 
 class MainActivity : ComponentActivity() {
     private val container get() = (application as RcPlayerApplication).container
@@ -46,6 +60,7 @@ class MainActivity : ComponentActivity() {
     private var backgroundAudioAllowed = false
     private var shortcutTargetState by mutableStateOf<String?>(null)
     private var shortcutHostIdState by mutableStateOf<String?>(null)
+    private var openPlayerRequest by mutableStateOf(false)
 
     private val pickVideosLauncher = registerForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments(),
@@ -86,6 +101,10 @@ class MainActivity : ComponentActivity() {
             }
         }
         captureShortcutIntent(intent)
+        // A recreated activity, or one reopened from Recents, carries the same intent again.
+        if (savedInstanceState == null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) {
+            captureViewIntent(intent)
+        }
         requestMediaReadPermissionIfNeeded()
 
         setContent {
@@ -103,6 +122,7 @@ class MainActivity : ComponentActivity() {
                 playerVisible = playerVisible,
                 backgroundAudioEnabled = settings.backgroundAudioEnabled,
             )
+            RefreshRateEffect(active = playerVisible && settings.matchRefreshRate)
 
             RcPlayerTheme(themeId = settings.themeId, uiStyle = settings.uiStyle) {
                 RcNavHost(
@@ -112,6 +132,9 @@ class MainActivity : ComponentActivity() {
                     pictureLabViewModel = container.pictureLabViewModel,
                     exoPlayer = container.playbackEngine.exoPlayer,
                     onPickLocalFiles = { pickVideosLauncher.launch(arrayOf("video/*")) },
+                    onOpenLink = { link -> openExternalVideo(Uri.parse(link)) },
+                    openPlayerRequest = openPlayerRequest,
+                    onPlayerRequestConsumed = { openPlayerRequest = false },
                     onStartPlayback = { container.startPlaybackFromQueue() },
                     onRequestToggleOrientation = { toggleOrientationManually() },
                     onPlayerVisibilityChanged = { visible -> playerVisibleState = visible },
@@ -154,6 +177,7 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         captureShortcutIntent(intent)
+        captureViewIntent(intent)
     }
 
     override fun onUserLeaveHint() {
@@ -213,6 +237,28 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    @Composable
+    private fun RefreshRateEffect(active: Boolean) {
+        val fpsFlow = remember(container) {
+            container.playbackEngine.stateFlow.map { it.mediaStats.frameRate }.distinctUntilChanged()
+        }
+        val fps by fpsFlow.collectAsStateWithLifecycle(initialValue = 0f)
+        LaunchedEffect(active, fps) {
+            val modeId = if (active) preferredModeId(fps) else 0
+            if (window.attributes.preferredDisplayModeId != modeId) {
+                window.attributes = window.attributes.apply { preferredDisplayModeId = modeId }
+            }
+        }
+    }
+
+    private fun preferredModeId(fps: Float): Int {
+        @Suppress("DEPRECATION")
+        val screen = (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) display else windowManager.defaultDisplay)
+            ?: return 0
+        fun Display.Mode.toScreenMode() = ScreenMode(modeId, physicalWidth, physicalHeight, refreshRate)
+        return refreshModeFor(screen.supportedModes.map { it.toScreenMode() }, screen.mode.toScreenMode(), fps) ?: 0
+    }
+
     override fun onStop() {
         super.onStop()
         val isPlaying = container.playbackEngine.stateFlow.value.isPlaying
@@ -226,6 +272,50 @@ class MainActivity : ComponentActivity() {
         val target = intent?.getStringExtra(RcShortcutsManager.EXTRA_NAV_TARGET) ?: return
         shortcutTargetState = target
         shortcutHostIdState = intent.getStringExtra(RcShortcutsManager.EXTRA_HOST_ID)
+    }
+
+    private fun captureViewIntent(intent: Intent) {
+        if (intent.action == Intent.ACTION_VIEW) intent.data?.let(::openExternalVideo)
+    }
+
+    private fun openExternalVideo(uri: Uri) {
+        lifecycleScope.launch {
+            val video = withContext(Dispatchers.IO) {
+                val path = uri.path?.let {
+                    if (uri.scheme == ContentResolver.SCHEME_FILE) File(it).canonicalPath else it
+                }
+                val privateRoots = listOf(dataDir, createDeviceProtectedStorageContext().dataDir)
+                    .map { it.canonicalPath }
+                externalVideoSource(uri.scheme, path, privateRoots)?.let { source ->
+                    // Gallery entries stay readable; other grants end unless they can be persisted.
+                    val remember = uri.scheme != ContentResolver.SCHEME_CONTENT ||
+                        uri.authority == MediaStore.AUTHORITY || runCatching {
+                        contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }.isSuccess
+                    Triple(source, displayName(uri), remember)
+                }
+            }
+            if (video == null) {
+                Toast.makeText(this@MainActivity, "RC Player can't open this video.", Toast.LENGTH_LONG).show()
+                return@launch
+            }
+            val (source, title, remember) = video
+            container.queueExternalVideo(uri.toString(), title, source, remember)
+            openPlayerRequest = true
+        }
+    }
+
+    private fun displayName(uri: Uri): String {
+        val name = if (uri.scheme == ContentResolver.SCHEME_CONTENT) {
+            runCatching {
+                contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+                    if (it.moveToFirst()) it.getString(0) else null
+                }
+            }.getOrNull()
+        } else {
+            null
+        }
+        return name ?: uri.lastPathSegment ?: "Video"
     }
 
     private fun buildPipParams(autoEnter: Boolean): PictureInPictureParams {

@@ -53,6 +53,7 @@ interface SettingsStore {
     suspend fun setAiStrengthPercent(percent: Int)
     suspend fun setSubtitleSize(preset: SubtitleSizePreset) {}
     suspend fun setBackgroundAudioEnabled(enabled: Boolean) {}
+    suspend fun setMatchRefreshRate(enabled: Boolean) {}
     suspend fun setDecoderMode(mode: DecoderMode) {}
     suspend fun setEqPreset(preset: EqPreset, bandLevelsMb: List<Int> = preset.bandLevelsMb) {}
     suspend fun setAudioDelayMs(delayMs: Int) {}

@@ -4,6 +4,7 @@ import com.jcraft.jsch.ChannelSftp
 import com.jcraft.jsch.JSch
 import com.rcplayer.app.core.model.NetworkEntry
 import com.rcplayer.app.core.model.NetworkHostProfile
+import com.rcplayer.app.core.model.isSubtitleFile
 import org.apache.commons.net.ftp.FTP
 import org.apache.commons.net.ftp.FTPClient
 import java.io.Closeable
@@ -35,7 +36,7 @@ class SftpProtocolClient {
 }
 
 private fun fileEntry(profile: NetworkHostProfile, parent: String, name: String, directory: Boolean, size: Long): NetworkEntry? {
-    if (name == "." || name == ".." || (!directory && !name.isVideo())) return null
+    if (name == "." || name == ".." || (!directory && !name.isVideo() && !isSubtitleFile(name))) return null
     val path = listOf(parent.trim('/'), name).filter(String::isNotEmpty).joinToString("/")
     return NetworkEntry("${profile.id}/$path", name, path, directory, if (directory) 0 else size)
 }

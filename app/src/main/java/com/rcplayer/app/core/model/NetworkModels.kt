@@ -194,6 +194,7 @@ data class NetworkEntry(
     val durationMs: Long = 0L,
     val mimeType: String? = null,
     val itemCountHint: Int? = null,
+    val sidecarPath: String? = null,
 )
 
 data class CachedDirectoryListing(

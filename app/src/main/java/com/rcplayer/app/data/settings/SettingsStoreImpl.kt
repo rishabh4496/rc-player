@@ -173,6 +173,7 @@ private val activeAiModel = stringPreferencesKey("active_ai_model")
 private val aiStrength = intPreferencesKey("ai_strength")
 private val subtitleSize = stringPreferencesKey("subtitle_size")
 private val backgroundAudioEnabled = booleanPreferencesKey("background_audio_enabled")
+private val matchRefreshRateKey = booleanPreferencesKey("match_refresh_rate")
 private val decoderModeKey = stringPreferencesKey("decoder_mode")
 private val eqPresetKey = stringPreferencesKey("eq_preset")
 private val eqBandLevelsKey = stringPreferencesKey("eq_band_levels_mb")
@@ -234,6 +235,7 @@ class SettingsStoreImpl(private val persistence: SettingsPersistence) : Settings
             aiStrengthPercent = (prefs[aiStrength] ?: defaults.aiStrengthPercent).coerceIn(0, 100),
             subtitleSize = prefs[subtitleSize].enumOr(defaults.subtitleSize),
             backgroundAudioEnabled = prefs[backgroundAudioEnabled] ?: defaults.backgroundAudioEnabled,
+            matchRefreshRate = prefs[matchRefreshRateKey] ?: defaults.matchRefreshRate,
             decoderMode = prefs[decoderModeKey].enumOr(defaults.decoderMode),
             eqPreset = prefs[eqPresetKey].enumOr(defaults.eqPreset),
             eqBandLevelsMb = prefs[eqBandLevelsKey].intListOr(defaults.eqBandLevelsMb),
@@ -289,6 +291,8 @@ class SettingsStoreImpl(private val persistence: SettingsPersistence) : Settings
         persistence.edit { it[subtitleSize] = preset.name }
     override suspend fun setBackgroundAudioEnabled(enabled: Boolean) =
         persistence.edit { it[backgroundAudioEnabled] = enabled }
+    override suspend fun setMatchRefreshRate(enabled: Boolean) =
+        persistence.edit { it[matchRefreshRateKey] = enabled }
     override suspend fun setDecoderMode(mode: DecoderMode) = persistence.edit { it[decoderModeKey] = mode.name }
     override suspend fun setEqPreset(preset: EqPreset, bandLevelsMb: List<Int>) = persistence.edit {
         it[eqPresetKey] = preset.name

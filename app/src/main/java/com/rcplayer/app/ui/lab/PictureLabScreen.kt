@@ -1148,6 +1148,12 @@ private fun PlaybackAndNetworkCard(
                 checked = settings.scrubPreviewEnabled,
                 change = vm::setScrubPreviewEnabled,
             )
+            Toggle(
+                title = "Match Screen Refresh Rate",
+                detail = "Smoother motion; some TVs blink while switching",
+                checked = settings.matchRefreshRate,
+                change = vm::setMatchRefreshRate,
+            )
             SubtitleSizeRow(settings.subtitleSize, vm::selectSubtitleSize)
             Toggle(
                 title = "Background Audio Playback",

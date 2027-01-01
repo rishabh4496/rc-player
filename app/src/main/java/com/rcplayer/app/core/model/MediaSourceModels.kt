@@ -20,6 +20,7 @@ data class VideoItem(
     val lastPositionMs: Long = 0L,
     val lastPlayedEpochMs: Long = 0L,
     val dateAddedEpochMs: Long = 0L,
+    val subtitleUri: String? = null,
 )
 
 data class SmbShareConfig(
@@ -67,6 +68,7 @@ data class SmbEntry(
     val isDirectory: Boolean,
     val sizeBytes: Long = 0L,
     val itemCountHint: Int? = null,
+    val sidecarPath: String? = null,
 )
 
 data class PlaybackQueue(

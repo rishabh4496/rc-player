@@ -45,6 +45,20 @@ class UnifiedNetworkRoutingTest {
         }
     }
 
+    @Test fun sidecarSubtitleUsesTheSameRouteAsTheVideo() {
+        val withSidecar = entry.copy(sidecarPath = "TV shows/a+#%?.srt")
+        for ((protocol, prefix) in mapOf(
+            NetworkProtocol.SMB to "smb://id/", NetworkProtocol.SFTP to "rcsftp://id/",
+            NetworkProtocol.HTTP to "http://host:80/",
+        )) {
+            val host = NetworkHostProfile("id", "Test", protocol, "host", port = 80)
+            assertEquals(prefix + "TV%20shows/a%2B%23%25%3F.srt".let {
+                if (protocol == NetworkProtocol.HTTP) "TV%20shows/a+%23%25%3F.srt" else it
+            }, repository.toVideoItem(host, withSidecar).subtitleUri)
+            assertNull(repository.toVideoItem(host, entry).subtitleUri)
+        }
+    }
+
     @Test fun anonymousFtpSeeksBeforeRetrievingAndClosesControlConnection() {
         val loopback = InetAddress.getByName("127.0.0.1")
         ServerSocket(0, 1, loopback).use { control ->
