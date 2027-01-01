@@ -15,7 +15,7 @@ class WebDavHttpAndDlnaClientTest {
     private val client = WebDavHttpProtocolClient()
 
     private fun profile(protocol: NetworkProtocol) =
-        NetworkHostProfile("id", "Test", protocol, "127.0.0.1", server.port)
+        NetworkHostProfile("id", "Test", protocol, "127.0.0.1", server.port, allowInsecureTransport = true)
 
     @After fun stop() = server.stop()
 
@@ -56,6 +56,14 @@ class WebDavHttpAndDlnaClientTest {
             assertEquals(listOf("TV shows", "a+b c.mp4"), entries.map { it.name })
             assertEquals("$root/films/a+b%20c.mp4", entries.last().streamUri)
         }
+    }
+
+    @Test fun plainHttpProfileIsRejectedBeforeListingWithoutExplicitOptIn() = runBlocking {
+        val profile = profile(NetworkProtocol.HTTP).copy(allowInsecureTransport = false)
+
+        val error = client.listDirectory(profile).exceptionOrNull()
+
+        assertTrue(error?.message.orEmpty().contains("Unencrypted HTTP is disabled"))
     }
 
     @Test fun shareResolvesRelativeStreamsAndJsonEscapes() = runBlocking {
@@ -99,6 +107,156 @@ class WebDavHttpAndDlnaClientTest {
     }
 }
 
+class JellyfinPlexProtocolClientTest {
+    private val server = TestHttpServer()
+    private val root = "http://127.0.0.1:${server.port}"
+
+    @After fun stop() = server.stop()
+
+    private fun HttpExchange.reply(body: String, status: Int = 200) {
+        send(status, body.toByteArray())
+    }
+
+    // Jellyfin 12 reads the token only from the Authorization header.
+    private fun HttpExchange.signedInWith(token: String): Boolean {
+        val value = header("Authorization").orEmpty()
+        return value.startsWith("MediaBrowser ") && "Token=\"$token\"" in value
+    }
+
+    private fun serveLibraries(token: String, userId: String) {
+        server.createContext("/UserViews") {
+            if (!it.signedInWith(token)) return@createContext it.reply("", 401)
+            if (it.requestURI.rawQuery != "userId=$userId") return@createContext it.reply("", 400)
+            it.reply("""{"Items":[{"Id":"library-1","Name":"Films","Type":"CollectionFolder"}]}""")
+        }
+        server.createContext("/Items") {
+            if (!it.signedInWith(token)) return@createContext it.reply("", 401)
+            val query = it.requestURI.rawQuery.orEmpty()
+            when {
+                "userId=$userId" !in query -> it.reply("", 400)
+                "ParentId=library-1" in query -> it.reply("""{"Items":[
+                    {"Id":"series-1","Name":"North Show","Type":"Series"},
+                    {"Id":"movie-1","Name":"Film One","Type":"Movie","RunTimeTicks":9876543210,"Container":"mov,mp4,m4a"}
+                ]}""")
+                "ParentId=series-1" in query -> it.reply("""{"Items":[
+                    {"Id":"season-1","Name":"Season 1","Type":"Season"}
+                ]}""")
+                else -> it.reply("", 404)
+            }
+        }
+    }
+
+    @Test fun jellyfinExchangesPasswordForTokenAndBrowsesLibrariesAndVideos() = runBlocking {
+        var signInHeader = ""
+        server.createContext("/Users/AuthenticateByName") {
+            signInHeader = it.header("Authorization").orEmpty()
+            val body = it.requestBody.bufferedReader().readText()
+            if (it.requestMethod != "POST" || !body.contains("\"Username\":\"alice\"") ||
+                !body.contains("\"Pw\":\"password\"")
+            ) return@createContext it.reply("", 401)
+            it.reply("""{"AccessToken":"jellyfin-secret","User":{"Id":"user-1"}}""")
+        }
+        server.createContext("/Users/Me") {
+            if (!it.signedInWith("jellyfin-secret")) return@createContext it.reply("", 401)
+            it.reply("""{"Id":"user-1"}""")
+        }
+        serveLibraries("jellyfin-secret", "user-1")
+
+        val client = JellyfinProtocolClient()
+        val initial = NetworkHostProfile("jf", "Jellyfin", NetworkProtocol.JELLYFIN,
+            "127.0.0.1", server.port, username = "alice", password = "password",
+            authMode = NetworkAuthMode.USER_PASSWORD, allowInsecureTransport = true)
+        val signedIn = client.prepareProfile(initial).getOrThrow()
+        // One device id per saved server, or signing in on a second phone signs the first one out.
+        assertTrue("DeviceId=\"rc-player-jf\"" in signInHeader)
+        assertEquals("jellyfin-secret", signedIn.password)
+        assertEquals(NetworkAuthMode.TOKEN, signedIn.authMode)
+        assertTrue("Token=\"jellyfin-secret\"" in providerHeaders(signedIn).getValue("Authorization"))
+        assertEquals("${root}/Videos/movie-id/stream?static=true",
+            mediaServerStreamUri(signedIn, "movie-id").toASCIIString())
+        val library = client.listDirectory(signedIn).getOrThrow().single()
+        assertTrue(library.isDirectory)
+        assertEquals("library-1", library.fullPath)
+        val items = client.listDirectory(signedIn, library.fullPath).getOrThrow()
+        assertEquals(listOf("series-1", "movie-1"), items.map { it.fullPath })
+        assertTrue(items.first().isDirectory)
+        assertFalse(items.last().isDirectory)
+        assertEquals(987654L, items.last().durationMs)
+        assertEquals("video/mp4", items.last().mimeType)
+        assertTrue(client.listDirectory(signedIn, items.first().fullPath).getOrThrow().single().isDirectory)
+    }
+
+    @Test fun jellyfinApiKeyBrowsesAsAnAdministrator() = runBlocking {
+        // An API key belongs to no user, so the server cannot answer "who am I".
+        server.createContext("/Users/Me") { it.reply("", 400) }
+        server.createContext("/Users") {
+            if (!it.signedInWith("api-key")) return@createContext it.reply("", 401)
+            it.reply("""[{"Id":"child","Policy":{"IsAdministrator":false}},
+                {"Id":"owner","Policy":{"IsAdministrator":true}}]""")
+        }
+        serveLibraries("api-key", "owner")
+
+        val profile = NetworkHostProfile("jf", "Jellyfin", NetworkProtocol.JELLYFIN,
+            "127.0.0.1", server.port, password = "api-key", authMode = NetworkAuthMode.TOKEN,
+            allowInsecureTransport = true)
+
+        val libraries = JellyfinProtocolClient().listDirectory(profile).getOrThrow()
+        assertEquals(listOf("library-1"), libraries.map { it.fullPath })
+    }
+
+    @Test fun plexUsesTokenHeaderAndReturnsDirectPartPathsForMoviesAndEpisodes() = runBlocking {
+        val seenUris = mutableListOf<String>()
+        server.createContext("/library/sections") {
+            seenUris += it.requestURI.toString()
+            if (it.header("X-Plex-Token") != "plex-secret") return@createContext it.reply("", 401)
+            it.reply("""{"MediaContainer":{"Directory":[
+                {"key":"1","title":"Movies","type":"movie"},
+                {"key":"2","title":"Series","type":"show"}
+            ]}}""")
+        }
+        server.createContext("/library/sections/1/all") {
+            seenUris += it.requestURI.toString()
+            if (it.header("X-Plex-Token") != "plex-secret") return@createContext it.reply("", 401)
+            it.reply("""{"MediaContainer":{"Metadata":[{"ratingKey":"movie-1","type":"movie",
+                "title":"Film One","duration":120000,"Media":[{"Part":[
+                    {"id":"part-1","key":"/library/parts/part-1/file","size":2048}
+                ]}]}]}}""")
+        }
+        server.createContext("/library/metadata/show-1/children") {
+            seenUris += it.requestURI.toString()
+            if (it.header("X-Plex-Token") != "plex-secret") return@createContext it.reply("", 401)
+            it.reply("""{"MediaContainer":{"Metadata":[{"ratingKey":"season-1","type":"season","title":"Season 1"}]}}""")
+        }
+        server.createContext("/library/metadata/season-1/children") {
+            seenUris += it.requestURI.toString()
+            if (it.header("X-Plex-Token") != "plex-secret") return@createContext it.reply("", 401)
+            it.reply("""{"MediaContainer":{"Metadata":[{"ratingKey":"episode-1","type":"episode",
+                "title":"Episode One","duration":42000,"Media":[{"Part":[
+                    {"id":"part-2","key":"/library/parts/part-2/file","size":512}
+                ]}]}]}}""")
+        }
+
+        val client = PlexProtocolClient()
+        val profile = NetworkHostProfile("plex", "Plex", NetworkProtocol.PLEX,
+            "127.0.0.1", server.port, password = "plex-secret", authMode = NetworkAuthMode.TOKEN,
+            allowInsecureTransport = true)
+        val roots = client.listDirectory(profile).getOrThrow()
+        assertEquals("plex-secret", providerHeaders(profile)["X-Plex-Token"])
+        assertEquals(listOf("Movies", "Series"), roots.map { it.name })
+        assertTrue(roots.all { it.isDirectory })
+        val movie = client.listDirectory(profile, roots.first().fullPath).getOrThrow().single()
+        assertFalse(movie.isDirectory)
+        assertEquals("/library/parts/part-1/file", movie.fullPath)
+        assertEquals(120000L, movie.durationMs)
+        val season = client.listDirectory(profile, "/library/metadata/show-1/children").getOrThrow().single()
+        assertTrue(season.isDirectory)
+        val episode = client.listDirectory(profile, season.fullPath).getOrThrow().single()
+        assertFalse(episode.isDirectory)
+        assertEquals("/library/parts/part-2/file", episode.fullPath)
+        assertTrue(seenUris.none { "plex-secret" in it })
+    }
+}
+
 // Android's unit-test compile classpath hides jdk.httpserver. The test JVM supplies the real server.
 private class TestHttpServer {
     private val type = Class.forName("com.sun.net.httpserver.HttpServer")
@@ -123,6 +281,7 @@ private class TestHttpServer {
 private class HttpExchange(private val exchange: Any) {
     private val type = Class.forName("com.sun.net.httpserver.HttpExchange")
     val requestMethod = type.getMethod("getRequestMethod").invoke(exchange) as String
+    val requestURI = type.getMethod("getRequestURI").invoke(exchange) as java.net.URI
     val requestBody = type.getMethod("getRequestBody").invoke(exchange) as InputStream
     fun header(name: String): String? {
         val headers = type.getMethod("getRequestHeaders").invoke(exchange)

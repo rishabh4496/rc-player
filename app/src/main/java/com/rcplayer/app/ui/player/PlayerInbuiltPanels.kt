@@ -1,10 +1,15 @@
 package com.rcplayer.app.ui.player
 
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.WindowInsets
+import com.rcplayer.app.ui.components.rcOverlaySurface
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.*
@@ -54,13 +59,13 @@ internal fun PanelFrame(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val p = RcTheme.palette
-    val shape = RoundedCornerShape(20.dp)
+    val shape = RcTheme.style.corner(20.dp)
     val closeFocus = remember { FocusRequester() }
     LaunchedEffect(Unit) { closeFocus.requestFocus() }
     Column(
-        modifier.clip(shape).background(androidx.compose.ui.graphics.Color(0xFF0D0F14).copy(alpha = .94f))
-            .border(1.dp, p.border.copy(alpha = .72f), shape)
-            .displayCutoutPadding().padding(horizontal = 14.dp).focusGroup()
+        modifier.rcOverlaySurface(shape, backing = 0.93f)
+            .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Vertical + WindowInsetsSides.End))
+                    .padding(horizontal = 14.dp).focusGroup()
             // Keep touches in blank panel space from hitting the video underneath.
             .pointerInput(Unit) {
                 awaitEachGesture {

@@ -2,17 +2,19 @@ package com.rcplayer.app.ui.theme
 
 import android.os.Build
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import com.rcplayer.app.core.contracts.LocalRcPalette
 import com.rcplayer.app.core.contracts.LocalRcStyle
 import com.rcplayer.app.core.contracts.RcPalette
+import com.rcplayer.app.core.contracts.adaptedTo
 import com.rcplayer.app.core.contracts.styleTokensFor
 import com.rcplayer.app.core.model.RcThemeId
 import com.rcplayer.app.core.model.RcUiStyle
@@ -38,18 +40,7 @@ fun RcPlayerTheme(
 ) {
     val styleTokens = remember(uiStyle) { styleTokensFor(uiStyle) }
     val basePalette = rememberThemePalette(themeId)
-    val palette = remember(basePalette, styleTokens) {
-        if (styleTokens.forceTrueBlackCanvas) {
-            basePalette.copy(
-                canvasStart = Color.Black,
-                canvasEnd = Color.Black,
-                card = Color(0xFF0D0F14),
-                cardElevated = Color(0xFF161A22),
-            )
-        } else {
-            basePalette
-        }
-    }
+    val palette = remember(basePalette, styleTokens) { basePalette.adaptedTo(styleTokens) }
     val colors = remember(palette) {
         val controlOutline = interactiveBorderColor(palette)
         with(palette) {
@@ -75,7 +66,16 @@ fun RcPlayerTheme(
     ) {
         MaterialTheme(
             colorScheme = colors,
-            typography = RcMaterialTypography,
+            typography = remember(styleTokens) { rcTypography(styleTokens) },
+            shapes = remember(styleTokens) {
+                Shapes(
+                    extraSmall = styleTokens.corner(styleTokens.buttonCornerRadius.coerceAtMost(12.dp)),
+                    small = styleTokens.corner(styleTokens.buttonCornerRadius.coerceAtMost(16.dp)),
+                    medium = styleTokens.cardShape,
+                    large = styleTokens.cardShape,
+                    extraLarge = styleTokens.corner(styleTokens.cardCornerRadius.coerceAtMost(28.dp)),
+                )
+            },
             content = content,
         )
     }

@@ -2,8 +2,10 @@ package com.rcplayer.app.di
 
 import android.content.Context
 import androidx.annotation.OptIn
+import android.net.Uri
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DataSpec
 import com.rcplayer.app.core.model.AiModelCatalog
 import com.rcplayer.app.core.model.AiModelRuntime
 import com.rcplayer.app.core.model.HdrModePreference
@@ -14,14 +16,21 @@ import com.rcplayer.app.core.model.SmbShareConfig
 import com.rcplayer.app.core.model.VideoItem
 import com.rcplayer.app.data.ai.AiModelManagerImpl
 import com.rcplayer.app.data.library.LocalLibraryRepositoryImpl
+import com.rcplayer.app.data.library.TmdbApiClient
+import com.rcplayer.app.data.library.TmdbDiskCache
+import com.rcplayer.app.data.library.TmdbLibraryService
 import com.rcplayer.app.data.library.PlaylistManager
 import com.rcplayer.app.data.network.HostEndpointResolverImpl
 import com.rcplayer.app.data.network.NetworkProfileStoreImpl
 import com.rcplayer.app.data.network.cache.NetworkDirectoryCacheImpl
+import com.rcplayer.app.data.network.cast.CastMediaServer
+import com.rcplayer.app.data.network.cast.DlnaCastController
+import com.rcplayer.app.data.network.cast.DlnaRendererDiscovery
 import com.rcplayer.app.data.network.discovery.LanDiscoveryServiceImpl
 import com.rcplayer.app.data.network.protocols.UnifiedNetworkDataSourceFactory
 import com.rcplayer.app.data.network.protocols.UnifiedNetworkRepository
 import com.rcplayer.app.data.network.server.RcLocalShareServerImpl
+import com.rcplayer.app.data.network.server.RangeStreamOpener
 import com.rcplayer.app.data.preview.ThumbnailCacheManager
 import com.rcplayer.app.data.settings.SettingsStoreImpl
 import com.rcplayer.app.data.smb.SmbDataSourceFactory
@@ -31,8 +40,10 @@ import com.rcplayer.app.data.smb.SmbjClientAdapter
 import com.rcplayer.app.data.subtitles.OnlineSubtitleSearchClient
 import com.rcplayer.app.platform.RcShortcutsManager
 import com.rcplayer.app.player.AndroidHdrCapabilityChecker
+import com.rcplayer.app.player.CastingService
 import com.rcplayer.app.player.RcMediaSessionService
 import com.rcplayer.app.player.RcPlaybackEngine
+import com.rcplayer.app.player.ResumePolicy
 import com.rcplayer.app.ui.lab.PictureLabViewModel
 import com.rcplayer.app.ui.library.LibraryViewModel
 import com.rcplayer.app.ui.network.NetworkHubViewModel
@@ -50,6 +61,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.InputStream
 import java.util.concurrent.atomic.AtomicReference
 
 private data class PlaybackAudioSettings(
@@ -66,6 +78,12 @@ class AppContainer(appContext: Context) {
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + exceptionHandler)
 
     val settingsStore = SettingsStoreImpl(context)
+    val tmdbLibraryService = TmdbLibraryService(
+        TmdbApiClient(
+            apiKeyProvider = settingsStore::getTmdbApiKey,
+            cache = TmdbDiskCache(context.filesDir.resolve("tmdb_library")),
+        ),
+    )
     val networkProfileStore = NetworkProfileStoreImpl(
         context = context,
         legacySmbSharesFlow = settingsStore.savedSharesFlow,
@@ -103,6 +121,43 @@ class AppContainer(appContext: Context) {
         profileResolver = { id -> networkProfilesRef.get()[id] },
         smbDataSourceFactory = smbDataSourceFactory,
         defaultDataSourceFactory = DefaultDataSource.Factory(context),
+    )
+
+    val dlnaCastController = DlnaCastController(
+        scanner = DlnaRendererDiscovery(context)::scan,
+        mediaServer = CastMediaServer(
+            context = context,
+            sizeResolver = { video ->
+                video.sizeBytes.takeIf { it > 0 } ?: runCatching {
+                    context.contentResolver.openAssetFileDescriptor(Uri.parse(video.uri), "r")?.use { it.length }
+                }.getOrNull() ?: 0L
+            },
+            streamOpener = RangeStreamOpener { video, position, length ->
+                val source = unifiedDataSourceFactory.createDataSource()
+                try {
+                    source.open(DataSpec.Builder().setUri(Uri.parse(video.uri))
+                        .setPosition(position).setLength(length).build())
+                    object : InputStream() {
+                        private val buffer = ByteArray(1)
+                        private var closed = false
+                        override fun read(): Int {
+                            val count = read(buffer, 0, 1)
+                            return if (count < 0) -1 else buffer[0].toInt() and 0xff
+                        }
+                        override fun read(bytes: ByteArray, offset: Int, count: Int): Int =
+                            if (closed) -1 else source.read(bytes, offset, count)
+                        override fun close() {
+                            if (closed) return
+                            closed = true
+                            source.close()
+                        }
+                    }
+                } catch (error: Exception) {
+                    runCatching { source.close() }
+                    throw error
+                }
+            },
+        ),
     )
 
     val mediaLibraryRepository = LocalLibraryRepositoryImpl(
@@ -162,6 +217,7 @@ class AppContainer(appContext: Context) {
         scope = appScope,
         aiModelManager = aiModelManager,
         onlineSubtitleService = onlineSubtitleSearchService,
+        castController = dlnaCastController,
     )
 
     val pictureLabViewModel = PictureLabViewModel(
@@ -174,9 +230,14 @@ class AppContainer(appContext: Context) {
     private var lastLoadedQueueSignature: List<String> = emptyList()
     private var loadQueueJob: Job? = null
     private var lastSavedPositionItemId: String? = null
+    private var unsavedItemId: String? = null
     private var lastSavedPositionMs: Long = -1L
 
     init {
+        appScope.launch {
+            dlnaCastController.state.map { it.isConnecting || it.isCasting }.distinctUntilChanged()
+                .collect { CastingService.setRunning(context, it) }
+        }
         appScope.launch {
             settingsStore.savedSharesFlow.collect { shares ->
                 savedSharesRef.set(shares.associateBy { it.id })
@@ -330,7 +391,7 @@ class AppContainer(appContext: Context) {
                     val target = queue.currentItem
                     loadQueueJob?.cancel()
                     loadQueueJob = appScope.launch {
-                        val resumePos = target?.let { settingsStore.getResumePosition(it.id) } ?: 0L
+                        val resumePos = target?.let { resumeStartFor(it) } ?: 0L
                         playbackEngine.loadQueue(queue.items, queue.currentIndex, resumePos)
                         scheduleNextSmbPrefetch(queue.nextItem)
                     }
@@ -353,6 +414,7 @@ class AppContainer(appContext: Context) {
         appScope.launch {
             playbackEngine.stateFlow.collect { state ->
                 val item = state.currentItem ?: return@collect
+                if (item.id == unsavedItemId) return@collect
                 val pos = state.positionMs
                 val itemChanged = item.id != lastSavedPositionItemId
                 val delta = kotlin.math.abs(pos - lastSavedPositionMs)
@@ -370,21 +432,43 @@ class AppContainer(appContext: Context) {
         }
     }
 
+    /**
+     * Queues a video handed over by another app or a pasted link. [remember] is false when the
+     * permission to read it ends with this session, so it must not appear in history.
+     */
+    fun queueExternalVideo(uri: String, title: String, sourceType: MediaSourceType, remember: Boolean) {
+        unsavedItemId = uri.takeUnless { remember }
+        playlistManager.setQueue(listOf(VideoItem(id = uri, uri = uri, title = title, sourceType = sourceType)), 0)
+    }
+
+    /** Queues the entries of a playlist opened from an http(s) link, in file order. Such links are remembered. */
+    fun queueExternalPlaylist(items: List<VideoItem>) {
+        unsavedItemId = null
+        playlistManager.setQueue(items, 0)
+    }
+
     fun startPlaybackFromQueue() {
         val queue = playlistManager.queueFlow.value
         val current = queue.currentItem ?: return
         val signature = queue.items.map { it.id }
+        val state = playbackEngine.stateFlow.value
+        // Opening a video that has run to its end plays it again rather than showing its last frame.
+        val finished = !state.isPlaying && !state.isBuffering &&
+            ResumePolicy.isFinished(state.positionMs, state.durationMs)
         val alreadyLoadingSame = signature == lastLoadedQueueSignature &&
-            (loadQueueJob?.isActive == true || playbackEngine.stateFlow.value.currentItem?.id == current.id)
+            (loadQueueJob?.isActive == true || (state.currentItem?.id == current.id && !finished))
         if (alreadyLoadingSame) return
         lastLoadedQueueSignature = signature
         loadQueueJob?.cancel()
         loadQueueJob = appScope.launch {
-            val resumePos = settingsStore.getResumePosition(current.id)
+            val resumePos = resumeStartFor(current)
             playbackEngine.loadQueue(queue.items, queue.currentIndex, resumePos)
             scheduleNextSmbPrefetch(queue.nextItem)
         }
     }
+
+    private suspend fun resumeStartFor(item: VideoItem): Long =
+        ResumePolicy.startPosition(settingsStore.getResumePosition(item.id), item.durationMs)
 
     private fun scheduleNextSmbPrefetch(nextItem: VideoItem?) {
         prefetchJob?.cancel()

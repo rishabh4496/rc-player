@@ -1,3 +1,7 @@
+RC Player is free software, licensed under the GNU General Public License
+version 3. It comes with no warranty. See licenses/RC-Player-GPL-3.0.txt.
+Source code: https://github.com/rishabh4496/rc-player
+
 Snapdragon Game Super Resolution v1 shader portions adapted from
 SnapdragonGameStudios/snapdragon-gsr, sgsr/v1/include/glsl/sgsr1_shader_mobile.frag.
 Copyright (c) 2025, Qualcomm Innovation Center, Inc. All rights reserved.
@@ -50,3 +54,13 @@ licensed under MIT. Copyright (c) 2019 bloc97. See licenses/Anime4K-MIT.txt.
 NNEDI3 NNS16 GLSL shader is downloaded from bjin/mpv-prescalers at commit
 b3f0a59d68f33b7162051ea5970a5169558f0ea2 and is licensed under LGPL-3.0.
 Copyright (c) 2013-2021 John B. See licenses/mpv-prescalers-LGPL-3.0.txt.
+
+FSRCNN shader is licensed under GPL-3.0. See licenses/FSRCNN-GPL-3.0.txt.
+
+Audio decoding uses FFmpeg through the Jellyfin Media3 FFmpeg decoder, licensed
+under GPL-3.0. Source: https://github.com/jellyfin/jellyfin-androidx-media
+
+Neural upscaling runs on Tencent ncnn (BSD-3-Clause) with Real-ESRGAN
+(BSD-3-Clause) and Real-CUGAN (MIT) models. See the matching files in licenses/.
+
+The other libraries and their licences are listed in licenses/Libraries.txt.

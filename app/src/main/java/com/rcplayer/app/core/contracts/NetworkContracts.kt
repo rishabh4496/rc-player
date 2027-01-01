@@ -34,6 +34,7 @@ interface NetworkBrowserRepository {
     suspend fun testConnection(profile: NetworkHostProfile): Result<Unit>
     suspend fun listDirectory(profile: NetworkHostProfile, path: String = ""): Result<List<NetworkEntry>>
     fun toVideoItem(profile: NetworkHostProfile, entry: NetworkEntry): VideoItem
+    suspend fun prepareProfile(profile: NetworkHostProfile): Result<NetworkHostProfile> = Result.success(profile)
 }
 
 interface NetworkDiscoveryService {

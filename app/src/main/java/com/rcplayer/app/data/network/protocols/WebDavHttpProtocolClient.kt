@@ -12,6 +12,7 @@ import javax.net.ssl.SSLSocketFactory
 
 class WebDavHttpProtocolClient {
     suspend fun listDirectory(profile: NetworkHostProfile, path: String = "") = browse {
+        profile.requireSecureOrOptedIn()
         val directory = URI(profile.httpUri(path).toASCIIString().trimEnd('/') + "/")
         val auth = profile.authorization()
         when (profile.protocol) {
@@ -53,7 +54,7 @@ class WebDavHttpProtocolClient {
         ) return null
         val name = url.path.removePrefix(directory.path).trimEnd('/')
         val folder = collection || url.path.endsWith('/')
-        if (name.isEmpty() || name == "." || name == ".." || '/' in name || (!folder && !name.isVideo())) return null
+        if (name.isEmpty() || name == "." || name == ".." || '/' in name || (!folder && !name.isVideo() && !isSubtitleFile(name))) return null
         val path = url.path.removePrefix(profile.httpUri("").path.trimEnd('/') + "/").trimEnd('/')
         return NetworkEntry("${profile.id}/$path", name, path, folder, size, if (folder) null else url.toASCIIString())
     }
@@ -75,6 +76,23 @@ class WebDavHttpProtocolClient {
     }
 }
 
+internal fun NetworkHostProfile.requireSecureOrOptedIn() {
+    if (protocol in CLEAR_HTTP_PROFILE_PROTOCOLS && !useHttps && !allowInsecureTransport) {
+        throw IOException(
+            "Unencrypted HTTP is disabled for this host. Enable 'Allow unencrypted connection' only " +
+                "after confirming this is safe, or use HTTPS."
+        )
+    }
+}
+
+private val CLEAR_HTTP_PROFILE_PROTOCOLS = setOf(
+    NetworkProtocol.WEBDAV,
+    NetworkProtocol.HTTP,
+    NetworkProtocol.RC_SHARE,
+    NetworkProtocol.JELLYFIN,
+    NetworkProtocol.PLEX,
+)
+
 internal fun NetworkHostProfile.httpUri(path: String) =
     URI(if (useHttps) "https" else "http", null, host, port, remotePath(path), null, null)
 
@@ -84,24 +102,43 @@ internal fun NetworkHostProfile.authorization(): String? = if (username.isBlank(
 internal fun URI.webLink(href: String): URI? = runCatching { resolve(href.trim().replace(" ", "%20")) }
     .getOrNull()?.takeIf { it.scheme in listOf("http", "https") && it.host != null && it.userInfo == null }
 
-private class HttpFailure(val status: Int) : IOException(
+internal class HttpFailure(val status: Int) : IOException(
     if (status == 401 || status == 403) "Authentication failed (HTTP $status). Check credentials and access permissions."
     else "HTTP $status. Check the server address and folder path."
 )
 
-internal fun request(uri: URI, auth: String? = null, soap: String? = null): String {
+internal fun request(uri: URI, auth: String? = null, soap: String? = null): String = httpRequest(
+    uri,
+    headers = buildMap {
+        if (auth != null) put("Authorization", auth)
+        if (soap != null) {
+            put("Content-Type", "text/xml; charset=utf-8")
+            put("SOAPAction", "\"urn:schemas-upnp-org:service:ContentDirectory:1#Browse\"")
+        }
+    },
+    method = if (soap == null) "GET" else "POST",
+    body = soap?.toByteArray(),
+    allowRedirects = auth == null,
+)
+
+internal fun httpRequest(
+    uri: URI,
+    method: String = "GET",
+    headers: Map<String, String> = emptyMap(),
+    body: ByteArray? = null,
+    allowRedirects: Boolean = headers.isEmpty(),
+): String {
     val connection = uri.toURL().openConnection() as HttpURLConnection
     try {
         connection.connectTimeout = 8_000
         connection.readTimeout = 10_000
-        connection.instanceFollowRedirects = auth == null
-        if (auth != null) connection.setRequestProperty("Authorization", auth)
-        if (soap != null) {
-            connection.requestMethod = "POST"
-            connection.setRequestProperty("Content-Type", "text/xml; charset=utf-8")
-            connection.setRequestProperty("SOAPAction", "\"urn:schemas-upnp-org:service:ContentDirectory:1#Browse\"")
+        // Never forward a credential header across a redirect to another host.
+        connection.instanceFollowRedirects = allowRedirects
+        connection.requestMethod = method
+        headers.forEach(connection::setRequestProperty)
+        if (body != null) {
             connection.doOutput = true
-            connection.outputStream.use { it.write(soap.toByteArray()) }
+            connection.outputStream.use { it.write(body) }
         }
         val status = connection.responseCode
         if (status !in 200..299) throw HttpFailure(status)
@@ -203,7 +240,7 @@ private fun propfind(uri: URI, auth: String?): String = Socket().use { tcp ->
 }
 
 // Small JSON reader for the share manifest. Bound recursion for untrusted listings.
-private class JsonReader(private val text: String) {
+internal class JsonReader(private val text: String) {
     private var index = 0
     private fun peek(): Char {
         while (text.getOrNull(index)?.isWhitespace() == true) index++

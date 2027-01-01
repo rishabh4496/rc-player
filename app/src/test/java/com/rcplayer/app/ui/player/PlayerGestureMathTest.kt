@@ -47,6 +47,18 @@ class PlayerGestureMathTest {
         assertEquals(60_000L, PlayerGestureMath.horizontalSeekTargetMs(59_000L, 100f, 1000f, GestureSensitivity.NORMAL, 60_000L))
     }
 
+    @Test fun liftingDuringHorizontalSeekEnablesTenPercentFineScrub() {
+        val normal = PlayerGestureMath.horizontalSeekDeltaMs(100f, 1000f, GestureSensitivity.NORMAL, 100_000L)
+        val fine = PlayerGestureMath.horizontalSeekDeltaMs(100f, 1000f, GestureSensitivity.NORMAL, 100_000L, 1f)
+
+        assertEquals(9_000L, normal)
+        assertEquals(900L, fine)
+        assertEquals(
+            10_900L,
+            PlayerGestureMath.horizontalSeekTargetMs(10_000L, 100f, 1000f, GestureSensitivity.NORMAL, 100_000L, 1f),
+        )
+    }
+
     @Test fun brightnessCanReturnToAutomaticAndClampsToVisibleRange() {
         assertEquals(0.5f, PlayerGestureMath.brightnessForSwipe(0.8f, 126.75f, 650f, 20f)!!, 0.0001f)
         assertEquals(1f, PlayerGestureMath.brightnessForSwipe(0.8f, -500f, 650f, 20f)!!, 0.0001f)

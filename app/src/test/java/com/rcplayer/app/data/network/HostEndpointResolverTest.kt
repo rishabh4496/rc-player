@@ -176,7 +176,7 @@ class HostEndpointResolverTest {
                 port = server.localPort,
                 protocol = NetworkProtocol.RC_SHARE,
                 knownHosts = listOf("127.0.0.2", "127.0.0.1"),
-            )
+            ).copy(allowInsecureTransport = true)
 
             try {
                 val listing = repository.listDirectory(profile)

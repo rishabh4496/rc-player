@@ -53,6 +53,7 @@ interface SettingsStore {
     suspend fun setAiStrengthPercent(percent: Int)
     suspend fun setSubtitleSize(preset: SubtitleSizePreset) {}
     suspend fun setBackgroundAudioEnabled(enabled: Boolean) {}
+    suspend fun setMatchRefreshRate(enabled: Boolean) {}
     suspend fun setDecoderMode(mode: DecoderMode) {}
     suspend fun setEqPreset(preset: EqPreset, bandLevelsMb: List<Int> = preset.bandLevelsMb) {}
     suspend fun setAudioDelayMs(delayMs: Int) {}
@@ -76,6 +77,8 @@ interface SettingsStore {
     suspend fun setDoubleTapSeekSeconds(seconds: Int) {}
     suspend fun setLongPressSpeed(speed: Float) {}
     suspend fun setSeekSensitivity(sensitivity: GestureSensitivity) {}
+    fun getTmdbApiKey(): String? = null
+    suspend fun setTmdbApiKey(apiKey: String?) {}
     suspend fun saveSmbShare(config: SmbShareConfig)
     suspend fun deleteSmbShare(shareId: String)
     suspend fun saveResumePosition(videoId: String, positionMs: Long)
@@ -95,6 +98,8 @@ interface MediaLibraryRepository {
 
     suspend fun refreshLocalVideos()
     suspend fun importLocalUris(uris: List<Uri>): List<VideoItem>
+    fun isImportedUri(uri: String): Boolean = false
+    suspend fun removeImportedUri(uri: String): Boolean = false
     suspend fun recordPlayback(item: VideoItem, positionMs: Long)
 }
 
@@ -124,6 +129,8 @@ interface PlaybackEngine {
     fun next()
     fun previous()
     fun selectQueueIndex(index: Int)
+    /** Pauses, and does nothing if already paused; [playPause] would resume instead. */
+    fun pause() { if (stateFlow.value.isPlaying) playPause() }
     fun setSpeed(speed: Float)
     fun setResizeMode(mode: ResizeMode)
     fun selectAudioTrack(option: TrackOption)

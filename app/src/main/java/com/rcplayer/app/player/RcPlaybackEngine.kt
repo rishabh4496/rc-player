@@ -16,6 +16,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackException.*
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.common.Tracks
 import androidx.media3.common.VideoFrameProcessingException
 import androidx.media3.common.util.UnstableApi
@@ -49,6 +50,7 @@ import com.rcplayer.app.core.model.HdrFormat
 import com.rcplayer.app.core.model.HdrModePreference
 import com.rcplayer.app.core.model.HdrUiState
 import com.rcplayer.app.core.model.PlaybackState
+import com.rcplayer.app.core.model.MediaSourceType
 import com.rcplayer.app.core.model.MediaStatsInfo
 import com.rcplayer.app.core.model.RepeatMode
 import com.rcplayer.app.core.model.ResizeMode
@@ -63,6 +65,7 @@ import com.rcplayer.app.player.ai.NcnnSuperResolutionGlEffect
 import com.rcplayer.app.player.ai.RawFrameCaptureGlEffect
 import com.rcplayer.app.player.ai.SharedRawFrameHolder
 import com.rcplayer.app.player.ai.ParsedMpvShader
+import com.rcplayer.app.platform.isHlsLink
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
@@ -488,6 +491,8 @@ class RcPlaybackEngine(
     private var aiErrorMessage: String? = null
     private var requestedSpeed: Float = 1.0f
     private var videoEffectsPipelineInitialized = false
+    private var backgrounded = false
+    private var disabledTrackTypesInForeground: Set<Int> = emptySet()
     private val appContext = context.applicationContext
     private val audioEffects = AudioEffectsController(appContext)
     private val audioDelayMs = AtomicInteger(0)
@@ -613,10 +618,14 @@ class RcPlaybackEngine(
         }
     }
 
+    // Paused buffering needs no position polling; player events already report state changes.
+    private fun needsProgressUpdates() = exoPlayer.isPlaying ||
+        (exoPlayer.playWhenReady && exoPlayer.playbackState == Player.STATE_BUFFERING)
+
     private val progress = object : Runnable {
         override fun run() {
             updateProgress()
-            if (exoPlayer.isPlaying || exoPlayer.playbackState == Player.STATE_BUFFERING) {
+            if (needsProgressUpdates()) {
                 handler.postDelayed(this, POSITION_REFRESH_INTERVAL_MS)
             }
         }
@@ -651,7 +660,7 @@ class RcPlaybackEngine(
                 replaceChaptersFromTracks(tracks)
                 updateMediaStats()
                 updateSpatialAudio()
-                updateVideoEffects()
+                if (!backgrounded) updateVideoEffects()
             }
 
             override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
@@ -750,7 +759,7 @@ class RcPlaybackEngine(
 
     private fun scheduleProgress() {
         handler.removeCallbacks(progress)
-        if (exoPlayer.isPlaying || exoPlayer.playbackState == Player.STATE_BUFFERING) {
+        if (needsProgressUpdates()) {
             handler.postDelayed(progress, POSITION_REFRESH_INTERVAL_MS)
         }
     }
@@ -867,6 +876,44 @@ class RcPlaybackEngine(
     private fun Format.codecLabel(): String? = codecs?.takeIf { it.isNotBlank() }
         ?: sampleMimeType?.takeIf { it.isNotBlank() }
 
+    /**
+     * While only audio can be heard, stop decoding picture and subtitles, which also lets the
+     * audio move to the low-power path, and hold a wake lock so playback does not stall.
+     */
+    fun setBackgrounded(value: Boolean) = runOnPlayerThread {
+        if (backgrounded == value) return@runOnPlayerThread
+        backgrounded = value
+        val hidden = listOf(C.TRACK_TYPE_VIDEO, C.TRACK_TYPE_TEXT, C.TRACK_TYPE_IMAGE)
+        val parameters = exoPlayer.trackSelectionParameters
+        if (value) disabledTrackTypesInForeground = parameters.disabledTrackTypes
+        val builder = parameters.buildUpon()
+        hidden.forEach { builder.setTrackTypeDisabled(it, value || it in disabledTrackTypesInForeground) }
+        val current = state.value
+        val offload = value && canOffloadAudio(
+            requestedSpeed, current.audioDelayMs, current.audioBoostDb, current.eqBandLevelsMb,
+        )
+        builder.setAudioOffloadPreferences(
+            TrackSelectionParameters.AudioOffloadPreferences.Builder()
+                .setAudioOffloadMode(
+                    if (offload) {
+                        TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED
+                    } else {
+                        TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED
+                    },
+                )
+                .build(),
+        )
+        exoPlayer.trackSelectionParameters = builder.build()
+        val streaming = current.currentItem?.let { it.sourceType != MediaSourceType.LOCAL } == true
+        exoPlayer.setWakeMode(
+            when {
+                !value -> C.WAKE_MODE_NONE
+                streaming -> C.WAKE_MODE_NETWORK
+                else -> C.WAKE_MODE_LOCAL
+            },
+        )
+    }
+
     private fun updateTracks(tracks: Tracks) {
         val audio = mutableListOf<TrackOption>()
         val subtitles = mutableListOf<TrackOption>()
@@ -902,6 +949,11 @@ class RcPlaybackEngine(
                     format.language, selected,
                 )
             }
+        }
+        // No picture is selected in the background; that must not read as "this video is SDR".
+        if (backgrounded) {
+            state.update { it.copy(audioTracks = audio) }
+            return
         }
         videoFormat = nextVideoFormat
         activeVideoTrack = nextVideoTrack
@@ -959,7 +1011,15 @@ class RcPlaybackEngine(
             syncState()
             return@runOnPlayerThread
         }
-        val mediaItems = queue.map { MediaItem.Builder().setMediaId(it.id).setUri(it.uri).build() }
+        val mediaItems = queue.map { item ->
+            MediaItem.Builder()
+                .setMediaId(item.id)
+                .setUri(item.uri)
+                // Links ending in .m3u8 are named as HLS so Media3 uses its HLS source.
+                .setMimeType(MimeTypes.APPLICATION_M3U8.takeIf { isHlsLink(item.uri) })
+                .setSubtitleConfigurations(listOfNotNull(item.subtitleUri?.let { subtitleConfiguration(it) }))
+                .build()
+        }
         exoPlayer.setMediaItems(mediaItems, startIndex.coerceIn(queue.indices), startPositionMs.coerceAtLeast(0))
         updateVideoEffects()
         reapplyRequestedSpeed()
@@ -977,6 +1037,8 @@ class RcPlaybackEngine(
             else -> exoPlayer.play()
         }
     }
+
+    override fun pause() = runOnPlayerThread { exoPlayer.pause() }
 
     override fun seekTo(positionMs: Long) = runOnPlayerThread {
         seekToPlayerPosition(positionMs)
@@ -1139,10 +1201,7 @@ class RcPlaybackEngine(
         val current = exoPlayer.currentMediaItem ?: return@runOnPlayerThread
         val position = exoPlayer.currentPosition.coerceAtLeast(0L)
         val shouldPlay = exoPlayer.playWhenReady
-        val subtitle = MediaItem.SubtitleConfiguration.Builder(Uri.parse(uri))
-            .setMimeType(mimeType?.takeIf { it.isNotBlank() } ?: inferSubtitleMimeType(uri))
-            .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
-            .build()
+        val subtitle = subtitleConfiguration(uri, mimeType)
         val existing = current.localConfiguration?.subtitleConfigurations.orEmpty()
             .filterNot { it.uri == subtitle.uri }
         val replacement = current.buildUpon()
@@ -1153,6 +1212,12 @@ class RcPlaybackEngine(
         exoPlayer.playWhenReady = shouldPlay
         state.update { it.copy(externalSubtitleUri = uri) }
     }
+
+    private fun subtitleConfiguration(uri: String, mimeType: String? = null) =
+        MediaItem.SubtitleConfiguration.Builder(Uri.parse(uri))
+            .setMimeType(mimeType?.takeIf { it.isNotBlank() } ?: inferSubtitleMimeType(uri))
+            .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
+            .build()
 
     override fun setResizeMode(mode: ResizeMode) {
         state.update { it.copy(resizeMode = mode) }
@@ -1220,7 +1285,10 @@ class RcPlaybackEngine(
             modelFiles = modelFiles,
             requestedModelFiles = requestedNativeModelFiles,
         )
-        aiStrength.set(strengthPercent.coerceIn(0, 100) / 100f)
+        val strength = strengthPercent.coerceIn(0, 100) / 100f
+        // Effects read the strength on every drawn frame, so a moving video needs no rebuild.
+        // Only a still frame must be rebuilt to redraw with the new value.
+        val redrawStill = aiStrength.getAndSet(strength) != strength && !exoPlayer.isPlaying
         if (!keepSlowPauseVisible) aiErrorMessage = null
         if (model == null) {
             requestedAiModel = null
@@ -1241,7 +1309,7 @@ class RcPlaybackEngine(
                 return
             }
             if (requestedAiModel?.id == model.id && requestedNativeModelFiles == modelFiles) {
-                updateVideoEffects()
+                updateVideoEffects(forceRebuild = redrawStill)
                 return
             }
             requestedAiModel = model
@@ -1261,7 +1329,7 @@ class RcPlaybackEngine(
             return
         }
         if (requestedAiModel?.id == model.id && parsedAiShader != null) {
-            updateVideoEffects()
+            updateVideoEffects(forceRebuild = redrawStill)
             return
         }
 
@@ -1370,7 +1438,10 @@ class RcPlaybackEngine(
         state.update { it.copy(errorMessage = null) }
     }
 
-    private fun updateVideoEffects(forceRecover: Boolean = false) {
+    private fun updateVideoEffects(
+        forceRecover: Boolean = false,
+        forceRebuild: Boolean = false,
+    ) {
         val hdrBlocked = videoFormat != HdrFormat.SDR
         val activeModel = requestedAiModel?.takeIf {
             if (it.runtime == AiModelRuntime.NCNN) requestedNativeModelFiles.size == 2 else parsedAiShader != null
@@ -1394,7 +1465,7 @@ class RcPlaybackEngine(
         } else {
             resolvedPlan
         }
-        if (!forceRecover && videoEffectsPipelineInitialized &&
+        if (!forceRecover && !forceRebuild && videoEffectsPipelineInitialized &&
             !VideoEffectPolicy.needsRebuild(effectState.appliedPlan, plan)
         ) {
             updateEnhancementState(hdrBlocked)
@@ -1402,6 +1473,10 @@ class RcPlaybackEngine(
         }
 
         val generation = effectState.beginRebuild(plan)
+        if (!VideoEffectPolicy.needsGraph(videoEffectsPipelineInitialized, plan)) {
+            updateEnhancementState(hdrBlocked)
+            return
+        }
         val effects = buildVideoEffectChain(
             plan = plan,
             aiModel = activeModel,

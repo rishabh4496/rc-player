@@ -47,12 +47,15 @@ interface SettingsPersistence {
     suspend fun edit(block: (MutablePreferences) -> Unit)
     fun credentials(key: String): SmbCredentials?
     fun putCredentials(key: String, value: SmbCredentials?)
+    fun secret(key: String): String?
+    fun putSecret(key: String, value: String?)
 }
 
 class InMemorySettingsPersistence : SettingsPersistence {
     private val state = MutableStateFlow(emptyPreferences())
     private val lock = Mutex()
     private val secrets = ConcurrentHashMap<String, SmbCredentials>()
+    private val privateStrings = ConcurrentHashMap<String, String>()
     override val data: Flow<Preferences> = state
 
     override suspend fun edit(block: (MutablePreferences) -> Unit) {
@@ -63,6 +66,12 @@ class InMemorySettingsPersistence : SettingsPersistence {
 
     override fun putCredentials(key: String, value: SmbCredentials?) {
         if (value == null) secrets.remove(key) else secrets[key] = value
+    }
+
+    override fun secret(key: String) = privateStrings[key]
+
+    override fun putSecret(key: String, value: String?) {
+        if (value == null) privateStrings.remove(key) else privateStrings[key] = value
     }
 }
 
@@ -154,6 +163,17 @@ class DataStoreSettingsPersistence(context: Context) : SettingsPersistence {
         }
         check(ok) { "Failed to persist SMB credentials" }
     }
+
+    override fun secret(key: String) = secrets.getString("secret:$key")
+
+    override fun putSecret(key: String, value: String?) {
+        val ok = if (value == null) {
+            secrets.write(emptyMap(), listOf("secret:$key"))
+        } else {
+            secrets.write(mapOf("secret:$key" to value), emptyList())
+        }
+        check(ok) { "Failed to persist secret" }
+    }
 }
 
 private val theme = stringPreferencesKey("theme")
@@ -173,6 +193,7 @@ private val activeAiModel = stringPreferencesKey("active_ai_model")
 private val aiStrength = intPreferencesKey("ai_strength")
 private val subtitleSize = stringPreferencesKey("subtitle_size")
 private val backgroundAudioEnabled = booleanPreferencesKey("background_audio_enabled")
+private val matchRefreshRateKey = booleanPreferencesKey("match_refresh_rate")
 private val decoderModeKey = stringPreferencesKey("decoder_mode")
 private val eqPresetKey = stringPreferencesKey("eq_preset")
 private val eqBandLevelsKey = stringPreferencesKey("eq_band_levels_mb")
@@ -195,6 +216,7 @@ private val longPressSpeedEnabledKey = booleanPreferencesKey("long_press_speed_e
 private val doubleTapSeekSecondsKey = intPreferencesKey("double_tap_seek_seconds")
 private val longPressSpeedKey = floatPreferencesKey("long_press_speed")
 private val seekSensitivityKey = stringPreferencesKey("seek_sensitivity")
+private val tmdbArtworkEnabledKey = booleanPreferencesKey("tmdb_artwork_enabled")
 private const val POSITION = "position:"
 private const val ORDER = "share_order:"
 
@@ -217,7 +239,7 @@ class SettingsStoreImpl(private val persistence: SettingsPersistence) : Settings
         val defaults = PlayerSettings()
         PlayerSettings(
             themeId = prefs[theme].enumOr(defaults.themeId),
-            uiStyle = prefs[uiStyleKey].enumOr(defaults.uiStyle),
+            uiStyle = RcUiStyle.fromStored(prefs[uiStyleKey], defaults.uiStyle),
             orientationPreference = prefs[orientation].enumOr(defaults.orientationPreference),
             defaultHdrPreference = prefs[hdr].enumOr(defaults.defaultHdrPreference).normalized(),
             hdrRemasterStrengthPercent = (prefs[hdrRemasterStrengthKey] ?: defaults.hdrRemasterStrengthPercent)
@@ -234,6 +256,7 @@ class SettingsStoreImpl(private val persistence: SettingsPersistence) : Settings
             aiStrengthPercent = (prefs[aiStrength] ?: defaults.aiStrengthPercent).coerceIn(0, 100),
             subtitleSize = prefs[subtitleSize].enumOr(defaults.subtitleSize),
             backgroundAudioEnabled = prefs[backgroundAudioEnabled] ?: defaults.backgroundAudioEnabled,
+            matchRefreshRate = prefs[matchRefreshRateKey] ?: defaults.matchRefreshRate,
             decoderMode = prefs[decoderModeKey].enumOr(defaults.decoderMode),
             eqPreset = prefs[eqPresetKey].enumOr(defaults.eqPreset),
             eqBandLevelsMb = prefs[eqBandLevelsKey].intListOr(defaults.eqBandLevelsMb),
@@ -257,6 +280,7 @@ class SettingsStoreImpl(private val persistence: SettingsPersistence) : Settings
             doubleTapSeekSeconds = (prefs[doubleTapSeekSecondsKey] ?: defaults.doubleTapSeekSeconds).coerceIn(1, 120),
             longPressSpeed = (prefs[longPressSpeedKey] ?: defaults.longPressSpeed).coerceIn(1f, 4f),
             seekSensitivity = prefs[seekSensitivityKey].enumOr(defaults.seekSensitivity),
+            tmdbArtworkEnabled = prefs[tmdbArtworkEnabledKey] ?: defaults.tmdbArtworkEnabled,
         )
     }.distinctUntilChanged()
 
@@ -289,6 +313,8 @@ class SettingsStoreImpl(private val persistence: SettingsPersistence) : Settings
         persistence.edit { it[subtitleSize] = preset.name }
     override suspend fun setBackgroundAudioEnabled(enabled: Boolean) =
         persistence.edit { it[backgroundAudioEnabled] = enabled }
+    override suspend fun setMatchRefreshRate(enabled: Boolean) =
+        persistence.edit { it[matchRefreshRateKey] = enabled }
     override suspend fun setDecoderMode(mode: DecoderMode) = persistence.edit { it[decoderModeKey] = mode.name }
     override suspend fun setEqPreset(preset: EqPreset, bandLevelsMb: List<Int>) = persistence.edit {
         it[eqPresetKey] = preset.name
@@ -337,6 +363,20 @@ class SettingsStoreImpl(private val persistence: SettingsPersistence) : Settings
         persistence.edit { it[longPressSpeedKey] = speed.coerceIn(1f, 4f) }
     override suspend fun setSeekSensitivity(sensitivity: GestureSensitivity) =
         persistence.edit { it[seekSensitivityKey] = sensitivity.name }
+
+    override fun getTmdbApiKey(): String? = persistence.secret("tmdb_api_key")?.takeIf { it.isNotBlank() }
+
+    override suspend fun setTmdbApiKey(apiKey: String?) = withContext(Dispatchers.IO) {
+        val cleanKey = apiKey?.trim()?.takeIf(String::isNotEmpty)
+        if (cleanKey == null) {
+            persistence.edit { it[tmdbArtworkEnabledKey] = false }
+            persistence.putSecret("tmdb_api_key", null)
+        } else {
+            persistence.putSecret("tmdb_api_key", cleanKey)
+            persistence.edit { it[tmdbArtworkEnabledKey] = true }
+        }
+        Unit
+    }
 
     override val resumePositionsFlow = persistence.data.map { it.longs(POSITION) }.distinctUntilChanged()
     override suspend fun saveResumePosition(videoId: String, positionMs: Long) =

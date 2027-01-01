@@ -35,14 +35,47 @@ class UnifiedNetworkRoutingTest {
     }
 
     @Test fun publicStreamsStayDirect() {
-        for (protocol in listOf(NetworkProtocol.DLNA, NetworkProtocol.HTTP, NetworkProtocol.RC_SHARE)) {
+        val dlna = repository.toVideoItem(NetworkHostProfile("id", "Test", NetworkProtocol.DLNA, "host"), entry)
+        assertEquals(entry.streamUri, dlna.uri)
+        assertNull(parseProfileUri(dlna.uri))
+
+        for (protocol in listOf(NetworkProtocol.HTTP, NetworkProtocol.RC_SHARE)) {
             val host = NetworkHostProfile("id", "Test", protocol, "host")
             val item = repository.toVideoItem(host, entry)
-            assertEquals(entry.streamUri, item.uri)
+            assertEquals("rchttp://id/TV%20shows/a%2B%23%25%3F.mp4", item.uri)
             assertEquals(MediaSourceType.NETWORK, item.sourceType)
             assertEquals("id", item.smbShareId)
-            assertNull(parseProfileUri(item.uri))
+            assertEquals(Triple("rchttp", "id", "TV shows/a+#%?.mp4"), parseProfileUri(item.uri))
         }
+    }
+
+    @Test fun sidecarSubtitleUsesTheSameRouteAsTheVideo() {
+        val withSidecar = entry.copy(sidecarPath = "TV shows/a+#%?.srt")
+        for ((protocol, prefix) in mapOf(
+            NetworkProtocol.SMB to "smb://id/", NetworkProtocol.SFTP to "rcsftp://id/",
+            NetworkProtocol.HTTP to "rchttp://id/",
+        )) {
+            val host = NetworkHostProfile("id", "Test", protocol, "host", port = 80)
+            assertEquals(prefix + "TV%20shows/a%2B%23%25%3F.srt", repository.toVideoItem(host, withSidecar).subtitleUri)
+            assertNull(repository.toVideoItem(host, entry).subtitleUri)
+        }
+    }
+
+    @Test fun jellyfinAndPlexPlaybackUrisKeepTokensOutOfRecents() {
+        val jellyfin = NetworkHostProfile("jf", "Jellyfin", NetworkProtocol.JELLYFIN, "media",
+            password = "jellyfin-secret", authMode = NetworkAuthMode.TOKEN)
+        val plex = NetworkHostProfile("plex", "Plex", NetworkProtocol.PLEX, "media",
+            password = "plex-secret", authMode = NetworkAuthMode.TOKEN)
+        val jellyfinItem = repository.toVideoItem(jellyfin,
+            NetworkEntry("movie", "Film", "movie-id", false, durationMs = 10))
+        val plexItem = repository.toVideoItem(plex,
+            NetworkEntry("movie", "Film", "/library/parts/part-id/file", false, durationMs = 10))
+
+        assertEquals("rchttp://jf/movie-id", jellyfinItem.uri)
+        assertEquals("rchttp://plex/library/parts/part-id/file", plexItem.uri)
+        assertFalse(jellyfinItem.uri.contains("jellyfin-secret"))
+        assertFalse(plexItem.uri.contains("plex-secret"))
+        assertEquals(Triple("rchttp", "plex", "library/parts/part-id/file"), parseProfileUri(plexItem.uri))
     }
 
     @Test fun anonymousFtpSeeksBeforeRetrievingAndClosesControlConnection() {
@@ -81,7 +114,8 @@ class UnifiedNetworkRoutingTest {
                         seen
                     }
                 }
-                val profile = NetworkHostProfile("id", "Test", NetworkProtocol.FTP, "127.0.0.1", control.localPort)
+                val profile = NetworkHostProfile("id", "Test", NetworkProtocol.FTP, "127.0.0.1", control.localPort,
+                    allowInsecureTransport = true)
                 FtpConnection().use { ftp ->
                     ftp.connect(profile)
                     ftp.retrieve("/films/a.mp4", 3).use { assertEquals("def", it.reader().readText()) }

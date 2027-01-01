@@ -12,8 +12,12 @@ enum class NetworkProtocol(
     FTP("FTP", 21, supportsCredentials = true),
     SFTP("SFTP", 22, supportsCredentials = true),
     HTTP("HTTP Share", 8080, supportsCredentials = true),
+    JELLYFIN("Jellyfin", 8096, supportsCredentials = true),
+    PLEX("Plex", 32400, supportsCredentials = true),
     RC_SHARE("RC Share", 8090, supportsCredentials = false),
 }
+
+enum class NetworkAuthMode { USER_PASSWORD, TOKEN }
 
 data class NetworkHostProfile(
     val id: String,
@@ -34,6 +38,9 @@ data class NetworkHostProfile(
     val macAddress: String? = null,
     val lastActiveHost: String? = null,
     val isFavorite: Boolean = false,
+    val authMode: NetworkAuthMode = NetworkAuthMode.USER_PASSWORD,
+    val allowInsecureTransport: Boolean = false,
+    val trustedSshHostKeyFingerprint: String? = null,
 ) {
     fun allCandidateHosts(): List<String> = buildList {
         lastActiveHost?.trim()?.takeIf { it.isNotEmpty() }?.let(::add)
@@ -181,6 +188,7 @@ data class NetworkTabState(
     val activeEndpointHost: String = profile.host,
     val statusNotice: String? = null,
     val errorMessage: String? = null,
+    val presentation: BrowserPresentation = BrowserPresentation(),
 )
 
 data class NetworkEntry(
@@ -193,6 +201,7 @@ data class NetworkEntry(
     val durationMs: Long = 0L,
     val mimeType: String? = null,
     val itemCountHint: Int? = null,
+    val sidecarPath: String? = null,
 )
 
 data class CachedDirectoryListing(

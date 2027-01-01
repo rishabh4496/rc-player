@@ -1,5 +1,9 @@
 package com.rcplayer.app.ui.network
 
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import com.rcplayer.app.ui.components.RcScreenHeader
+import com.rcplayer.app.ui.components.rcSurface
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
@@ -12,7 +16,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -30,8 +33,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -50,7 +51,6 @@ import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.NetworkCheck
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Refresh
@@ -65,12 +65,10 @@ import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.WifiFind
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
+import com.rcplayer.app.ui.components.RcButton as Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
+import com.rcplayer.app.ui.components.RcFilterChip as FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -78,13 +76,12 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
+import com.rcplayer.app.ui.components.RcOutlinedButton as OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
+import com.rcplayer.app.ui.components.RcSwitch as Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.rcplayer.app.ui.components.RcTextButton as TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
@@ -116,11 +113,17 @@ import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.rcplayer.app.core.contracts.RcTheme
 import com.rcplayer.app.core.model.DiscoveredHost
+import com.rcplayer.app.core.model.BrowserPresentationOrdering
+import com.rcplayer.app.core.model.BrowserViewMode
 import com.rcplayer.app.core.model.NetworkEntry
+import com.rcplayer.app.core.model.NetworkAuthMode
 import com.rcplayer.app.core.model.NetworkHostProfile
 import com.rcplayer.app.core.model.NetworkProtocol
 import com.rcplayer.app.core.model.NetworkTabState
 import com.rcplayer.app.ui.adaptive.rememberDeviceLayoutProfile
+import com.rcplayer.app.ui.components.BrowserMenuAction
+import com.rcplayer.app.ui.components.BrowserOptionsButton
+import com.rcplayer.app.ui.components.BrowserResults
 import com.rcplayer.app.ui.library.MediaCard
 import com.rcplayer.app.ui.library.MediaFilter
 import com.rcplayer.app.ui.library.VideoTitle
@@ -128,7 +131,6 @@ import com.rcplayer.app.ui.library.fullRow
 import java.util.UUID
 import kotlinx.coroutines.delay
 
-private val NetOledSurface = Color(0xFF0D0F14)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -152,11 +154,12 @@ fun NetworkHubScreen(
     val activeTab = remember(state.tabs, state.activeTabId) {
         state.tabs.firstOrNull { it.tabId == state.activeTabId }
     }
-    val sortedVisible = remember(state.entries, state.searchQuery) {
+    val sortedVisible = remember(state.entries, state.searchQuery, state.presentation) {
         val q = state.searchQuery.trim()
-        state.entries
-            .filter { q.isEmpty() || it.name.contains(q, ignoreCase = true) }
-            .sortedBy { !it.isDirectory }
+        BrowserPresentationOrdering.sortNetworkEntries(
+            state.entries.filter { q.isEmpty() || it.name.contains(q, ignoreCase = true) },
+            state.presentation,
+        )
     }
 
     var dialogId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -205,9 +208,7 @@ fun NetworkHubScreen(
     val horizontalPad = layout.contentHorizontalPadding
 
     Column(
-        modifier = modifier
-            .fillMaxSize()
-            .background(Brush.verticalGradient(listOf(p.canvasStart, p.canvasEnd))),
+        modifier = modifier.fillMaxSize(),
     ) {
         // ROW 1: Unified Top Bar (Back/Host switcher pill + Active Host title + 48dp Scan Wi-Fi + 48dp Add Host)
         NetworkTopBar(
@@ -265,7 +266,9 @@ fun NetworkHubScreen(
                 state = state,
                 searching = searching,
                 isCurrentFolderPinned = isCurrentFolderPinned,
+                presentation = state.presentation,
                 onNavigateBreadcrumb = viewModel::navigateToBreadcrumb,
+                onPresentationChange = viewModel::setPresentation,
                 onToggleSearch = {
                     searching = !searching
                     if (!searching) viewModel.updateSearchQuery("")
@@ -336,79 +339,30 @@ fun NetworkHubScreen(
                     .weight(1f)
                     .fillMaxWidth(),
             ) {
-                BoxWithConstraints(Modifier.fillMaxSize()) {
-                    val useGrid = maxWidth >= 600.dp
-                    val errorMessage = state.errorMessage
-
-                    if (useGrid) {
-                        LazyVerticalGrid(
-                            columns = GridCells.Fixed(layout.gridColumns.coerceAtLeast(2)),
-                            modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(
-                                start = horizontalPad,
-                                end = horizontalPad,
-                                top = 6.dp,
-                                bottom = 20.dp,
-                            ),
-                            verticalArrangement = Arrangement.spacedBy(if (s.compactDensity) 8.dp else 10.dp),
-                            horizontalArrangement = Arrangement.spacedBy(if (s.compactDensity) 8.dp else 10.dp),
-                        ) {
-                            if (errorMessage != null) {
-                                fullRow {
-                                    NetworkErrorCard(
-                                        message = errorMessage,
-                                        supportsCredentials = active.protocol.supportsCredentials,
-                                        onRetry = viewModel::refreshCurrentDirectory,
-                                        onEditLogin = { showEditor(active, edit = true, login = true) },
-                                    )
-                                }
-                            }
-                            if (sortedVisible.isEmpty() && !state.isLoading && errorMessage == null) {
-                                fullRow {
-                                    EmptyFolderMessage(isSearching = state.searchQuery.isNotBlank())
-                                }
-                            }
-                            items(sortedVisible, key = { entry -> entry.fullPath }) { entry ->
-                                NetworkEntryRow(
-                                    entry = entry,
-                                    onOpenFolder = { viewModel.openFolder(entry) },
-                                    onPlay = {
-                                        viewModel.playEntry(entry)
-                                        onOpenPlayer()
-                                    },
-                                    onEnqueue = { viewModel.enqueueEntry(entry) },
-                                )
-                            }
+                Column(Modifier.fillMaxSize()) {
+                    state.errorMessage?.let { message ->
+                        Box(Modifier.padding(horizontal = horizontalPad, vertical = 6.dp)) {
+                            NetworkErrorCard(
+                                message = message,
+                                onRetry = viewModel::refreshCurrentDirectory,
+                                onEditHost = { showEditor(active, edit = true) },
+                            )
                         }
+                    }
+                    if (sortedVisible.isEmpty() && !state.isLoading && state.errorMessage == null) {
+                        EmptyFolderMessage(isSearching = state.searchQuery.isNotBlank())
                     } else {
-                        LazyColumn(
-                            modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(
-                                start = horizontalPad,
-                                end = horizontalPad,
-                                top = 6.dp,
-                                bottom = 20.dp,
-                            ),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            if (errorMessage != null) {
-                                item(key = "network_error_banner") {
-                                    NetworkErrorCard(
-                                        message = errorMessage,
-                                        supportsCredentials = active.protocol.supportsCredentials,
-                                        onRetry = viewModel::refreshCurrentDirectory,
-                                        onEditLogin = { showEditor(active, edit = true, login = true) },
-                                    )
-                                }
-                            }
-                            if (sortedVisible.isEmpty() && !state.isLoading && errorMessage == null) {
-                                item(key = "network_empty_folder") {
-                                    EmptyFolderMessage(isSearching = state.searchQuery.isNotBlank())
-                                }
-                            }
-                            items(sortedVisible, key = { entry -> entry.fullPath }) { entry ->
+                        BrowserResults(
+                            sections = BrowserPresentationOrdering.groupNetworkEntries(sortedVisible, state.presentation.groupBy),
+                            viewMode = state.presentation.viewMode,
+                            keyOf = { it.fullPath },
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(horizontal = horizontalPad, vertical = 8.dp),
+                            itemSpacing = if (s.compactDensity) 8.dp else 10.dp,
+                            itemContent = { entry, mode ->
                                 NetworkEntryRow(
                                     entry = entry,
+                                    viewMode = mode,
                                     onOpenFolder = { viewModel.openFolder(entry) },
                                     onPlay = {
                                         viewModel.playEntry(entry)
@@ -416,8 +370,8 @@ fun NetworkHubScreen(
                                     },
                                     onEnqueue = { viewModel.enqueueEntry(entry) },
                                 )
-                            }
-                        }
+                            },
+                        )
                     }
                 }
             }
@@ -429,7 +383,7 @@ fun NetworkHubScreen(
         ModalBottomSheet(
             onDismissRequest = { showDiscoverySheet = false },
             sheetState = sheetState,
-            containerColor = if (s.forceTrueBlackCanvas) NetOledSurface else p.card,
+            containerColor = p.card,
             contentColor = p.textPrimary,
             shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp),
         ) {
@@ -520,69 +474,26 @@ private fun NetworkTopBar(
     modifier: Modifier = Modifier,
 ) {
     val p = RcTheme.palette
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .heightIn(min = 52.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-    ) {
-        if (showBack) {
-            IconButton(
-                onClick = onBack,
-                modifier = Modifier.size(48.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "Back",
-                    tint = p.textPrimary,
-                )
-            }
-        }
-        if (activeProfile != null) {
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .heightIn(min = 48.dp)
-                    .clip(CircleShape)
-                    .clickable(onClick = onSwitchHostClick)
-                    .padding(horizontal = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    text = activeProfile.displayName,
-                    modifier = Modifier.weight(1f, fill = false),
-                    color = p.textPrimary,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 19.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Icon(
-                    imageVector = Icons.Default.ExpandMore,
-                    contentDescription = "Switch host",
-                    tint = p.textMuted,
-                    modifier = Modifier.size(18.dp),
-                )
+    RcScreenHeader(
+        title = activeProfile?.displayName ?: "Network",
+        modifier = modifier,
+        onTitleClick = if (activeProfile != null) onSwitchHostClick else null,
+        leading = if (showBack) {
+            {
+                IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = p.textPrimary)
+                }
             }
         } else {
-            Text(
-                text = "Network",
-                modifier = Modifier.weight(1f),
-                color = p.textPrimary,
-                fontWeight = FontWeight.Bold,
-                fontSize = 21.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
+            null
+        },
+    ) {
         if (queueCount > 0) {
             Text(
                 text = "Q·$queueCount",
                 modifier = Modifier
                     .padding(end = 2.dp)
-                    .clip(CircleShape)
+                    .clip(RcTheme.style.buttonShape)
                     .background(p.accent.copy(alpha = 0.14f))
                     .padding(horizontal = 8.dp, vertical = 4.dp),
                 color = p.accent,
@@ -632,7 +543,9 @@ private fun UtilityBreadcrumbBar(
     state: NetworkHubUiState,
     searching: Boolean,
     isCurrentFolderPinned: Boolean,
+    presentation: com.rcplayer.app.core.model.BrowserPresentation,
     onNavigateBreadcrumb: (Int) -> Unit,
+    onPresentationChange: (com.rcplayer.app.core.model.BrowserPresentation) -> Unit,
     onToggleSearch: () -> Unit,
     onToggleFavoriteHost: ((String) -> Unit)?,
     onTogglePinFolder: (() -> Unit)?,
@@ -656,7 +569,18 @@ private fun UtilityBreadcrumbBar(
     }
     val activeIp = activeTab?.activeEndpointHost?.takeIf { it.isNotBlank() } ?: profile.host
     val candidateCount = profile.allCandidateHosts().size
-    var menuExpanded by remember { mutableStateOf(false) }
+    val actions = buildList {
+        if (onTogglePinFolder != null) add(
+            BrowserMenuAction(if (isCurrentFolderPinned) "Unpin folder" else "Pin folder") { onTogglePinFolder() },
+        )
+        if (onToggleFavoriteHost != null) add(
+            BrowserMenuAction(if (profile.isFavorite) "Unstar host" else "Star host") { onToggleFavoriteHost(profile.id) },
+        )
+        if (candidateCount > 1) add(BrowserMenuAction("Check IP ($candidateCount IPs)", onCheckIp))
+        add(BrowserMenuAction("Edit login / host", onEditHost))
+        add(BrowserMenuAction("Refresh", onRefresh))
+        add(BrowserMenuAction("Open in new tab", onNewTab))
+    }
 
     Row(
         modifier = modifier
@@ -693,7 +617,7 @@ private fun UtilityBreadcrumbBar(
                     Box(
                         modifier = Modifier
                             .heightIn(min = 48.dp)
-                            .clip(RoundedCornerShape(8.dp))
+                            .clip(RcTheme.style.innerShape)
                             .clickable(enabled = !isLast) { onNavigateBreadcrumb(index) }
                             .padding(horizontal = 6.dp),
                         contentAlignment = Alignment.Center,
@@ -719,128 +643,93 @@ private fun UtilityBreadcrumbBar(
                 tint = if (searching) p.accent else p.textPrimary,
             )
         }
-        Box {
-            IconButton(
-                onClick = { menuExpanded = true },
-                modifier = Modifier.size(48.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Default.MoreVert,
-                    contentDescription = "Host options",
-                    tint = p.textPrimary,
-                )
-            }
-            DropdownMenu(
-                expanded = menuExpanded,
-                onDismissRequest = { menuExpanded = false },
-                containerColor = if (s.forceTrueBlackCanvas) Color(0xFF141820) else p.cardElevated,
-            ) {
-                if (onTogglePinFolder != null) {
-                    DropdownMenuItem(
-                        text = { Text(if (isCurrentFolderPinned) "Unpin Folder" else "Pin Folder", color = p.textPrimary) },
-                        leadingIcon = {
-                            Icon(
-                                if (isCurrentFolderPinned) Icons.Default.PushPin else Icons.Outlined.PushPin,
-                                null,
-                                tint = p.accent,
-                            )
-                        },
-                        onClick = {
-                            menuExpanded = false
-                            onTogglePinFolder()
-                        },
-                    )
-                }
-                if (onToggleFavoriteHost != null) {
-                    DropdownMenuItem(
-                        text = { Text(if (profile.isFavorite) "Unstar Host" else "Star Host", color = p.textPrimary) },
-                        leadingIcon = {
-                            Icon(
-                                if (profile.isFavorite) Icons.Default.Star else Icons.Default.StarOutline,
-                                null,
-                                tint = p.warning,
-                            )
-                        },
-                        onClick = {
-                            menuExpanded = false
-                            onToggleFavoriteHost(profile.id)
-                        },
-                    )
-                }
-                if (candidateCount > 1) {
-                    DropdownMenuItem(
-                        text = { Text("Check IP ($candidateCount IPs)", color = p.textPrimary) },
-                        leadingIcon = { Icon(Icons.Default.NetworkCheck, null, tint = p.secondaryAccent) },
-                        onClick = {
-                            menuExpanded = false
-                            onCheckIp()
-                        },
-                    )
-                }
-                DropdownMenuItem(
-                    text = { Text("Edit Login / Host", color = p.textPrimary) },
-                    leadingIcon = { Icon(Icons.Default.Edit, null, tint = p.textPrimary) },
-                    onClick = {
-                        menuExpanded = false
-                        onEditHost()
-                    },
-                )
-                DropdownMenuItem(
-                    text = { Text("Refresh", color = p.textPrimary) },
-                    leadingIcon = { Icon(Icons.Default.Refresh, null, tint = p.accent) },
-                    onClick = {
-                        menuExpanded = false
-                        onRefresh()
-                    },
-                )
-                DropdownMenuItem(
-                    text = { Text("Open in New Tab", color = p.textPrimary) },
-                    leadingIcon = { Icon(Icons.Default.Tab, null, tint = p.secondaryAccent) },
-                    onClick = {
-                        menuExpanded = false
-                        onNewTab()
-                    },
-                )
-            }
-        }
+        BrowserOptionsButton(
+            presentation = presentation,
+            sortFields = BrowserPresentationOrdering.networkSortFields,
+            groupModes = BrowserPresentationOrdering.networkGroupModes,
+            actions = actions,
+            contentDescription = "Network browse options",
+            onSortFieldSelected = { onPresentationChange(presentation.copy(sortField = it)) },
+            onSortOrderSelected = { onPresentationChange(presentation.copy(sortOrder = it)) },
+            onGroupModeSelected = { onPresentationChange(presentation.copy(groupBy = it)) },
+            onViewModeSelected = { onPresentationChange(presentation.copy(viewMode = it)) },
+        )
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun NetworkEntryRow(
     entry: NetworkEntry,
+    viewMode: BrowserViewMode,
     onOpenFolder: () -> Unit,
     onPlay: () -> Unit,
     onEnqueue: () -> Unit,
 ) {
     val p = RcTheme.palette
     val s = RcTheme.style
-    val shape = RoundedCornerShape(s.cardCornerRadius)
-    val fill = if (s.forceTrueBlackCanvas) NetOledSurface else p.card
-    val detail = remember(entry.isDirectory, entry.itemCountHint, entry.sizeBytes) {
-        when {
-            entry.isDirectory -> entry.itemCountHint?.let { if (it == 1) "1 item" else "$it items" }
-            entry.sizeBytes > 0L -> formatBytes(entry.sizeBytes)
-            else -> null
+    val tileMode = viewMode in setOf(
+        BrowserViewMode.LARGE_ICONS,
+        BrowserViewMode.MEDIUM_ICONS,
+        BrowserViewMode.SMALL_ICONS,
+        BrowserViewMode.TILES,
+    )
+    val open = if (entry.isDirectory) onOpenFolder else onPlay
+    if (tileMode) {
+        MediaCard(
+            Modifier.fillMaxWidth(),
+            interaction = Modifier.combinedClickable(
+                onClick = open,
+                onLongClickLabel = if (entry.isDirectory) null else "Add ${entry.name} to queue",
+                onLongClick = if (entry.isDirectory) null else onEnqueue,
+            ),
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth().heightIn(min = if (viewMode == BrowserViewMode.SMALL_ICONS) 92.dp else 126.dp)
+                    .padding(if (viewMode == BrowserViewMode.SMALL_ICONS) 8.dp else 12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Box(
+                    modifier = Modifier.size(if (viewMode == BrowserViewMode.SMALL_ICONS) 34.dp else 48.dp)
+                        .clip(RcTheme.style.innerShape)
+                        .background((if (entry.isDirectory) p.accent else p.secondaryAccent).copy(alpha = 0.14f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = if (entry.isDirectory) Icons.Default.Folder else Icons.Default.Videocam,
+                        contentDescription = null,
+                        tint = if (entry.isDirectory) p.accent else p.secondaryAccent,
+                        modifier = Modifier.size(if (viewMode == BrowserViewMode.SMALL_ICONS) 18.dp else 24.dp),
+                    )
+                }
+                VideoTitle(entry.name)
+                NetworkEntryDetail(entry, viewMode)
+            }
         }
+        return
     }
+    val shape = s.cardShape
+    val contentMode = viewMode == BrowserViewMode.CONTENT
+    val detailsMode = viewMode == BrowserViewMode.DETAILS
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 58.dp)
-            .clip(shape)
-            .background(fill.copy(alpha = s.cardAlpha))
-            .border(0.75.dp, p.border.copy(alpha = 0.65f), shape)
-            .clickable(onClick = if (entry.isDirectory) onOpenFolder else onPlay)
+            .heightIn(min = when {
+                contentMode -> 84.dp
+                detailsMode -> 72.dp
+                else -> 58.dp
+            })
+            .rcSurface(shape)
+            .clickable(onClick = open)
             .padding(start = 12.dp, end = if (entry.isDirectory) 12.dp else 4.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Box(
             modifier = Modifier
-                .size(38.dp)
-                .clip(RoundedCornerShape(10.dp))
+                .size(if (contentMode) 52.dp else 38.dp)
+                .clip(RcTheme.style.innerShape)
                 .background((if (entry.isDirectory) p.accent else p.secondaryAccent).copy(alpha = 0.14f)),
             contentAlignment = Alignment.Center,
         ) {
@@ -848,7 +737,7 @@ private fun NetworkEntryRow(
                 imageVector = if (entry.isDirectory) Icons.Default.Folder else Icons.Default.Videocam,
                 contentDescription = null,
                 tint = if (entry.isDirectory) p.accent else p.secondaryAccent,
-                modifier = Modifier.size(20.dp),
+                modifier = Modifier.size(if (contentMode) 28.dp else 20.dp),
             )
         }
         Column(
@@ -856,15 +745,7 @@ private fun NetworkEntryRow(
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             VideoTitle(entry.name)
-            if (detail != null) {
-                Text(
-                    text = detail,
-                    color = p.textMuted,
-                    fontSize = 12.sp,
-                    style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
-                    maxLines = 1,
-                )
-            }
+            NetworkEntryDetail(entry, viewMode)
         }
         if (entry.isDirectory) {
             Icon(Icons.Default.ChevronRight, contentDescription = null, tint = p.textMuted, modifier = Modifier.size(20.dp))
@@ -884,11 +765,36 @@ private fun NetworkEntryRow(
 }
 
 @Composable
+private fun NetworkEntryDetail(entry: NetworkEntry, viewMode: BrowserViewMode) {
+    val p = RcTheme.palette
+    val detail = when {
+        entry.isDirectory -> entry.itemCountHint?.let { if (it == 1) "1 item" else "$it items" }
+        else -> buildList {
+            entry.mimeType?.substringAfter('/')?.uppercase()?.takeIf(String::isNotBlank)?.let(::add)
+            BrowserPresentationOrdering.fileType(entry.name).takeIf { it != "Other" }?.let { type ->
+                if (type !in this) add(type)
+            }
+            entry.sizeBytes.takeIf { it > 0L }?.let { add(formatBytes(it)) }
+            entry.durationMs.takeIf { it > 0L }?.let { add(formatMediaDuration(it)) }
+        }.joinToString(" · ").takeIf(String::isNotBlank)
+    }
+    if (detail != null) {
+        Text(
+            text = detail,
+            color = p.textMuted,
+            fontSize = if (viewMode == BrowserViewMode.DETAILS || viewMode == BrowserViewMode.CONTENT) 12.sp else 11.sp,
+            style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
+            maxLines = if (viewMode == BrowserViewMode.DETAILS || viewMode == BrowserViewMode.CONTENT) 2 else 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
 private fun NetworkErrorCard(
     message: String,
-    supportsCredentials: Boolean,
     onRetry: () -> Unit,
-    onEditLogin: () -> Unit,
+    onEditHost: () -> Unit,
 ) {
     val p = RcTheme.palette
     MediaCard {
@@ -900,13 +806,11 @@ private fun NetworkErrorCard(
             ) {
                 Text("Retry", color = p.accent, fontWeight = FontWeight.Bold)
             }
-            if (supportsCredentials) {
-                TextButton(
-                    onClick = onEditLogin,
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) {
-                    Text("Edit login", color = p.accent, fontWeight = FontWeight.SemiBold)
-                }
+            TextButton(
+                onClick = onEditHost,
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) {
+                Text("Edit host", color = p.accent, fontWeight = FontWeight.SemiBold)
             }
         }
     }
@@ -938,6 +842,18 @@ private fun formatBytes(bytes: Long): String {
         bytes >= mb -> String.format(java.util.Locale.ROOT, "%.0f MB", bytes / mb)
         bytes >= kb -> String.format(java.util.Locale.ROOT, "%.0f KB", bytes / kb)
         else -> "$bytes B"
+    }
+}
+
+private fun formatMediaDuration(durationMs: Long): String {
+    val totalSeconds = (durationMs / 1_000L).coerceAtLeast(0L)
+    val hours = totalSeconds / 3_600L
+    val minutes = (totalSeconds / 60L) % 60L
+    val seconds = totalSeconds % 60L
+    return if (hours > 0L) {
+        String.format(java.util.Locale.ROOT, "%d:%02d:%02d", hours, minutes, seconds)
+    } else {
+        String.format(java.util.Locale.ROOT, "%d:%02d", minutes, seconds)
     }
 }
 
@@ -1007,7 +923,6 @@ private fun EmptyNetworkState(
                             containerColor = p.accent,
                             contentColor = p.onAccent,
                         ),
-                        shape = CircleShape,
                     ) {
                         Icon(Icons.Default.WifiFind, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
@@ -1016,7 +931,6 @@ private fun EmptyNetworkState(
                     OutlinedButton(
                         onClick = onOpenFavorites,
                         modifier = Modifier.heightIn(min = 48.dp),
-                        shape = CircleShape,
                     ) {
                         Text("Favorites", color = p.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                     }
@@ -1048,9 +962,7 @@ private fun EmptyNetworkState(
                             Row(
                                 modifier = Modifier
                                     .heightIn(min = 48.dp)
-                                    .clip(CircleShape)
-                                    .background(p.cardElevated)
-                                    .border(0.75.dp, p.border.copy(alpha = 0.7f), CircleShape)
+                                    .rcSurface(RcTheme.style.buttonShape)
                                     .clickable { onOpenProfile(profile) }
                                     .padding(horizontal = 14.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -1114,7 +1026,6 @@ private fun DiscoverySheetContent(
             OutlinedButton(
                 onClick = onToggleScan,
                 modifier = Modifier.heightIn(min = 48.dp),
-                shape = CircleShape,
             ) {
                 Text(
                     text = if (isScanning) "Stop" else "Scan",
@@ -1233,7 +1144,7 @@ private fun TabNoticeBanner(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RcTheme.style.innerShape)
             .background(p.accent.copy(alpha = 0.10f))
             .padding(start = 12.dp, end = 2.dp, top = 2.dp, bottom = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1257,7 +1168,7 @@ private fun TabNoticeBanner(
 private fun AutoMergeBanner(notice: String, onDismiss: () -> Unit) {
     val p = RcTheme.palette
     val s = RcTheme.style
-    val shape = RoundedCornerShape(s.buttonCornerRadius)
+    val shape = s.buttonShape
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1369,7 +1280,7 @@ private fun BrowserTabStrip(
     val p = RcTheme.palette
     val s = RcTheme.style
     val haptic = LocalHapticFeedback.current
-    val chipShape = CircleShape
+    val chipShape = s.buttonShape
     LazyRow(
         contentPadding = contentPadding,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1388,25 +1299,20 @@ private fun BrowserTabStrip(
                 tab.isConnected -> p.success
                 else -> p.secondaryAccent
             }
-            val fill = if (selected) p.cardElevated
-            else if (s.forceTrueBlackCanvas) NetOledSurface else p.card
             Row(
                 modifier = Modifier
                     .widthIn(max = 220.dp)
                     .heightIn(min = 48.dp)
-                    .clip(chipShape)
-                    .background(fill.copy(alpha = s.cardAlpha))
-                    .border(
-                        width = if (selected) 1.dp else 0.75.dp,
-                        color = if (selected) p.accent else p.border.copy(alpha = 0.7f),
-                        shape = chipShape,
+                    .rcSurface(
+                        chipShape,
+                        highlighted = selected,
+                        interaction = Modifier.clickable {
+                            if (!selected) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onSelectTab(tab.tabId)
+                            }
+                        },
                     )
-                    .clickable {
-                        if (!selected) {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onSelectTab(tab.tabId)
-                        }
-                    }
                     .padding(start = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1462,7 +1368,7 @@ private fun NewTabPickerDialog(
 ) {
     val p = RcTheme.palette
     Dialog(onDismissRequest = onDismiss) {
-        MediaCard(Modifier.fillMaxWidth()) {
+        MediaCard(Modifier.fillMaxWidth().background(p.card, RcTheme.style.cardShape)) {
             Text("Switch or Open Host", color = p.textPrimary, fontWeight = FontWeight.Bold, fontSize = 18.sp)
             if (savedProfiles.isEmpty()) {
                 Text("No saved hosts yet", color = p.textMuted, fontSize = 13.sp)
@@ -1520,12 +1426,6 @@ private fun HubSwitch(checked: Boolean, change: (Boolean) -> Unit) {
     Switch(
         checked = checked,
         onCheckedChange = change,
-        colors = SwitchDefaults.colors(
-            checkedTrackColor = p.accent,
-            checkedThumbColor = p.onAccent,
-            uncheckedTrackColor = p.border,
-            uncheckedThumbColor = p.textMuted,
-        ),
     )
 }
 
@@ -1543,12 +1443,17 @@ internal fun HostEditor(
 ) {
     val p = RcTheme.palette
     var protocol by rememberSaveable { mutableStateOf(initial?.protocol ?: NetworkProtocol.SMB) }
+    var authMode by rememberSaveable { mutableStateOf(initial?.authMode ?: NetworkAuthMode.USER_PASSWORD) }
     var name by rememberSaveable { mutableStateOf(initial?.displayName.orEmpty()) }
     var host by rememberSaveable { mutableStateOf(initial?.host.orEmpty()) }
     var port by rememberSaveable { mutableStateOf((initial?.port ?: protocol.defaultPort).toString()) }
     var share by rememberSaveable { mutableStateOf(initial?.shareName.orEmpty()) }
     var path by rememberSaveable { mutableStateOf(initial?.basePath.orEmpty()) }
     var https by rememberSaveable { mutableStateOf(initial?.useHttps ?: false) }
+    var allowInsecureTransport by rememberSaveable { mutableStateOf(initial?.allowInsecureTransport ?: false) }
+    var trustedSshHostKeyFingerprint by rememberSaveable {
+        mutableStateOf(initial?.trustedSshHostKeyFingerprint.orEmpty())
+    }
     var username by remember { mutableStateOf(initial?.username.orEmpty()) }
     var password by remember { mutableStateOf(initial?.password.orEmpty()) }
     var domain by remember { mutableStateOf(initial?.domain.orEmpty()) }
@@ -1571,7 +1476,17 @@ internal fun HostEditor(
         if (!editing) emptyList()
         else savedProfiles.filter { it.id != id && it.protocol == protocol }
     }
-    val web = protocol == NetworkProtocol.WEBDAV || protocol == NetworkProtocol.HTTP
+    val web = protocol in setOf(
+        NetworkProtocol.WEBDAV, NetworkProtocol.HTTP, NetworkProtocol.RC_SHARE,
+        NetworkProtocol.JELLYFIN, NetworkProtocol.PLEX,
+    )
+    val supportsTls = web || protocol == NetworkProtocol.FTP
+    val plainTransportSelected = when (protocol) {
+        NetworkProtocol.FTP -> !https
+        NetworkProtocol.WEBDAV, NetworkProtocol.HTTP, NetworkProtocol.RC_SHARE,
+        NetworkProtocol.JELLYFIN, NetworkProtocol.PLEX -> !https
+        else -> false
+    }
     val smb = protocol.requiresShareName
     val credentials = protocol.supportsCredentials
     val valid = host.isNotBlank() && (port.toIntOrNull() ?: 0) in 1..65535
@@ -1580,7 +1495,9 @@ internal fun HostEditor(
         MediaCard(
             Modifier
                 .fillMaxWidth()
-                .imePadding(),
+                .imePadding()
+                // Glass and flat styles are see-through; a dialog needs a solid base.
+                .background(p.card, RcTheme.style.cardShape),
         ) {
             Text(
                 when {
@@ -1610,6 +1527,9 @@ internal fun HostEditor(
                                     if (protocol != option) {
                                         protocol = option
                                         port = option.defaultPort.toString()
+                                        allowInsecureTransport = false
+                                        authMode = if (option == NetworkProtocol.PLEX) NetworkAuthMode.TOKEN
+                                            else NetworkAuthMode.USER_PASSWORD
                                     }
                                 },
                                 label = { Text(option.label) },
@@ -1627,17 +1547,83 @@ internal fun HostEditor(
                     if (smb) HostField("Share (optional, blank lists all)", share) { share = it }
                     if (credentials && !smb) HostField("Base Path", path) { path = it }
                     if (protocol == NetworkProtocol.DLNA) HostField("Control URL", control, KeyboardType.Uri) { control = it }
-                    if (web) Row(
+                    if (supportsTls) Row(
                         modifier = Modifier.heightIn(min = 48.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text("HTTPS", Modifier.weight(1f), color = p.textPrimary)
+                        Text(if (protocol == NetworkProtocol.FTP) "Use FTPS" else "Use HTTPS", Modifier.weight(1f), color = p.textPrimary)
                         HubSwitch(https) { https = it }
+                    }
+                    if (plainTransportSelected) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    if (protocol == NetworkProtocol.FTP) "Allow plaintext FTP" else "Allow unencrypted HTTP",
+                                    color = p.textPrimary,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                                Text(
+                                    "The server can read credentials and media on this network.",
+                                    color = p.textMuted,
+                                    fontSize = 11.sp,
+                                )
+                            }
+                            HubSwitch(allowInsecureTransport) { allowInsecureTransport = it }
+                        }
+                    }
+                    if (protocol == NetworkProtocol.SFTP) {
+                        HostField(
+                            "Trusted SSH SHA-256 fingerprint",
+                            trustedSshHostKeyFingerprint,
+                        ) { trustedSshHostKeyFingerprint = it }
+                        Text(
+                            "A new or changed SSH key is rejected. The first failed connection shows its fingerprint; verify it with the server administrator before entering it here.",
+                            color = p.textMuted,
+                            fontSize = 11.sp,
+                        )
                     }
                 }
                 if (credentials) {
-                    HostField("Username", username) { username = it }
-                    HostField("Password", password, KeyboardType.Password) { password = it }
+                    if (protocol == NetworkProtocol.JELLYFIN) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            FilterChip(
+                                selected = authMode == NetworkAuthMode.USER_PASSWORD,
+                                onClick = { authMode = NetworkAuthMode.USER_PASSWORD },
+                                label = { Text("Username + password") },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = p.accent, selectedLabelColor = p.onAccent,
+                                    labelColor = p.textPrimary,
+                                ),
+                            )
+                            FilterChip(
+                                selected = authMode == NetworkAuthMode.TOKEN,
+                                onClick = { authMode = NetworkAuthMode.TOKEN },
+                                label = { Text("API key") },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = p.accent, selectedLabelColor = p.onAccent,
+                                    labelColor = p.textPrimary,
+                                ),
+                            )
+                        }
+                    }
+                    if (protocol != NetworkProtocol.PLEX &&
+                        !(protocol == NetworkProtocol.JELLYFIN && authMode == NetworkAuthMode.TOKEN)
+                    ) HostField("Username", username) { username = it }
+                    val secretLabel = when (protocol) {
+                        NetworkProtocol.JELLYFIN -> if (authMode == NetworkAuthMode.TOKEN) "API key / access token" else "Password"
+                        NetworkProtocol.PLEX -> "X-Plex-Token"
+                        else -> "Password"
+                    }
+                    HostField(secretLabel, password, KeyboardType.Password) { password = it }
+                    if (protocol == NetworkProtocol.JELLYFIN && authMode == NetworkAuthMode.USER_PASSWORD) {
+                        Text("RC Player stores the access token returned by Jellyfin.", color = p.textMuted, fontSize = 11.sp)
+                    }
                     if (smb && advanced) HostField("Domain (optional)", domain) { domain = it }
                 }
                 if (!advanced) {
@@ -1671,7 +1657,7 @@ internal fun HostEditor(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .heightIn(min = 48.dp)
-                                        .clip(RoundedCornerShape(10.dp))
+                                        .clip(RcTheme.style.innerShape)
                                         .background(if (isActive) p.accent.copy(alpha = 0.12f) else p.cardElevated)
                                         .padding(start = 12.dp, end = 4.dp),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -1755,7 +1741,7 @@ internal fun HostEditor(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .heightIn(min = 48.dp)
-                                            .clip(RoundedCornerShape(10.dp))
+                                            .clip(RcTheme.style.innerShape)
                                             .background(p.cardElevated)
                                             .clickable { onMergeWith(other.id) }
                                             .padding(horizontal = 12.dp, vertical = 8.dp),
@@ -1820,7 +1806,7 @@ internal fun HostEditor(
                                     username = if (credentials) username.trim() else "",
                                     password = if (credentials) password else "",
                                     domain = if (smb) domain.trim() else "",
-                                    useHttps = web && https,
+                                    useHttps = supportsTls && https,
                                     controlUrl = control.trim().takeIf { protocol == NetworkProtocol.DLNA && it.isNotEmpty() },
                                     knownHosts = mergedKnown,
                                     deviceFingerprint = initial?.deviceFingerprint,
@@ -1828,6 +1814,10 @@ internal fun HostEditor(
                                     macAddress = initial?.macAddress,
                                     lastActiveHost = primaryHost,
                                     isFavorite = initial?.isFavorite ?: false,
+                                    authMode = authMode,
+                                    allowInsecureTransport = allowInsecureTransport,
+                                    trustedSshHostKeyFingerprint = trustedSshHostKeyFingerprint.trim()
+                                        .takeIf(String::isNotEmpty),
                                 ),
                             )
                         },
@@ -1840,7 +1830,7 @@ internal fun HostEditor(
     if (confirmDelete && onDelete != null) {
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
-            containerColor = if (RcTheme.style.forceTrueBlackCanvas) NetOledSurface else p.card,
+            containerColor = p.card,
             title = { Text("Delete ${initial?.displayName ?: host}?", color = p.textPrimary) },
             confirmButton = {
                 TextButton(
@@ -1875,7 +1865,7 @@ private fun HostField(label: String, value: String, type: KeyboardType = Keyboar
         singleLine = true,
         keyboardOptions = KeyboardOptions(keyboardType = type),
         visualTransformation = if (secret && !reveal) PasswordVisualTransformation() else VisualTransformation.None,
-        shape = RoundedCornerShape(12.dp),
+        shape = RcTheme.style.innerShape,
         trailingIcon = if (!secret) null else {
             {
                 IconButton(onClick = { reveal = !reveal }, modifier = Modifier.size(48.dp)) {

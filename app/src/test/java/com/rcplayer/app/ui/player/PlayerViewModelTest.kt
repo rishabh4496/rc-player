@@ -2,6 +2,11 @@ package com.rcplayer.app.ui.player
 
 import com.rcplayer.app.core.contracts.*
 import com.rcplayer.app.core.model.*
+import com.rcplayer.app.data.network.cast.CastMediaServer
+import com.rcplayer.app.data.network.cast.DlnaCastController
+import com.rcplayer.app.data.network.cast.FakeRenderer
+import com.rcplayer.app.data.network.cast.awaitTrue
+import com.rcplayer.app.data.network.cast.localCastMediaServer
 import com.rcplayer.app.ui.lab.MemorySettings
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -12,12 +17,16 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.*
 import org.junit.Assert.*
 import org.junit.Test
+import java.io.ByteArrayInputStream
 import java.io.File
+import java.net.HttpURLConnection
+import java.net.InetAddress
+import java.net.URL
 
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class PlayerViewModelTest {
     private val videos = listOf("1", "2", "3").map {
-        VideoItem(it, it, "file:///$it", if (it == "1") MediaSourceType.SMB else MediaSourceType.LOCAL)
+        VideoItem(it, it, "file:///$it", if (it == "1") MediaSourceType.SMB else MediaSourceType.LOCAL, 60_000, 256)
     }
     private val memorySettings = MemorySettings()
     private val store = object : SettingsStore by memorySettings {
@@ -59,9 +68,10 @@ class PlayerViewModelTest {
     private val playlist = object : PlaylistController {
         override val queueFlow = MutableStateFlow(PlaybackQueue(videos, 0))
         override fun selectIndex(index: Int): VideoItem? {
-            if (index !in videos.indices) return null
+            val items = queueFlow.value.items
+            if (index !in items.indices) return null
             queueFlow.value = queueFlow.value.copy(currentIndex = index)
-            return videos[index]
+            return items[index]
         }
         override fun next() = selectIndex(queueFlow.value.currentIndex + 1)
         override fun previous() = selectIndex(queueFlow.value.currentIndex - 1)
@@ -162,8 +172,212 @@ class PlayerViewModelTest {
         }
         override fun clear() = Unit
     }
-    private fun TestScope.player() = PlayerViewModel(engine, playlist, frames, store, backgroundScope)
-        .also { runCurrent() }
+    private fun TestScope.player(cast: DlnaCastController? = null) =
+        PlayerViewModel(engine, playlist, frames, store, backgroundScope, castController = cast)
+            .also { runCurrent() }
+
+    private fun TestScope.whileCasting(check: TestScope.(PlayerViewModel, FakeRenderer) -> Unit) {
+        FakeRenderer().use { tv ->
+            val cast = DlnaCastController({ listOf(tv.renderer) }, localCastMediaServer(), pollIntervalMs = 20)
+            try {
+                val vm = player(cast)
+                vm.castTo(tv.renderer)
+                awaitTrue("casting") { vm.castState.value.isCasting }
+                runCurrent()
+                check(vm, tv)
+            } finally {
+                cast.close()
+            }
+        }
+    }
+
+    @Test fun choosingAnotherVideoWhileCastingPlaysItOnTheTvNotThePhone() = runTest {
+        whileCasting { vm, tv ->
+            vm.playNext()
+            engine.stateFlow.value = engine.stateFlow.value.copy(isPlaying = true)
+            runCurrent()
+
+            awaitTrue("the second video on the TV") { tv.uris.size == 2 && !vm.castState.value.isConnecting }
+            assertEquals("2", vm.castState.value.itemId)
+            assertFalse(engine.stateFlow.value.isPlaying)
+        }
+    }
+
+    @Test fun playbackStartedOnThePhoneWhileCastingIsPaused() = runTest {
+        whileCasting { _, tv ->
+            engine.stateFlow.value = engine.stateFlow.value.copy(isPlaying = true)
+            runCurrent()
+
+            assertFalse(engine.stateFlow.value.isPlaying)
+            assertEquals(1, tv.uris.size)
+        }
+    }
+
+    @Test fun theSeekBarFollowsTheTvWhileCasting() = runTest {
+        whileCasting { vm, tv ->
+            tv.relTime = "00:00:42"
+            awaitTrue("the TV position") { vm.castState.value.positionMs == 42_000L }
+            runCurrent()
+
+            assertEquals(42_000L, vm.positionMs.value)
+        }
+    }
+
+    @Test fun stoppingTheCastLeavesThePhoneWhereTheTvGotTo() = runTest {
+        whileCasting { vm, tv ->
+            tv.relTime = "00:00:42"
+            awaitTrue("the TV position") { vm.castState.value.positionMs == 42_000L }
+            runCurrent()
+
+            vm.stopCasting()
+            runCurrent()
+
+            assertEquals(42_000L, engine.stateFlow.value.positionMs)
+        }
+    }
+
+    @Test fun tvFinishingVideoAdvancesPhoneQueueAndCastsNextItemWithItsSidecar() = runTest {
+        val sidecar2 = File.createTempFile("ep2-sub", ".vtt").apply {
+            writeText("WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nEpisode 2\n")
+            deleteOnExit()
+        }
+        val qVideos = listOf(
+            videos[0],
+            videos[1].copy(subtitleUri = sidecar2.toURI().toString()),
+            videos[2],
+        )
+        playlist.queueFlow.value = PlaybackQueue(qVideos, 0)
+        engine.stateFlow.value = PlaybackState(qVideos[0], durationMs = 60_000)
+        FakeRenderer().use { tv ->
+            tv.onPlay = {
+                tv.transportState = "PLAYING"
+                if (tv.uris.size > 1) tv.relTime = "00:00:05"
+            }
+            val cast = DlnaCastController({ listOf(tv.renderer) }, localCastMediaServer(), pollIntervalMs = 20)
+            try {
+                val vm = player(cast)
+                tv.relTime = "00:00:57"
+                vm.castTo(tv.renderer)
+                awaitTrue("first item playing near end") {
+                    vm.castState.value.isCasting && vm.castState.value.positionMs == 57_000L
+                }
+                runCurrent()
+
+                tv.relTime = "00:00:00"
+                tv.transportState = "STOPPED"
+
+                awaitTrue("second item cast to TV") {
+                    tv.uris.size == 2 && vm.castState.value.itemId == "2" && !vm.castState.value.isConnecting
+                }
+                runCurrent()
+
+                assertTrue(vm.castState.value.isCasting)
+                assertEquals(1, playlist.queueFlow.value.currentIndex)
+                assertEquals("2", engine.stateFlow.value.currentItem?.id)
+                assertFalse(engine.stateFlow.value.isPlaying)
+                assertTrue(tv.metadata.last().contains("text/vtt"))
+
+                // Finish last two items: item 2 -> item 3 -> end cleanly
+                tv.relTime = "00:00:59"
+                awaitTrue("second item near end") { vm.castState.value.positionMs == 59_000L }
+                tv.relTime = "00:00:00"
+                tv.transportState = "STOPPED"
+                awaitTrue("third item cast to TV") {
+                    tv.uris.size == 3 && vm.castState.value.itemId == "3" && !vm.castState.value.isConnecting
+                }
+                tv.relTime = "00:00:58"
+                awaitTrue("third item near end") { vm.castState.value.positionMs == 58_000L }
+                tv.relTime = "00:00:00"
+                tv.transportState = "STOPPED"
+                awaitTrue("casting ends after last queue item") { !vm.castState.value.isCasting }
+                assertNull(vm.castState.value.errorMessage)
+            } finally {
+                cast.close()
+                sidecar2.delete()
+            }
+        }
+    }
+
+    @Test fun tvFinishingLastItemWrapsToFirstWhenRepeatAllIsEnabled() = runTest {
+        playlist.queueFlow.value = PlaybackQueue(videos, 2)
+        engine.stateFlow.value = PlaybackState(videos[2], durationMs = 60_000, repeatMode = RepeatMode.ALL)
+        FakeRenderer().use { tv ->
+            tv.onPlay = {
+                tv.transportState = "PLAYING"
+                if (tv.uris.size > 1) tv.relTime = "00:00:02"
+            }
+            val cast = DlnaCastController({ listOf(tv.renderer) }, localCastMediaServer(), pollIntervalMs = 20)
+            try {
+                val vm = player(cast)
+                tv.relTime = "00:00:58"
+                vm.castTo(tv.renderer)
+                awaitTrue("last item near end") {
+                    vm.castState.value.isCasting && vm.castState.value.positionMs == 58_000L
+                }
+                runCurrent()
+
+                tv.relTime = "00:00:00"
+                tv.transportState = "STOPPED"
+
+                awaitTrue("wrapped back to first item") {
+                    tv.uris.size == 2 && vm.castState.value.itemId == "1" && !vm.castState.value.isConnecting
+                }
+                runCurrent()
+                assertEquals(0, playlist.queueFlow.value.currentIndex)
+                assertTrue(vm.castState.value.isCasting)
+            } finally {
+                cast.close()
+            }
+        }
+    }
+
+    @Test fun castServesSelectedExternalSubtitleAndRespectsDisablingSubtitles() = runTest {
+        val subFile = File.createTempFile("selected-sub", ".srt").apply {
+            writeText("1\n00:00:01,000 --> 00:00:03,000\nSelected line\n")
+            deleteOnExit()
+        }
+        val mediaBytes = ByteArray(256) { it.toByte() }
+        FakeRenderer().use { tv ->
+            val cast = DlnaCastController(
+                scanner = { listOf(tv.renderer) },
+                mediaServer = CastMediaServer(bindAddress = InetAddress.getByName("127.0.0.1")) { _, pos, len ->
+                    ByteArrayInputStream(mediaBytes.copyOfRange(pos.toInt(), (pos + len).toInt()))
+                },
+                pollIntervalMs = 20,
+            )
+            try {
+                val vm = player(cast)
+                vm.castTo(tv.renderer)
+                awaitTrue("initial cast without subtitle") { vm.castState.value.isCasting && tv.metadata.size == 1 }
+                assertFalse(tv.metadata.single().contains("CaptionInfo"))
+                runCurrent()
+
+                tv.relTime = "00:00:20"
+                awaitTrue("TV position 20s") { vm.castState.value.positionMs == 20_000L }
+
+                vm.loadExternalSubtitle(subFile.toURI().toString())
+                runCurrent()
+
+                awaitTrue("recast with external subtitle") { tv.metadata.size == 2 && !vm.castState.value.isConnecting }
+                val subUrl = Regex("<res protocolInfo=\"http-get:\\*:text/srt:\\*\">(.*?)</res>")
+                    .find(tv.metadata[1])?.groupValues?.get(1)
+                assertNotNull(subUrl)
+                assertEquals("00:00:20", tv.seekTargets.last())
+                val conn = URL(subUrl).openConnection() as HttpURLConnection
+                assertEquals(200, conn.responseCode)
+                assertTrue(conn.inputStream.bufferedReader().use { it.readText() }.contains("Selected line"))
+
+                // Turning subtitles off omits the sidecar on subsequent recast
+                vm.selectSubtitleTrack(null)
+                runCurrent()
+                awaitTrue("recast without subtitle when turned off") { tv.metadata.size == 3 && !vm.castState.value.isConnecting }
+                assertFalse(tv.metadata[2].contains("CaptionInfo"))
+            } finally {
+                cast.close()
+                subFile.delete()
+            }
+        }
+    }
 
     @Test fun positionTicksDoNotEmitPlayerUiState() = runTest {
         val vm = player()
@@ -338,15 +552,18 @@ class PlayerViewModelTest {
 
         vm.setSleepTimerMinutes(1)
         assertEquals(60, vm.uiState.value.sleepTimerRemainingSec)
+        assertEquals(1, vm.uiState.value.sleepTimerDurationMinutes)
         advanceTimeBy(59_000)
         runCurrent()
         assertEquals(1, vm.uiState.value.sleepTimerRemainingSec)
+        assertEquals(1, vm.uiState.value.sleepTimerDurationMinutes)
         assertTrue(engine.stateFlow.value.isPlaying)
 
         advanceTimeBy(1_000)
         runCurrent()
         assertFalse(engine.stateFlow.value.isPlaying)
         assertNull(vm.uiState.value.sleepTimerRemainingSec)
+        assertNull(vm.uiState.value.sleepTimerDurationMinutes)
     }
 
     @Test fun speedBoostSetsDoubleSpeedAndRestoresPreviousSpeed() = runTest {

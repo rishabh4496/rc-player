@@ -58,16 +58,27 @@ class SmbBrowserViewModelTest {
         assertTrue(vm.uiState.value.entries.isEmpty())
     }
 
+    @Test fun queueFollowsOnScreenSortAndIgnoresSearch() = runTest {
+        val vm = browser()
+        vm.selectShare(share)
+        testScheduler.runCurrent()
+        vm.setPresentation(BrowserPresentation(BrowserSortField.NAME, BrowserSortOrder.DESCENDING))
+        vm.updateSearchQuery("two")
+        vm.playFile(files[1])
+        assertEquals(listOf("Two.mp4", "Three.MOV", "One.mkv"), playlist.queueFlow.value.items.map { it.title })
+        assertEquals(0, playlist.queueFlow.value.currentIndex)
+    }
+
     @Test fun searchDoesNotRemoveNextVideoFromQueue() = runTest {
         val vm = browser()
         vm.selectShare(share)
         testScheduler.runCurrent()
-        vm.updateSearchQuery("TWO")
-        assertEquals(listOf(files[1]), vm.uiState.value.entries)
-        vm.playFile(files[1])
-        assertEquals(listOf("One.mkv", "Two.mp4", "Three.MOV"), playlist.queueFlow.value.items.map { it.title })
+        vm.updateSearchQuery("THREE")
+        assertEquals(listOf(files[2]), vm.uiState.value.entries)
+        vm.playFile(files[2])
+        assertEquals(listOf("One.mkv", "Three.MOV", "Two.mp4"), playlist.queueFlow.value.items.map { it.title })
         assertEquals(1, playlist.queueFlow.value.currentIndex)
-        assertEquals("Three.MOV", playlist.peekNext()?.title)
+        assertEquals("Two.mp4", playlist.peekNext()?.title)
         vm.enqueueFile(files[1])
         testScheduler.runCurrent()
         assertEquals(4, vm.uiState.value.queueCount)

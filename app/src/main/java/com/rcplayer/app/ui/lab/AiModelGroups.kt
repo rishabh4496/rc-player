@@ -1,5 +1,6 @@
 package com.rcplayer.app.ui.lab
 
+import com.rcplayer.app.ui.components.rcSurface
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -38,7 +39,6 @@ import com.rcplayer.app.core.model.AiModelStatus
 import java.util.Locale
 import kotlin.math.roundToInt
 
-internal val AiOledSurface = Color(0xFF0D0F14)
 
 internal enum class AiModelFamily(val title: String) {
     ANIME4K("Anime4K"),
@@ -117,9 +117,9 @@ internal fun AiRuntimeBadge(
     Text(
         text = label,
         modifier = modifier
-            .clip(RoundedCornerShape(6.dp))
+            .clip(RcTheme.style.innerShape)
             .background(tint.copy(alpha = 0.14f))
-            .border(0.5.dp, tint.copy(alpha = 0.36f), RoundedCornerShape(6.dp))
+            .border(0.5.dp, tint.copy(alpha = 0.36f), RcTheme.style.innerShape)
             .padding(horizontal = 7.dp, vertical = 3.dp),
         color = tint,
         fontSize = 11.sp,
@@ -181,17 +181,15 @@ internal fun AiFamilyHeaderRow(
 ) {
     val p = RcTheme.palette
     val s = RcTheme.style
-    val shape = RoundedCornerShape(s.cardCornerRadius)
-    val fill = if (s.forceTrueBlackCanvas) AiOledSurface else p.card
+    val shape = s.cardShape
+    val fill = p.card
     val runtime = group.models.firstOrNull()?.spec?.runtime ?: AiModelRuntime.GLSL_SHADER
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 56.dp)
-            .clip(shape)
-            .background(fill.copy(alpha = s.cardAlpha))
-            .border(0.75.dp, if (hasSelection) p.accent.copy(alpha = 0.7f) else p.border.copy(alpha = 0.7f), shape)
+            .rcSurface(shape, highlighted = hasSelection)
             .clickable(role = Role.Button, onClick = onToggle)
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -232,7 +230,7 @@ internal fun AiFamilyHeaderRow(
             Text(
                 text = "SELECTED",
                 modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
+                    .clip(RcTheme.style.innerShape)
                     .background(p.accent.copy(alpha = 0.16f))
                     .padding(horizontal = 8.dp, vertical = 4.dp),
                 color = p.accent,

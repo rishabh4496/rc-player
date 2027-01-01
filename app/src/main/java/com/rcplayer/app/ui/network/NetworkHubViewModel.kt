@@ -30,6 +30,7 @@ data class NetworkHubUiState(
     val isLoading: Boolean = false,
     val isConnected: Boolean = false,
     val errorMessage: String? = null,
+    val presentation: BrowserPresentation = BrowserPresentation(),
 )
 
 class NetworkHubViewModel(
@@ -178,37 +179,40 @@ class NetworkHubViewModel(
     }
 
     fun saveAndConnectProfile(profile: NetworkHostProfile) {
-        val previous = state.value.savedProfiles.find { it.id == profile.id }
-        val metadataOnly = previous != null && previous.copy(
-            displayName = profile.displayName,
-            knownHosts = profile.knownHosts,
-            deviceFingerprint = profile.deviceFingerprint,
-            hostname = profile.hostname,
-            macAddress = profile.macAddress,
-            lastActiveHost = profile.lastActiveHost,
-            isFavorite = profile.isFavorite,
-        ) == profile
         scope.launch {
             try {
+                // Jellyfin username/password sign-in is exchanged before persistence. Only the
+                // returned access token reaches the encrypted profile credential store.
+                val prepared = networkRepository.prepareProfile(profile).getOrThrow()
+                val previous = state.value.savedProfiles.find { it.id == prepared.id }
+                val metadataOnly = previous != null && previous.copy(
+                    displayName = prepared.displayName,
+                    knownHosts = prepared.knownHosts,
+                    deviceFingerprint = prepared.deviceFingerprint,
+                    hostname = prepared.hostname,
+                    macAddress = prepared.macAddress,
+                    lastActiveHost = prepared.lastActiveHost,
+                    isFavorite = prepared.isFavorite,
+                ) == prepared
                 if (previous != null && !metadataOnly) {
                     state.value.tabs
-                        .filter { it.profile.id == profile.id }
+                        .filter { it.profile.id == prepared.id }
                         .forEach { tabJobs.remove(it.tabId)?.cancel() }
-                    directoryCache.invalidateHost(profile.id)
+                    directoryCache.invalidateHost(prepared.id)
                 }
-                profileStore.saveProfile(profile)
-                if (previous != null) movePinnedFolders(previous, profile)
-                updateTabsForProfile(profile.id) { tab ->
+                profileStore.saveProfile(prepared)
+                if (previous != null) movePinnedFolders(previous, prepared)
+                updateTabsForProfile(prepared.id) { tab ->
                     tab.copy(
-                        profile = profile,
-                        activeEndpointHost = profile.host,
-                        breadcrumbs = replaceRootBreadcrumb(tab.breadcrumbs, profile.displayName),
+                        profile = prepared,
+                        activeEndpointHost = prepared.host,
+                        breadcrumbs = replaceRootBreadcrumb(tab.breadcrumbs, prepared.displayName),
                     )
                 }
                 if (previous != null && metadataOnly) {
-                    selectProfile(profile, forceRefresh = false)
+                    selectProfile(prepared, forceRefresh = false)
                 } else {
-                    selectProfile(profile, forceRefresh = previous != null)
+                    selectProfile(prepared, forceRefresh = previous != null)
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -707,9 +711,18 @@ class NetworkHubViewModel(
         updateTab(tab.tabId) { it.copy(searchQuery = query) }
     }
 
+    fun setPresentation(presentation: BrowserPresentation) {
+        val tab = activeTab() ?: return
+        updateTab(tab.tabId) { it.copy(presentation = presentation) }
+    }
+
     fun playEntry(entry: NetworkEntry) {
         val tab = activeTab() ?: return
-        val videos = tab.entries.filterNot { it.isDirectory }
+        // The queue is the whole folder in on-screen order; a search only picks where to start.
+        val videos = BrowserPresentationOrdering.groupNetworkEntries(
+            BrowserPresentationOrdering.sortNetworkEntries(tab.entries, tab.presentation),
+            tab.presentation.groupBy,
+        ).flatMap { it.items }.filterNot { it.isDirectory }
         val index = videos.indexOf(entry)
         if (index >= 0) playlistController.setQueue(videos.map { networkRepository.toVideoItem(tab.profile, it) }, index)
     }
@@ -889,6 +902,7 @@ class NetworkHubViewModel(
             isFromCache = active?.isFromCache ?: false,
             lastUpdatedEpochMs = active?.lastUpdatedEpochMs,
             searchQuery = active?.searchQuery.orEmpty(),
+            presentation = active?.presentation ?: BrowserPresentation(),
             isLoading = active?.isLoading ?: false,
             isConnected = active?.isConnected ?: false,
             isActiveFolderFavorited = isFolderFavorited(active?.profile, active?.currentPath.orEmpty(), favoriteFolders),

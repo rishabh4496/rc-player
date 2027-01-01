@@ -35,6 +35,7 @@ data class SettingsLabUiState(
     val hdrStatusSummary: String,
     val aiState: AiEnhancementUiState,
     val savedSharesCount: Int,
+    val tmdbArtworkEnabled: Boolean = false,
 )
 
 private object EmptyAiModelManager : AiModelManager {
@@ -94,6 +95,7 @@ class PictureLabViewModel(
         initial.copy(
             settings = settings,
             savedSharesCount = shares.size,
+            tmdbArtworkEnabled = settings.tmdbArtworkEnabled,
             aiState = AiEnhancementUiState(
                 models = models,
                 activeModelId = selectedId,
@@ -212,8 +214,16 @@ class PictureLabViewModel(
         scope.launch { settingsStore.setSubtitleSize(preset) }
     }
 
+    fun setMatchRefreshRate(enabled: Boolean) {
+        scope.launch { settingsStore.setMatchRefreshRate(enabled) }
+    }
+
     fun setBackgroundAudioEnabled(enabled: Boolean) {
         scope.launch { settingsStore.setBackgroundAudioEnabled(enabled) }
+    }
+
+    fun setTmdbApiKey(apiKey: String?) {
+        scope.launch { settingsStore.setTmdbApiKey(apiKey) }
     }
 
     fun setGesturesEnabled(enabled: Boolean) {

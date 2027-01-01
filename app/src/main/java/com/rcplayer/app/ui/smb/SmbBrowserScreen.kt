@@ -1,5 +1,9 @@
 package com.rcplayer.app.ui.smb
 
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import com.rcplayer.app.ui.components.RcScreenHeader
+import com.rcplayer.app.ui.components.rcSurface
 import android.text.format.Formatter
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -8,7 +12,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -18,11 +21,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -45,10 +43,11 @@ import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.rcplayer.app.ui.components.RcTextButton as TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -68,13 +67,16 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.rcplayer.app.core.contracts.RcTheme
 import com.rcplayer.app.core.model.SmbEntry
 import com.rcplayer.app.core.model.SmbShareConfig
+import com.rcplayer.app.core.model.BrowserPresentationOrdering
+import com.rcplayer.app.core.model.BrowserViewMode
 import com.rcplayer.app.ui.adaptive.rememberDeviceLayoutProfile
+import com.rcplayer.app.ui.components.BrowserOptionsButton
+import com.rcplayer.app.ui.components.BrowserResults
 import com.rcplayer.app.ui.library.MediaCard
 import com.rcplayer.app.ui.library.MediaFilter
 import com.rcplayer.app.ui.library.VideoTitle
 import java.util.UUID
 
-private val SmbOledSurface = Color(0xFF0D0F14)
 
 @Composable
 fun SmbBrowserScreen(
@@ -94,36 +96,30 @@ fun SmbBrowserScreen(
     val active = state.activeShare
     val inFolder = state.currentPath.isNotEmpty()
     val back = { if (inFolder) viewModel.navigateUp() else onBack?.invoke() ?: Unit }
+    val sortedEntries = remember(state.entries, state.presentation) {
+        BrowserPresentationOrdering.sortSmbEntries(state.entries, state.presentation)
+    }
+    val groupedEntries = remember(sortedEntries, state.presentation.groupBy) {
+        BrowserPresentationOrdering.groupSmbEntries(sortedEntries, state.presentation.groupBy)
+    }
     BackHandler(enabled = inFolder || onBack != null, onBack = back)
 
     Column(
-        modifier = modifier
-            .fillMaxSize()
-            .background(Brush.verticalGradient(listOf(p.canvasStart, p.canvasEnd))),
+        modifier = modifier.fillMaxSize(),
     ) {
-        // Unified OLED Top Bar
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 54.dp)
-                .padding(start = if (inFolder || onBack != null) 4.dp else pad, end = pad, top = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            if (inFolder || onBack != null) {
-                IconButton(onClick = back, modifier = Modifier.size(48.dp)) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = p.textPrimary)
+        RcScreenHeader(
+            title = "SMB Shares",
+            modifier = Modifier.padding(start = if (inFolder || onBack != null) 4.dp else pad, end = pad, top = 6.dp),
+            leading = if (inFolder || onBack != null) {
+                {
+                    IconButton(onClick = back, modifier = Modifier.size(48.dp)) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = p.textPrimary)
+                    }
                 }
-            }
-            Text(
-                text = "SMB Shares",
-                modifier = Modifier.weight(1f),
-                color = p.textPrimary,
-                fontSize = 21.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            } else {
+                null
+            },
+        ) {
             if (state.queueCount > 0) {
                 Text(
                     text = "Q · ${state.queueCount}",
@@ -132,7 +128,7 @@ fun SmbBrowserScreen(
                     fontWeight = FontWeight.Bold,
                     style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
                     modifier = Modifier
-                        .clip(CircleShape)
+                        .clip(RcTheme.style.buttonShape)
                         .background(p.accent.copy(alpha = 0.14f))
                         .padding(horizontal = 10.dp, vertical = 5.dp),
                 )
@@ -159,18 +155,10 @@ fun SmbBrowserScreen(
         ) {
             state.savedShares.forEach { share ->
                 val selected = active?.id == share.id
-                val fill = if (selected) p.accent.copy(alpha = 0.14f)
-                else if (s.forceTrueBlackCanvas) SmbOledSurface else p.card
                 Row(
                     modifier = Modifier
                         .heightIn(min = 48.dp)
-                        .clip(CircleShape)
-                        .background(fill)
-                        .border(
-                            0.75.dp,
-                            if (selected) p.accent.copy(alpha = 0.65f) else p.border.copy(alpha = 0.7f),
-                            CircleShape,
-                        )
+                        .rcSurface(RcTheme.style.buttonShape, highlighted = selected)
                         .clickable { viewModel.selectShare(share) }
                         .padding(horizontal = 16.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -192,9 +180,7 @@ fun SmbBrowserScreen(
                 Row(
                     modifier = Modifier
                         .heightIn(min = 48.dp)
-                        .clip(CircleShape)
-                        .background(p.accent.copy(alpha = 0.14f))
-                        .border(0.75.dp, p.accent.copy(alpha = 0.5f), CircleShape)
+                        .rcSurface(RcTheme.style.buttonShape, highlighted = true)
                         .clickable {
                             editId = null
                             dialogOpen = true
@@ -262,34 +248,51 @@ fun SmbBrowserScreen(
             }
 
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = pad, vertical = 2.dp),
+                modifier = Modifier.fillMaxWidth().padding(
+                    start = pad,
+                    end = (pad - 4.dp).coerceAtLeast(4.dp),
+                    top = 2.dp,
+                    bottom = 2.dp,
+                ),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                state.breadcrumbs.forEachIndexed { index, name ->
-                    val isLast = index == state.breadcrumbs.lastIndex
-                    if (index > 0) {
-                        Text("›", color = p.textMuted, fontSize = 14.sp, modifier = Modifier.padding(horizontal = 4.dp))
-                    }
-                    Box(
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable(enabled = !isLast) { viewModel.navigateToBreadcrumb(index) }
-                            .padding(horizontal = 8.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = name,
-                            color = if (isLast) p.textPrimary else p.accent,
-                            fontSize = 13.sp,
-                            fontWeight = if (isLast) FontWeight.Bold else FontWeight.Medium,
-                            maxLines = 1,
-                        )
+                Row(
+                    modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    state.breadcrumbs.forEachIndexed { index, name ->
+                        val isLast = index == state.breadcrumbs.lastIndex
+                        if (index > 0) {
+                            Text("›", color = p.textMuted, fontSize = 14.sp, modifier = Modifier.padding(horizontal = 4.dp))
+                        }
+                        Box(
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .clip(RcTheme.style.innerShape)
+                                .clickable(enabled = !isLast) { viewModel.navigateToBreadcrumb(index) }
+                                .padding(horizontal = 8.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = name,
+                                color = if (isLast) p.textPrimary else p.accent,
+                                fontSize = 13.sp,
+                                fontWeight = if (isLast) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1,
+                            )
+                        }
                     }
                 }
+                BrowserOptionsButton(
+                    presentation = state.presentation,
+                    sortFields = BrowserPresentationOrdering.smbSortFields,
+                    groupModes = BrowserPresentationOrdering.smbGroupModes,
+                    contentDescription = "SMB browse options",
+                    onSortFieldSelected = { viewModel.setPresentation(state.presentation.copy(sortField = it)) },
+                    onSortOrderSelected = { viewModel.setPresentation(state.presentation.copy(sortOrder = it)) },
+                    onGroupModeSelected = { viewModel.setPresentation(state.presentation.copy(groupBy = it)) },
+                    onViewModeSelected = { viewModel.setPresentation(state.presentation.copy(viewMode = it)) },
+                )
             }
 
             Box(Modifier.padding(horizontal = pad, vertical = 4.dp)) {
@@ -324,57 +327,36 @@ fun SmbBrowserScreen(
             }
         }
 
-        BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            val useGrid = maxWidth >= 600.dp
-            if (active != null && state.entries.isEmpty() && !state.isLoading && state.errorMessage == null) {
-                Box(Modifier.fillMaxSize().padding(pad), contentAlignment = Alignment.TopCenter) {
-                    MediaCard(Modifier.fillMaxWidth()) {
-                        Text(
-                            text = if (state.searchQuery.isNotBlank()) "No matching items" else "Empty folder",
-                            color = p.textMuted,
-                            fontSize = 13.sp,
-                        )
-                    }
-                }
-            } else if (useGrid) {
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(layout.gridColumns.coerceAtLeast(2)),
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(horizontal = pad, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    items(state.entries, key = { it.fullPath }) { entry ->
-                        SmbEntryCard(
-                            entry = entry,
-                            onOpenFolder = { viewModel.openFolder(entry) },
-                            onPlay = {
-                                viewModel.playFile(entry)
-                                onOpenPlayer()
-                            },
-                            onEnqueue = { viewModel.enqueueFile(entry) },
-                        )
-                    }
-                }
-            } else {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(horizontal = pad, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    items(state.entries, key = { it.fullPath }) { entry ->
-                        SmbEntryCard(
-                            entry = entry,
-                            onOpenFolder = { viewModel.openFolder(entry) },
-                            onPlay = {
-                                viewModel.playFile(entry)
-                                onOpenPlayer()
-                            },
-                            onEnqueue = { viewModel.enqueueFile(entry) },
-                        )
-                    }
+        if (active != null && state.entries.isEmpty() && !state.isLoading && state.errorMessage == null) {
+            Box(Modifier.weight(1f).fillMaxWidth().padding(pad), contentAlignment = Alignment.TopCenter) {
+                MediaCard(Modifier.fillMaxWidth()) {
+                    Text(
+                        text = if (state.searchQuery.isNotBlank()) "No matching items" else "Empty folder",
+                        color = p.textMuted,
+                        fontSize = 13.sp,
+                    )
                 }
             }
+        } else {
+            BrowserResults(
+                sections = groupedEntries,
+                viewMode = state.presentation.viewMode,
+                keyOf = { it.fullPath },
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = pad, vertical = 8.dp),
+                itemContent = { entry, viewMode ->
+                    SmbEntryCard(
+                        entry = entry,
+                        viewMode = viewMode,
+                        onOpenFolder = { viewModel.openFolder(entry) },
+                        onPlay = {
+                            viewModel.playFile(entry)
+                            onOpenPlayer()
+                        },
+                        onEnqueue = { viewModel.enqueueFile(entry) },
+                    )
+                },
+            )
         }
     }
 
@@ -386,39 +368,80 @@ fun SmbBrowserScreen(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun SmbEntryCard(
     entry: SmbEntry,
+    viewMode: BrowserViewMode,
     onOpenFolder: () -> Unit,
     onPlay: () -> Unit,
     onEnqueue: () -> Unit,
 ) {
     val p = RcTheme.palette
     val s = RcTheme.style
-    val shape = RoundedCornerShape(s.cardCornerRadius)
-    val fill = if (s.forceTrueBlackCanvas) SmbOledSurface else p.card
-    val detail = if (entry.isDirectory) {
-        entry.itemCountHint?.let { "$it items" }
-    } else {
-        Formatter.formatShortFileSize(LocalContext.current, entry.sizeBytes)
+    val open = if (entry.isDirectory) onOpenFolder else onPlay
+    val tileMode = viewMode in setOf(
+        BrowserViewMode.LARGE_ICONS,
+        BrowserViewMode.MEDIUM_ICONS,
+        BrowserViewMode.SMALL_ICONS,
+        BrowserViewMode.TILES,
+    )
+    if (tileMode) {
+        MediaCard(
+            Modifier.fillMaxWidth(),
+            interaction = Modifier.combinedClickable(
+                onClick = open,
+                onLongClickLabel = if (entry.isDirectory) null else "Add ${entry.name} to queue",
+                onLongClick = if (entry.isDirectory) null else onEnqueue,
+            ),
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth().heightIn(min = if (viewMode == BrowserViewMode.SMALL_ICONS) 92.dp else 126.dp)
+                    .padding(if (viewMode == BrowserViewMode.SMALL_ICONS) 8.dp else 12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Box(
+                    modifier = Modifier.size(if (viewMode == BrowserViewMode.SMALL_ICONS) 34.dp else 48.dp)
+                        .clip(RcTheme.style.innerShape)
+                        .background((if (entry.isDirectory) p.accent else p.secondaryAccent).copy(alpha = 0.14f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = if (entry.isDirectory) Icons.Default.Folder else Icons.Default.Movie,
+                        contentDescription = null,
+                        tint = if (entry.isDirectory) p.accent else p.secondaryAccent,
+                        modifier = Modifier.size(if (viewMode == BrowserViewMode.SMALL_ICONS) 18.dp else 24.dp),
+                    )
+                }
+                VideoTitle(entry.name)
+                SmbEntryDetail(entry, viewMode)
+            }
+        }
+        return
     }
+    val shape = s.cardShape
+    val fill = p.card
+    val contentMode = viewMode == BrowserViewMode.CONTENT
+    val detailsMode = viewMode == BrowserViewMode.DETAILS
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 58.dp)
-            .clip(shape)
-            .background(fill.copy(alpha = s.cardAlpha))
-            .border(0.75.dp, p.border.copy(alpha = 0.65f), shape)
-            .clickable(onClick = if (entry.isDirectory) onOpenFolder else onPlay)
+            .heightIn(min = when {
+                contentMode -> 84.dp
+                detailsMode -> 72.dp
+                else -> 58.dp
+            })
+            .rcSurface(shape)
+            .clickable(onClick = open)
             .padding(start = 12.dp, end = if (entry.isDirectory) 12.dp else 4.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Box(
             modifier = Modifier
-                .size(38.dp)
-                .clip(RoundedCornerShape(10.dp))
+                .size(if (contentMode) 52.dp else 38.dp)
+                .clip(RcTheme.style.innerShape)
                 .background((if (entry.isDirectory) p.accent else p.secondaryAccent).copy(alpha = 0.14f)),
             contentAlignment = Alignment.Center,
         ) {
@@ -426,20 +449,12 @@ private fun SmbEntryCard(
                 imageVector = if (entry.isDirectory) Icons.Default.Folder else Icons.Default.Movie,
                 contentDescription = null,
                 tint = if (entry.isDirectory) p.accent else p.secondaryAccent,
-                modifier = Modifier.size(20.dp),
+                modifier = Modifier.size(if (contentMode) 28.dp else 20.dp),
             )
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             VideoTitle(entry.name)
-            if (detail != null) {
-                Text(
-                    text = detail,
-                    color = p.textMuted,
-                    fontSize = 12.sp,
-                    style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
-                    maxLines = 1,
-                )
-            }
+            SmbEntryDetail(entry, viewMode)
         }
         if (entry.isDirectory) {
             Icon(Icons.Default.ChevronRight, contentDescription = null, tint = p.textMuted, modifier = Modifier.size(20.dp))
@@ -459,6 +474,28 @@ private fun SmbEntryCard(
 }
 
 @Composable
+private fun SmbEntryDetail(entry: SmbEntry, viewMode: BrowserViewMode) {
+    val p = RcTheme.palette
+    val detail = when {
+        entry.isDirectory -> entry.itemCountHint?.let { "$it items" }
+        else -> listOfNotNull(
+            BrowserPresentationOrdering.fileType(entry.name).takeIf { it != "Other" },
+            entry.sizeBytes.takeIf { it > 0L }?.let { Formatter.formatShortFileSize(LocalContext.current, it) },
+        ).joinToString(" · ").takeIf(String::isNotBlank)
+    }
+    if (detail != null) {
+        Text(
+            text = detail,
+            color = p.textMuted,
+            fontSize = if (viewMode == BrowserViewMode.DETAILS || viewMode == BrowserViewMode.CONTENT) 12.sp else 11.sp,
+            style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
+            maxLines = if (viewMode == BrowserViewMode.DETAILS || viewMode == BrowserViewMode.CONTENT) 2 else 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
 private fun ShareDialog(existing: SmbShareConfig?, dismiss: () -> Unit, connect: (SmbShareConfig) -> Unit) {
     val p = RcTheme.palette
     var name by rememberSaveable(existing?.id) { mutableStateOf(existing?.displayName.orEmpty()) }
@@ -471,7 +508,7 @@ private fun ShareDialog(existing: SmbShareConfig?, dismiss: () -> Unit, connect:
     val valid = name.isNotBlank() && host.isNotBlank() && share.isNotBlank() && (port.toIntOrNull() ?: 0) in 1..65535
     AlertDialog(
         onDismissRequest = dismiss,
-        containerColor = if (RcTheme.style.forceTrueBlackCanvas) SmbOledSurface else p.card,
+        containerColor = p.card,
         title = { Text(if (existing == null) "Add SMB Share" else "Edit SMB Share", color = p.textPrimary) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -524,7 +561,7 @@ private fun ShareField(label: String, value: String, type: KeyboardType = Keyboa
         label = { Text(label, color = p.textMuted) },
         keyboardOptions = KeyboardOptions(keyboardType = type),
         visualTransformation = if (type == KeyboardType.Password) PasswordVisualTransformation() else VisualTransformation.None,
-        shape = RoundedCornerShape(12.dp),
+        shape = RcTheme.style.innerShape,
         colors = OutlinedTextFieldDefaults.colors(
             focusedTextColor = p.textPrimary,
             unfocusedTextColor = p.textPrimary,
