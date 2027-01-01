@@ -77,6 +77,8 @@ interface SettingsStore {
     suspend fun setDoubleTapSeekSeconds(seconds: Int) {}
     suspend fun setLongPressSpeed(speed: Float) {}
     suspend fun setSeekSensitivity(sensitivity: GestureSensitivity) {}
+    fun getTmdbApiKey(): String? = null
+    suspend fun setTmdbApiKey(apiKey: String?) {}
     suspend fun saveSmbShare(config: SmbShareConfig)
     suspend fun deleteSmbShare(shareId: String)
     suspend fun saveResumePosition(videoId: String, positionMs: Long)

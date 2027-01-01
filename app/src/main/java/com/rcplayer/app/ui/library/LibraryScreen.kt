@@ -107,6 +107,7 @@ import com.rcplayer.app.core.model.MediaSourceType
 import com.rcplayer.app.core.model.SmbShareConfig
 import com.rcplayer.app.core.model.VideoItem
 import com.rcplayer.app.data.library.EpisodeOrdering
+import com.rcplayer.app.data.library.TmdbLibraryService
 import com.rcplayer.app.ui.adaptive.rememberDeviceLayoutProfile
 import com.rcplayer.app.ui.components.RcBrandLogo
 import com.rcplayer.app.ui.components.BrowserOptionsButton
@@ -209,6 +210,7 @@ internal fun PlaybackActions(play: () -> Unit, enqueue: () -> Unit) {
 @Composable
 fun HomeLibraryScreen(
     viewModel: LibraryViewModel,
+    tmdbLibraryService: TmdbLibraryService? = null,
     onPickLocalFiles: () -> Unit,
     onOpenSmbBrowser: (SmbShareConfig?) -> Unit,
     onOpenPlayer: () -> Unit,
@@ -432,7 +434,16 @@ fun HomeLibraryScreen(
                     )
                 }
             } else {
-                videoRows(sections, viewModel, onOpenPlayer, recent = false, importedUris = state.importedUris, presentation = state.presentation)
+                videoRows(
+                    sections,
+                    viewModel,
+                    onOpenPlayer,
+                    recent = false,
+                    importedUris = state.importedUris,
+                    presentation = state.presentation,
+                    tmdbLibraryService = tmdbLibraryService,
+                    tmdbArtworkEnabled = state.tmdbArtworkEnabled,
+                )
             }
         }
     }
@@ -715,6 +726,8 @@ private fun LazyGridScope.videoRows(
     recent: Boolean,
     importedUris: Set<String>,
     presentation: BrowserPresentation = BrowserPresentation(),
+    tmdbLibraryService: TmdbLibraryService? = null,
+    tmdbArtworkEnabled: Boolean = false,
 ) {
     val effective = if (recent) {
         BrowserPresentation(viewMode = BrowserViewMode.ADAPTIVE)
@@ -767,26 +780,42 @@ private fun LazyGridScope.videoRows(
                         } else null,
                     )
                 } else {
-                    PosterCard(
-                        title = video.title,
-                        subtitle = if (recent && video.lastPositionMs > 0L) {
-                            "Resume ${timestamp(video.lastPositionMs)}"
-                        } else recentlyPlayedLabel(video),
-                        subtitleIsMetadata = !(recent && video.lastPositionMs > 0L),
-                        duration = video.durationMs.takeIf { it > 0L }?.let(::timestamp),
-                        progress = EpisodeOrdering.watchProgressFraction(video).takeIf { it > 0.02f },
-                        watched = EpisodeOrdering.isWatched(video),
-                        resolution = video.resolutionLabel,
-                        hdr = video.isHdrCandidate,
-                        onPlay = onPlay,
-                        onQueue = onQueue,
-                        onRemoveFromLibrary = if (video.uri in importedUris) {
-                            { viewModel.removeImportedUri(video.uri) }
-                        } else null,
-                        thumbnail = {
-                            CoilVideoBackdrop(video = video, placeholderIconSize = 28.dp)
-                        },
-                    )
+                    TmdbLibraryArtwork(video, tmdbLibraryService, tmdbArtworkEnabled) { posterUrl, onDetails, onPosterError ->
+                        PosterCard(
+                            title = video.title,
+                            subtitle = if (recent && video.lastPositionMs > 0L) {
+                                "Resume ${timestamp(video.lastPositionMs)}"
+                            } else recentlyPlayedLabel(video),
+                            subtitleIsMetadata = !(recent && video.lastPositionMs > 0L),
+                            duration = video.durationMs.takeIf { it > 0L }?.let(::timestamp),
+                            progress = EpisodeOrdering.watchProgressFraction(video).takeIf { it > 0.02f },
+                            watched = EpisodeOrdering.isWatched(video),
+                            resolution = video.resolutionLabel,
+                            hdr = video.isHdrCandidate,
+                            onPlay = onPlay,
+                            onQueue = onQueue,
+                            onDetails = onDetails,
+                            onRemoveFromLibrary = if (video.uri in importedUris) {
+                                { viewModel.removeImportedUri(video.uri) }
+                            } else null,
+                            thumbnail = {
+                                if (posterUrl != null) {
+                                    AsyncImage(
+                                        model = ImageRequest.Builder(LocalContext.current)
+                                            .data(posterUrl)
+                                            .crossfade(true)
+                                            .build(),
+                                        contentDescription = video.title,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize(),
+                                        onError = { onPosterError() },
+                                    )
+                                } else {
+                                    CoilVideoBackdrop(video = video, placeholderIconSize = 28.dp)
+                                }
+                            },
+                        )
+                    }
                 }
             }
         }

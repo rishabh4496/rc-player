@@ -37,6 +37,7 @@ data class LibraryUiState(
         sortOrder = BrowserSortOrder.DESCENDING,
     ),
     val folderViewEnabled: Boolean = false,
+    val tmdbArtworkEnabled: Boolean = false,
     val selectedFolder: String? = null,
     val folders: List<LocalFolderSummary> = emptyList(),
     val resumePositions: Map<String, Long> = emptyMap(),
@@ -78,12 +79,13 @@ class LibraryViewModel(
         }
         scope.launch {
             settingsStore.settingsFlow
-                .map { it.homeFolderViewEnabled }
+                .map { it.homeFolderViewEnabled to it.tmdbArtworkEnabled }
                 .distinctUntilChanged()
-                .collect { enabled ->
+                .collect { (enabled, tmdbArtworkEnabled) ->
                     state.update {
                         it.copy(
                             folderViewEnabled = enabled,
+                            tmdbArtworkEnabled = tmdbArtworkEnabled,
                             selectedFolder = if (enabled) it.selectedFolder else null,
                         )
                     }

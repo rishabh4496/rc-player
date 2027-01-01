@@ -45,6 +45,7 @@ androidx-media3-session = { group = "androidx.media3", name = "media3-session", 
 jellyfin-media3-ffmpeg = { group = "org.jellyfin.media3", name = "media3-ffmpeg-decoder", version = "1.9.0+1" }
 coil-compose = { group = "io.coil-kt.coil3", name = "coil-compose", version.ref = "coil" }
 coil-video = { group = "io.coil-kt.coil3", name = "coil-video", version.ref = "coil" }
+coil-network = { group = "io.coil-kt.coil3", name = "coil-network-okhttp", version.ref = "coil" }
 
 dcerpc = { group = "com.rapid7.client", name = "dcerpc", version = "0.12.13" }
 smbj = { group = "com.hierynomus", name = "smbj", version.ref = "smbj" }

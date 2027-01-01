@@ -132,6 +132,7 @@ class MainActivity : ComponentActivity() {
                     networkHubViewModel = container.networkHubViewModel,
                     playerViewModel = container.playerViewModel,
                     pictureLabViewModel = container.pictureLabViewModel,
+                    tmdbLibraryService = container.tmdbLibraryService,
                     exoPlayer = container.playbackEngine.exoPlayer,
                     onPickLocalFiles = { pickVideosLauncher.launch(arrayOf("video/*")) },
                     onOpenLink = { link -> openExternalVideo(Uri.parse(link)) },

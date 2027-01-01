@@ -1161,6 +1161,11 @@ private fun PlaybackAndNetworkCard(
                 checked = settings.backgroundAudioEnabled,
                 change = vm::setBackgroundAudioEnabled,
             )
+            TmdbLibrarySetting(
+                enabled = state.tmdbArtworkEnabled,
+                onSaveKey = vm::setTmdbApiKey,
+                onRemoveKey = { vm.setTmdbApiKey(null) },
+            )
             Row(
                 modifier = Modifier
                     .fillMaxWidth()

@@ -103,6 +103,7 @@ fun PosterCard(
     watched: Boolean = false,
     resolution: String? = null,
     hdr: Boolean = false,
+    onDetails: (() -> Unit)? = null,
     video: VideoItem? = null,
     videoUri: String? = video?.uri,
     sourceType: MediaSourceType = video?.sourceType ?: MediaSourceType.LOCAL,
@@ -285,7 +286,7 @@ fun PosterCard(
                 if (hdr) PosterBadge("HDR", palette.secondaryAccent)
             }
 
-            if (onRemoveFromLibrary != null) {
+            if (onRemoveFromLibrary != null || onDetails != null) {
                 Box(
                     modifier = Modifier.align(Alignment.BottomEnd).padding(end = 4.dp, bottom = 3.dp),
                 ) {
@@ -313,13 +314,24 @@ fun PosterCard(
                         expanded = removeMenuExpanded,
                         onDismissRequest = { removeMenuExpanded = false },
                     ) {
-                        DropdownMenuItem(
-                            text = { Text("Remove from library") },
-                            onClick = {
-                                removeMenuExpanded = false
-                                onRemoveFromLibrary()
-                            },
-                        )
+                        if (onDetails != null) {
+                            DropdownMenuItem(
+                                text = { Text("View details") },
+                                onClick = {
+                                    removeMenuExpanded = false
+                                    onDetails()
+                                },
+                            )
+                        }
+                        if (onRemoveFromLibrary != null) {
+                            DropdownMenuItem(
+                                text = { Text("Remove from library") },
+                                onClick = {
+                                    removeMenuExpanded = false
+                                    onRemoveFromLibrary()
+                                },
+                            )
+                        }
                     }
                 }
             }
@@ -330,7 +342,7 @@ fun PosterCard(
                     subtitle,
                     // Muted text disappears over bright frames, so the overlay keeps full strength.
                     subtitleIsMetadata = false,
-                    Modifier.align(Alignment.BottomStart).padding(end = if (onRemoveFromLibrary != null) 36.dp else 0.dp),
+                    Modifier.align(Alignment.BottomStart).padding(end = if (onRemoveFromLibrary != null || onDetails != null) 36.dp else 0.dp),
                 )
             }
 

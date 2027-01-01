@@ -189,6 +189,8 @@ dependencies {
     implementation(libs.jellyfin.media3.ffmpeg)
     implementation(libs.coil.compose)
     implementation(libs.coil.video)
+    // Coil reads web images only with a network module; TMDB posters need it.
+    implementation(libs.coil.network)
 
     implementation(libs.smbj)
     implementation(libs.dcerpc) // lists a server's shares (SRVSVC)
@@ -203,6 +205,8 @@ dependencies {
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
+    // Local unit tests use the real org.json implementation instead of Android's mockable stubs.
+    testImplementation("org.json:json:20240303")
     androidTestImplementation(libs.androidx.test.ext.junit)
     androidTestImplementation(libs.androidx.test.runner)
 }
