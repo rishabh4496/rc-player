@@ -101,6 +101,7 @@ import com.rcplayer.app.core.contracts.RcTheme
 import com.rcplayer.app.core.model.BrowserGroupMode
 import com.rcplayer.app.core.model.BrowserPresentation
 import com.rcplayer.app.core.model.BrowserPresentationOrdering
+import com.rcplayer.app.core.model.BrowserSection
 import com.rcplayer.app.core.model.BrowserViewMode
 import com.rcplayer.app.core.model.MediaSourceType
 import com.rcplayer.app.core.model.SmbShareConfig
@@ -231,6 +232,8 @@ fun HomeLibraryScreen(
     }
 
     LaunchedEffect(viewModel) { viewModel.refresh() }
+
+    val sections = rememberVideoSections(state.localVideos, state.presentation.groupBy)
 
     PullToRefreshBox(
         isRefreshing = state.isRefreshing,
@@ -429,7 +432,7 @@ fun HomeLibraryScreen(
                     )
                 }
             } else {
-                videoRows(state.localVideos, viewModel, onOpenPlayer, recent = false, importedUris = state.importedUris, presentation = state.presentation)
+                videoRows(sections, viewModel, onOpenPlayer, recent = false, importedUris = state.importedUris, presentation = state.presentation)
             }
         }
     }
@@ -475,6 +478,7 @@ fun RecentScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val p = RcTheme.palette
+    val sections = rememberVideoSections(state.recentVideos, BrowserGroupMode.NONE)
     MediaGrid(modifier, posters = true) {
         fullRow { RcScreenHeader(title = "Recent") }
         if (state.recentVideos.isEmpty()) {
@@ -484,7 +488,7 @@ fun RecentScreen(
                 }
             }
         } else {
-            videoRows(state.recentVideos, viewModel, onOpenPlayer, recent = true, importedUris = state.importedUris)
+            videoRows(sections, viewModel, onOpenPlayer, recent = true, importedUris = state.importedUris)
         }
     }
 }
@@ -667,9 +671,9 @@ private fun LazyGridScope.folderRows(
         }
     }
     if (rowMode) {
-        items(folders, key = { "folder:${it.path}" }, span = { GridItemSpan(maxLineSpan) }) { render(it) }
+        items(folders, key = { "folder:${it.path}" }, span = { GridItemSpan(maxLineSpan) }, contentType = { "folder" }) { render(it) }
     } else {
-        items(folders, key = { "folder:${it.path}" }) { render(it) }
+        items(folders, key = { "folder:${it.path}" }, contentType = { "folder" }) { render(it) }
     }
 }
 
@@ -700,8 +704,12 @@ private fun FolderDetails(videoLabel: String, watchedCount: Int) {
     )
 }
 
+@Composable
+private fun rememberVideoSections(videos: List<VideoItem>, mode: BrowserGroupMode) =
+    remember(videos, mode) { BrowserPresentationOrdering.groupVideos(videos, mode) }
+
 private fun LazyGridScope.videoRows(
-    videos: List<VideoItem>,
+    sections: List<BrowserSection<VideoItem>>,
     viewModel: LibraryViewModel,
     onOpenPlayer: () -> Unit,
     recent: Boolean,
@@ -711,11 +719,7 @@ private fun LazyGridScope.videoRows(
     val effective = if (recent) {
         BrowserPresentation(viewMode = BrowserViewMode.ADAPTIVE)
     } else presentation
-    val sections = BrowserPresentationOrdering.groupVideos(
-        videos,
-        if (recent) BrowserGroupMode.NONE else effective.groupBy,
-    )
-    val onScreen = sections.flatMap { it.items }
+    val onScreen by lazy { sections.flatMap { it.items } }
     val rowMode = effective.viewMode in setOf(BrowserViewMode.LIST, BrowserViewMode.DETAILS, BrowserViewMode.CONTENT)
     sections.forEachIndexed { sectionIndex, section ->
         section.title?.let { title ->
@@ -730,7 +734,7 @@ private fun LazyGridScope.videoRows(
             }
         }
         if (rowMode) {
-            items(section.items, key = { it.id }, span = { GridItemSpan(maxLineSpan) }) { video ->
+            items(section.items, key = { it.id }, span = { GridItemSpan(maxLineSpan) }, contentType = { effective.viewMode }) { video ->
                 VideoBrowseRow(
                     video = video,
                     viewMode = effective.viewMode,
@@ -746,7 +750,7 @@ private fun LazyGridScope.videoRows(
                 )
             }
         } else {
-            items(section.items, key = { it.id }) { video ->
+            items(section.items, key = { it.id }, contentType = { effective.viewMode }) { video ->
                 val onPlay = {
                     viewModel.playVideo(video, onScreen)
                     onOpenPlayer()
