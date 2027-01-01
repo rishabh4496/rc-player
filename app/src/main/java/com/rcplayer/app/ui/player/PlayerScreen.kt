@@ -393,7 +393,9 @@ fun PlayerScreen(
                                 onModeChange = { mode -> chooseComparisonMode(viewModel, mode, state.playback.comparisonDivider) },
                                 vertical = comparisonScrollVertical,
                                 onFlipAxis = { comparisonScrollVertical = !comparisonScrollVertical; viewModel.toggleComparisonScrollAxis() },
-                                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = if (sideBySide) 8.dp else 112.dp),
+                                // Clears the playback controls only while they are over the video.
+                                modifier = Modifier.align(Alignment.BottomCenter)
+                                    .padding(bottom = if (!sideBySide && portraitControlsVisible) 112.dp else 8.dp),
                             )
                         }
                     }
