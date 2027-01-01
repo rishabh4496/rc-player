@@ -2,7 +2,7 @@
 
 Native Android video player built with **Kotlin**, **Jetpack Compose**, **AndroidX Media3 (`ExoPlayer` + `media3-effect`)**, **SMBJ**, **Commons Net**, and **JSch**.
 
-## Features (`v0.6.0-beta2`)
+## Features (`v0.6.0`)
 
 - **4-Tab Navigation Dock (`Library | Network | Favorites | Lab`):** Lab holds Settings; Recent is a section of Library.
   - **Favorites Tab:** Dedicated home for starred local devices, pinned network folders, one-tap **Check IP** / **New Tab**, and compact **Share This Device on Wi-Fi** server.
