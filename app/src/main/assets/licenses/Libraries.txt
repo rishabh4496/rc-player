@@ -119,6 +119,9 @@ androidx.tracing:tracing:1.2.0
 androidx.vectordrawable:vectordrawable:1.1.0
 androidx.vectordrawable:vectordrawable-animated:1.1.0
 androidx.versionedparcelable:versionedparcelable:1.1.1
+androidx.window:window:1.5.1
+androidx.window:window-core:1.5.1
+androidx.window:window-core-android:1.5.1
 com.google.accompanist:accompanist-drawablepainter:0.37.3
 com.google.code.findbugs:jsr305:3.0.2
 com.google.code.gson:gson:2.8.9
