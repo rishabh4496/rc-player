@@ -87,7 +87,7 @@ internal fun TmdbLibrarySetting(
             }
         }
         Text(
-            "This product uses the TMDB API but is not endorsed or certified by TMDB.",
+            TmdbAttribution.NOTICE,
             color = p.textMuted,
             fontSize = 11.sp,
             modifier = Modifier.widthIn(max = 560.dp),

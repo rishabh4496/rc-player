@@ -4,22 +4,22 @@ Native Android video player built with **Kotlin**, **Jetpack Compose**, **Androi
 
 ## Features (`v0.6.0-beta2`)
 
-- **5-Tab Sleek Navigation Dock (`Home | Favorites | Network | Recent | Settings`):**
+- **4-Tab Navigation Dock (`Library | Network | Favorites | Lab`):** Lab holds Settings; Recent is a section of Library.
   - **Favorites Tab:** Dedicated home for starred local devices, pinned network folders, one-tap **Check IP** / **New Tab**, and compact **Share This Device on Wi-Fi** server.
   - **Decluttered Full-Screen Multi-Tab Network Browser:** Browser-style tab strip preserving independent folder trails, slim 1-line active host header, Material 3 `PullToRefreshBox`, and `ModalBottomSheet` **Scan Wi-Fi** discovery.
 - **Streaming Links & Playlists:** Open Link plays direct video URLs, HLS `.m3u8` streams (Media3 HLS), and `.m3u` playlists of same-server video links, queued in file order.
 - **Smart LAN Discovery + Dynamic IP Auto-Merge + Multi-IP Failover:**
   - Resolves real device names via **NetBIOS (`UDP 137` NBSTAT)**, **SMB2 `ServerGuid`**, **Android 14+ `NsdManager.registerServiceInfoCallback`**, **UPnP/DLNA `<friendlyName>` & `<UDN>`**, and **RC Share `/api/info`**.
   - Stores multiple IPs (`knownHosts`) per device profile, auto-merges DHCP IP changes preserving encrypted credentials (conflict-safe), and switches to the active IP automatically.
-- **MX Player / MPV / VLC / Next Player Pro Playback Engine (Media3 `1.8.0` + FFmpeg):**
+- **MX Player / MPV / VLC / Next Player Pro Playback Engine (Media3 `1.11.2` + FFmpeg):**
   - **Background Audio `MediaSessionService`:** Foreground `mediaPlayback` service with lock-screen & notification controls.
   - **5-Band Audio Equalizer + Audio Booster (+15 dB) + Spatial Audio Detection:** Presets (`Flat`, `Cinema`, `Voice`, `Bass`, `Night DRC`), 5-band sliders, `LoudnessEnhancer`, and Android 13+ Spatializer status.
-  - **HW / HW+ / SW FFmpeg Decoder Selector:** Bundled `org.jellyfin.media3:media3-ffmpeg-decoder:1.8.0+1` (`libffmpegJNI.so`) for **AC-3, E-AC-3, DTS, TrueHD, and FLAC** audio decoding.
+  - **HW / HW+ / SW FFmpeg Decoder Selector:** Bundled `org.jellyfin.media3:media3-ffmpeg-decoder:1.9.0+1` (`libffmpegJNI.so`) for **AC-3, E-AC-3, DTS, TrueHD, and FLAC** audio decoding.
   - **Pro Touch Gestures:** Left-side Brightness (auto-restored on exit), right-side Volume, horizontal Gesture Scrubbing with lift-to-fine precision, double-tap ±10s, hold-for-2.0× Speed Boost, and Pinch-to-Zoom (`Fit ↔ Zoom`).
   - **Subtitle Power Pack:** Text color swatches, background opacity, edge outline, vertical offset, external `.srt`/`.vtt`/`.ass` picker, and opt-in online subtitle search & gzip download client.
   - **Sleep Timer, Repeat Mode, A-B Loop, Picture-in-Picture (`PiP`), and Media Stats (`i`).**
-- **Home Folder Tree View, Watched Badges & Next-Episode Auto-Detect:**
-  - `Folders` / `List` toggle on Home, bottom watch-progress bars, green `✓` watched checkmarks, and automatic `S01E01 → S01E02` sequential episode queuing.
+- **Library Folder Tree View, Watched Badges & Next-Episode Auto-Detect:**
+  - `Folders` / `List` toggle on Library, bottom watch-progress bars, green `✓` watched checkmarks, and automatic `S01E01 → S01E02` sequential episode queuing.
 - **6 Themes (Including Android 12+ Material You Dynamic) × 13 Layout Styles + Android TV D-Pad Support:**
   - Live interactive preview before applying (`Glassmorphism`, `AMOLED Dark`, `Cyber HUD`, `Cinema Theater`, `Minimal Clean`, `Prismatic`, `Nebula Depth`, `Titanium`, `Analog Reel`, `Hologram`, `Thermal Wave`, `Monolith`, `Synthwave` × `Pulse`, `Aurora`, `Ember`, `OLED`, `Glacier`, `Dynamic`), Leanback TV banner + D-Pad focus rings, Predictive Back, and Dynamic Launcher Shortcuts.
 - **All-in-One UI Style & Theme Studio (Live Interactive Preview Before Applying):**
@@ -37,7 +37,7 @@ Native Android video player built with **Kotlin**, **Jetpack Compose**, **Androi
   - The model picker groups variants into searchable, collapsible families. In portrait playback, a tap reveals the seek timeline and transport controls over the video; they auto-hide during playback.
   - See [the full model compatibility audit](docs/ai-model-compatibility.md) for why ArtCNN, CuNNy, RAVU, other Real-ESRGAN checkpoint formats, temporal restorers, and frame-interpolation models are not exposed as playable models.
 - **Device-Aware HDR:** Queries real `Display.HdrCapabilities` + `MediaCodecList` profiles (`HDR10`, `HDR10+`, `HLG`, `Dolby Vision`) and toggles `COLOR_MODE_HDR` only when hardware supports it; falls back honestly to `SDR ONLY` on SDR displays.
-- **Zero Greetings or Filler Copy:** Clean, purpose-built media controls across Home, Network, Recent, Settings, and Player.
+- **Zero Greetings or Filler Copy:** Clean, purpose-built media controls across Library, Network, Favorites, Lab, and Player.
 
 ## Download
 
@@ -56,6 +56,10 @@ For a signed release build, provide a local `keystore.properties` (gitignored) o
 ```bash
 ./gradlew :app:assembleRelease
 ```
+
+## Credits
+
+Optional movie and TV artwork and details come from [TMDB](https://www.themoviedb.org/), using your own TMDB API key. This product uses TMDB and the TMDB APIs but is not endorsed, certified, or otherwise approved by TMDB. The same notice and the TMDB logo are in the app under Settings.
 
 ## Licence
 
