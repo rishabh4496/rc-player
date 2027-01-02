@@ -1,6 +1,7 @@
 package com.rcplayer.app.ui.components.toolbar
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Spacer
@@ -29,6 +30,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -36,6 +40,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -48,6 +54,8 @@ data class PlayerTool(
     val label: String,
     val icon: ImageVector,
     val selected: Boolean = false,
+    /** Listed in a menu on long press; picking one reports its id like any tool. */
+    val choices: List<PlayerTool> = emptyList(),
 )
 
 /** A floating smoked-glass spatial player dock with an overflow menu for secondary actions. */
@@ -60,6 +68,7 @@ fun FloatingPlayerToolbar(
     onOverflowExpandedChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
     spacing: Dp = 4.dp,
+    onChoicesOpenChange: (Boolean) -> Unit = {},
 ) {
     if (tools.isEmpty()) return
     val palette = RcTheme.palette
@@ -90,6 +99,27 @@ fun FloatingPlayerToolbar(
                         label = "player tool scale",
                     )
                     val itemShape = style.corner(18.dp)
+                    var choicesOpen by remember { mutableStateOf(false) }
+                    fun showChoices(open: Boolean) {
+                        choicesOpen = open
+                        onChoicesOpenChange(open)
+                    }
+                    val press = if (tool.choices.isEmpty()) {
+                        Modifier.selectable(tool.selected, role = Role.Button) {
+                            if (tool.id == "more" && overflowTools.isNotEmpty()) {
+                                onOverflowExpandedChange(!overflowExpanded)
+                            } else {
+                                onToolSelected(tool.id)
+                            }
+                        }
+                    } else {
+                        Modifier.combinedClickable(
+                            role = Role.Button,
+                            onLongClickLabel = "All choices",
+                            onLongClick = { showChoices(true) },
+                            onClick = { onToolSelected(tool.id) },
+                        ).semantics { selected = tool.selected }
+                    }
                     Box(if (fits) Modifier.weight(1f) else Modifier.width(56.dp)) {
                         Column(
                             Modifier
@@ -104,13 +134,7 @@ fun FloatingPlayerToolbar(
                                     scaleX = scale
                                     scaleY = scale
                                 }
-                                .selectable(tool.selected, role = Role.Button) {
-                                    if (tool.id == "more" && overflowTools.isNotEmpty()) {
-                                        onOverflowExpandedChange(!overflowExpanded)
-                                    } else {
-                                        onToolSelected(tool.id)
-                                    }
-                                }
+                                .then(press)
                                 .padding(horizontal = 4.dp, vertical = 4.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.Center,
@@ -132,6 +156,23 @@ fun FloatingPlayerToolbar(
                                     .clip(CircleShape)
                                     .background(if (tool.selected) palette.accent else Color.Transparent),
                             )
+                        }
+                        if (tool.choices.isNotEmpty()) {
+                            DropdownMenu(
+                                expanded = choicesOpen,
+                                onDismissRequest = { showChoices(false) },
+                                containerColor = palette.cardElevated,
+                            ) {
+                                tool.choices.forEach { choice ->
+                                    DropdownMenuItem(
+                                        text = { Text(choice.label, color = if (choice.selected) palette.accent else Color.Unspecified) },
+                                        onClick = {
+                                            showChoices(false)
+                                            onToolSelected(choice.id)
+                                        },
+                                    )
+                                }
+                            }
                         }
                         if (tool.id == "more" && overflowTools.isNotEmpty()) {
                             DropdownMenu(

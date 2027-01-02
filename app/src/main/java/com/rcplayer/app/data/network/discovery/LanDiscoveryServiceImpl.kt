@@ -208,16 +208,20 @@ class LanDiscoveryServiceImpl(context: Context) : NetworkDiscoveryService {
                 for (protocol in listOf(NetworkProtocol.SMB, NetworkProtocol.RC_SHARE)) {
                     ensureActive()
                     val port = protocol.defaultPort
-                    val verified = if (protocol == NetworkProtocol.SMB) {
-                        probeSmbServer(ip, port) { socketOn(network) } != null
+                    val route = lanRoute(network)
+                    val smb = if (protocol == NetworkProtocol.SMB) {
+                        probeSmbServer(ip, port, newSocket = route.socket)
                     } else {
-                        isOpen(network, ip, port) && queryRcShareInfo(ip, port) { url ->
-                            network?.openConnection(url) ?: url.openConnection()
-                        } != null
+                        null
                     }
-                    if (!verified) continue
+                    val share = if (protocol == NetworkProtocol.RC_SHARE) {
+                        queryRcShareInfo(ip, port, timeoutMs = 600, open = route.open)
+                    } else {
+                        null
+                    }
+                    if (smb == null && share == null) continue
                     runCatching {
-                        val identity = probeHostIdentity(ip, port, protocol, identityByIp[ip])
+                        val identity = probeHostIdentity(ip, port, protocol, identityByIp[ip], route, smb, share)
                         identityByIp.putIfAbsent(ip, identity)
                         val displayName = identity.friendlyName?.takeIf { it.isNotBlank() }
                             ?: identity.hostname?.takeIf { it.isNotBlank() } ?: ip
@@ -238,6 +242,12 @@ class LanDiscoveryServiceImpl(context: Context) : NetworkDiscoveryService {
             }
         }
     }
+
+    private fun lanRoute(network: Network?) = LanRoute(
+        socket = { socketOn(network) },
+        bind = { socket -> runCatching { network?.bindSocket(socket) } },
+        open = { url -> network?.openConnection(url) ?: url.openConnection() },
+    )
 
     private fun isOpen(network: Network?, ip: String, port: Int): Boolean =
         runCatching { socketOn(network).use { it.connect(InetSocketAddress(ip, port), 600) } }.isSuccess
@@ -269,9 +279,10 @@ class LanDiscoveryServiceImpl(context: Context) : NetworkDiscoveryService {
                 launch {
                     // Printers answer WS-Discovery too, so only list machines that serve SMB.
                     val port = NetworkProtocol.SMB.defaultPort
-                    probeSmbServer(ip, port) { socketOn(network) } ?: return@launch
-                    val name = queryWsdComputerName(device, ip) { url -> network?.openConnection(url) ?: url.openConnection() }
-                    val identity = probeHostIdentity(ip, port, NetworkProtocol.SMB, identityByIp[ip])
+                    val route = lanRoute(network)
+                    val smb = probeSmbServer(ip, port, newSocket = route.socket) ?: return@launch
+                    val name = queryWsdComputerName(device, ip, open = route.open)
+                    val identity = probeHostIdentity(ip, port, NetworkProtocol.SMB, identityByIp[ip], route, smb)
                     val shown = name ?: identity.friendlyName ?: identity.hostname
                     publish(DiscoveredHost(
                         id = "${NetworkProtocol.SMB}:$ip:$port",
@@ -369,11 +380,13 @@ class LanDiscoveryServiceImpl(context: Context) : NetworkDiscoveryService {
                 val serviceName = serviceInfo.serviceName.trim().trimEnd('.').ifBlank { ip }
                 val port = serviceInfo.port
                 // mDNS answers can be cached after a device has left, so check it before listing it.
-                val alive = if (protocol == NetworkProtocol.SMB) {
-                    probeSmbServer(ip, port) { socketOn(network) } != null
+                val route = lanRoute(network)
+                val smb = if (protocol == NetworkProtocol.SMB) {
+                    probeSmbServer(ip, port, newSocket = route.socket)
                 } else {
-                    isOpen(network, ip, port)
+                    null
                 }
+                val alive = if (protocol == NetworkProtocol.SMB) smb != null else isOpen(network, ip, port)
                 if (!alive) continue
                 val quickHint = when (protocol) {
                     NetworkProtocol.SMB -> "Windows / Samba PC"
@@ -402,7 +415,7 @@ class LanDiscoveryServiceImpl(context: Context) : NetworkDiscoveryService {
                 // Enrich asynchronously off the serial NSD resolver loop.
                 launch(Dispatchers.IO) {
                     val identity = runCatching {
-                        probeHostIdentity(ip, port, protocol, identityByIp[ip])
+                        probeHostIdentity(ip, port, protocol, identityByIp[ip], route, smb)
                             .also { identityByIp.putIfAbsent(ip, it) }
                     }.getOrNull() ?: return@launch
                     val hostname = identity.hostname ?: serviceName.takeUnless { it == ip }
@@ -484,7 +497,8 @@ class LanDiscoveryServiceImpl(context: Context) : NetworkDiscoveryService {
                                 .filterIsInstance<Inet4Address>()
                                 .firstOrNull()
                                 ?.hostAddress
-                            finish(ResolvedNsdService(serviceInfo, address))
+                            // The first update may carry only IPv6; a later one brings IPv4.
+                            if (address != null) finish(ResolvedNsdService(serviceInfo, address))
                         }
                         override fun onServiceLost() = finish(null)
                     }

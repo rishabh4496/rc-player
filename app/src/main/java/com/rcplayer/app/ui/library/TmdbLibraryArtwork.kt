@@ -45,10 +45,10 @@ internal fun TmdbLibraryArtwork(
     var failedPosterPath by remember(video.id) { mutableStateOf<String?>(null) }
 
     LaunchedEffect(video.id, video.title, enabled, service, restoreRevision) {
-        metadata = null
         detailsOpen = false
         failedPosterPath = null
-        if (enabled && service != null) metadata = service.lookup(video)
+        // The old answer stays up while the cache is re-read, so hiding one title does not blink the rest.
+        metadata = if (enabled && service != null) service.lookup(video) else null
     }
 
     val artworkScope = rememberCoroutineScope()

@@ -242,6 +242,20 @@ class PlayerViewModelTest {
         }
     }
 
+    @Test fun theSeekBarMovesWithAScrubBeforeTheTvIsToldWhileCasting() = runTest {
+        whileCasting { vm, tv ->
+            vm.beginScrub()
+            vm.updateScrub(40_000L)
+            runCurrent()
+
+            assertEquals(40_000L, vm.positionMs.value)
+            assertTrue(tv.seekTargets.isEmpty())
+            vm.cancelScrub()
+            runCurrent()
+            assertEquals(vm.castState.value.positionMs, vm.positionMs.value)
+        }
+    }
+
     @Test fun stoppingTheCastLeavesThePhoneWhereTheTvGotTo() = runTest {
         whileCasting { vm, tv ->
             tv.relTime = "00:00:42"
@@ -505,7 +519,7 @@ class PlayerViewModelTest {
 
     @Test fun cyclesResizeSpeedAndSelectsTracks() = runTest {
         val vm = player()
-        for (mode in listOf(ResizeMode.FILL, ResizeMode.CINEMA_21_9, ResizeMode.STRETCH, ResizeMode.FIT)) {
+        for (mode in listOf(ResizeMode.STRETCH, ResizeMode.CROP, ResizeMode.ORIGINAL, ResizeMode.FIT)) {
             vm.cycleResizeMode()
             runCurrent()
             assertEquals(mode, vm.uiState.value.playback.resizeMode)
@@ -599,6 +613,26 @@ class PlayerViewModelTest {
         runCurrent()
         assertFalse(vm.uiState.value.isSpeedBoosted)
         assertEquals(1.5f, engine.stateFlow.value.speed)
+    }
+
+    @Test fun speedPickedDuringABoostSurvivesTheRelease() = runTest {
+        val vm = player()
+        vm.startSpeedBoost()
+        vm.setSpeed(1.25f)
+        vm.stopSpeedBoost()
+        runCurrent()
+        assertFalse(vm.uiState.value.isSpeedBoosted)
+        assertEquals(1.25f, engine.stateFlow.value.speed)
+    }
+
+    @Test fun keyboardSizeCycleReachesEveryScreenSize() = runTest {
+        val vm = player()
+        val seen = ResizeMode.entries.map {
+            vm.cycleResizeMode(includeRatios = true)
+            runCurrent()
+            vm.uiState.value.playback.resizeMode
+        }
+        assertEquals(ResizeMode.entries.toSet(), seen.toSet())
     }
 
     @Test fun repeatModeAudioBoostAndAbLoopDelegateToEngine() = runTest {
@@ -831,6 +865,140 @@ class PlayerViewModelTest {
         assertFalse(vm.uiState.value.playback.isPlaying)
         assertFalse(vm.uiState.value.isSpeedBoosted)
         assertNull(vm.uiState.value.scrubPositionMs)
+    }
+
+    @Test fun holdingForwardRunsInTwentySecondStepsUntilReleased() = runTest {
+        val vm = player()
+        engine.stateFlow.value = engine.stateFlow.value.copy(durationMs = 600_000L)
+        runCurrent()
+        engine.positionMsFlow.value = 100_000L
+
+        vm.startHoldSeek(forward = true)
+        runCurrent()
+        assertEquals(120_000L, vm.uiState.value.scrubPositionMs)
+        assertTrue(vm.uiState.value.isHoldSeeking)
+        assertTrue(vm.uiState.value.isSeeking)
+        // The timeline is the readout: nothing is put over the picture.
+        assertNull(vm.keyboard.message)
+
+        advanceTimeBy(HOLD_SEEK_INTERVAL_MS * 3)
+        runCurrent()
+        assertEquals(180_000L, vm.uiState.value.scrubPositionMs)
+
+        vm.stopHoldSeek()
+        advanceTimeBy(HOLD_SEEK_INTERVAL_MS * 3)
+        runCurrent()
+        assertNull(vm.uiState.value.scrubPositionMs)
+        assertFalse(vm.uiState.value.isHoldSeeking)
+    }
+
+    @Test fun holdAfterATapCompletesTheFirstStepAndStopsAtBothEnds() = runTest {
+        val vm = player()
+        engine.stateFlow.value = engine.stateFlow.value.copy(durationMs = 60_000L)
+        runCurrent()
+        // The press already skipped 10 s, to 20 s.
+        engine.positionMsFlow.value = 20_000L
+
+        vm.startHoldSeek(forward = true, alreadySoughtMs = 10_000L)
+        runCurrent()
+        assertEquals(30_000L, vm.uiState.value.scrubPositionMs)
+
+        advanceTimeBy(HOLD_SEEK_INTERVAL_MS * 5)
+        runCurrent()
+        assertEquals(59_000L, vm.uiState.value.scrubPositionMs)
+
+        vm.startHoldSeek(forward = false)
+        advanceTimeBy(HOLD_SEEK_INTERVAL_MS * 5)
+        runCurrent()
+        assertEquals(0L, vm.uiState.value.scrubPositionMs)
+        vm.stopHoldSeek()
+    }
+
+    @Test fun anotherSeekOrANewVideoEndsAHold() = runTest {
+        val vm = player()
+        vm.startHoldSeek(forward = true)
+        runCurrent()
+        vm.seekTo(5_000L)
+        advanceTimeBy(HOLD_SEEK_INTERVAL_MS * 3)
+        runCurrent()
+        assertNull(vm.uiState.value.scrubPositionMs)
+        assertFalse(vm.uiState.value.isHoldSeeking)
+
+        vm.startHoldSeek(forward = true)
+        runCurrent()
+        vm.playNext()
+        advanceTimeBy(HOLD_SEEK_INTERVAL_MS * 3)
+        runCurrent()
+        assertNull(vm.uiState.value.scrubPositionMs)
+        assertFalse(vm.uiState.value.isHoldSeeking)
+        vm.stopHoldSeek()
+    }
+
+    @Test fun everySeekShowsTheTimelineAloneForAMomentAfterTheLastOne() = runTest {
+        val vm = player()
+        assertFalse(vm.uiState.value.isSeeking)
+
+        for (seek in listOf<() -> Unit>({ vm.seekBy(10_000) }, { vm.seekTo(5_000) })) {
+            seek()
+            runCurrent()
+            assertTrue(vm.uiState.value.isSeeking)
+            // A second seek before the moment is over starts it again.
+            advanceTimeBy(SEEK_VIEW_LINGER_MS - 100)
+            seek()
+            advanceTimeBy(SEEK_VIEW_LINGER_MS - 100)
+            runCurrent()
+            assertTrue(vm.uiState.value.isSeeking)
+            advanceTimeBy(200)
+            runCurrent()
+            assertFalse(vm.uiState.value.isSeeking)
+        }
+    }
+
+    @Test fun aDragKeepsTheTimelineAloneUntilItEnds() = runTest {
+        val vm = player()
+        for (end in listOf<() -> Unit>({ vm.finishScrub(9_000) }, { vm.cancelScrub() })) {
+            vm.beginScrub(thumbnails = false)
+            advanceTimeBy(SEEK_VIEW_LINGER_MS * 3)
+            runCurrent()
+            assertTrue(vm.uiState.value.isSeeking)
+            end()
+            runCurrent()
+            assertTrue(vm.uiState.value.isSeeking)
+            advanceTimeBy(SEEK_VIEW_LINGER_MS + 1)
+            runCurrent()
+            assertFalse(vm.uiState.value.isSeeking)
+        }
+    }
+
+    @Test fun aTapOrANewVideoBringsTheControlsBackAtOnce() = runTest {
+        val vm = player()
+        vm.seekBy(10_000)
+        vm.endSeekView()
+        runCurrent()
+        assertFalse(vm.uiState.value.isSeeking)
+
+        vm.seekBy(10_000)
+        vm.playNext()
+        runCurrent()
+        assertFalse(vm.uiState.value.isSeeking)
+    }
+
+    @Test fun aSwipeShowsItsFramesOnTheVideoAndFetchesNoThumbnails() = runTest {
+        val vm = player()
+        requests.clear()
+        vm.beginScrub(thumbnails = false)
+        vm.updateScrub(4_000)
+        advanceTimeBy(200)
+        runCurrent()
+        assertTrue(requests.isEmpty())
+        vm.finishScrub(4_000)
+
+        vm.beginScrub()
+        vm.updateScrub(6_000)
+        advanceTimeBy(200)
+        runCurrent()
+        assertTrue(6_000L in requests)
+        vm.finishScrub(6_000)
     }
 
     @Test fun beginScrubReadsLivePositionFlowInsteadOfFrozenUiState() = runTest {

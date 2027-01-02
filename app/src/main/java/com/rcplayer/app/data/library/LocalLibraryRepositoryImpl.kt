@@ -16,6 +16,7 @@ import com.rcplayer.app.core.model.MediaSourceType
 import com.rcplayer.app.core.model.findSidecar
 import com.rcplayer.app.core.model.isSubtitleFile
 import com.rcplayer.app.core.model.VideoItem
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -24,6 +25,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import java.io.File
 
 internal fun mergeLibrary(
@@ -67,6 +69,30 @@ internal fun dropRevokedImports(imports: MutableMap<String, VideoItem>, revokedU
 internal fun putRestoredImport(imports: MutableMap<String, VideoItem>, item: VideoItem) {
     imports.entries.removeAll { (id, existing) -> existing.uri == item.uri && id != item.id }
     imports.putIfAbsent(item.id, item)
+}
+
+/**
+ * A video picked while media access was off is known by its document address. Once it resolves to
+ * a MediaStore id (or the other way round) its history follows it. Returns the rewritten history
+ * and the old ids that moved, mapped to the new ones.
+ */
+internal fun adoptHistory(
+    recent: List<VideoItem>,
+    imported: Collection<VideoItem>,
+): Pair<List<VideoItem>, Map<String, String>> {
+    val current = imported.associateBy { it.uri }
+    val moved = LinkedHashMap<String, String>()
+    val rekeyed = recent.map { played ->
+        val now = current[played.uri]
+        if (now == null || now.id == played.id) {
+            played
+        } else {
+            moved[played.id] = now.id
+            played.copy(id = now.id)
+        }
+    }
+    if (moved.isEmpty()) return recent to moved
+    return rekeyed.sortedByDescending { it.lastPlayedEpochMs }.distinctBy { it.id } to moved
 }
 
 /**
@@ -120,23 +146,34 @@ class LocalLibraryRepositoryImpl(
     private val contentResolver: ContentResolver,
     private val settingsStore: SettingsStore,
     private val preferences: SharedPreferences,
+    // A file of its own: writing it costs one entry, not the whole history.
+    private val playhead: SharedPreferences,
+    // Without media access the MediaStore query returns nothing rather than throwing, so ask.
+    private val hasMediaAccess: () -> Boolean = { true },
+    private val io: CoroutineDispatcher = Dispatchers.IO,
 ) : MediaLibraryRepository {
     private val local = MutableStateFlow<List<VideoItem>>(emptyList())
     private val recent = MutableStateFlow<List<VideoItem>>(emptyList())
     private var recentLoaded = false
     private val imports = ConcurrentHashMap<String, VideoItem>()
     private val mutex = Mutex()
+    /** Removed since the app started; one may still be playing and must not return to the history. */
+    private val forgotten = ConcurrentHashMap.newKeySet<String>()
+    // Saves are numbered when they are asked for: two of them can reach the lock in either order.
+    private val saveOrder = AtomicLong()
+    private val newestSave = HashMap<String, Long>()
     override val localVideosFlow = local.asStateFlow()
     override val recentVideosFlow = recent.asStateFlow()
 
     override suspend fun refreshLocalVideos() {
         var denied: SecurityException? = null
-        withContext(Dispatchers.IO) {
+        withContext(io) {
             restorePersistedImports()
             val (scanned, failure) = scanAllowingDenial { queryVideos() }
-            denied = failure
+            denied = failure ?: if (hasMediaAccess()) null else SecurityException("Media access is not granted")
             mutex.withLock {
                 loadRecent()
+                commitCheckpointLocked()
                 val removed = removedVideoIds()
                 local.value = mergeLibrary(
                     hideRemovedVideos(scanned, removed),
@@ -192,7 +229,7 @@ class LocalLibraryRepositoryImpl(
         }.orEmpty()
     }
 
-    override suspend fun importLocalUris(uris: List<Uri>) = withContext(Dispatchers.IO) {
+    override suspend fun importLocalUris(uris: List<Uri>) = withContext(io) {
         restorePersistedImports()
         val added = uris.distinct().filter { it.scheme == ContentResolver.SCHEME_CONTENT }.mapNotNull { uri ->
             try {
@@ -207,8 +244,13 @@ class LocalLibraryRepositoryImpl(
             }
         }
         mutex.withLock {
+            loadRecent()
+            added.forEach {
+                imports.remove(it.id)
+                putRestoredImport(imports, it)
+            }
+            adoptImportHistoryLocked()
             val positions = settingsStore.resumePositionsFlow.first()
-            added.associateByTo(imports) { it.id }
             // Importing again brings back a video that was removed from the library.
             val removed = removedVideoIds()
             val aliases = removedAliases()
@@ -220,7 +262,13 @@ class LocalLibraryRepositoryImpl(
                     .apply()
             }
             persistImportedUris()
-            local.value = mergeLibrary(local.value, added, recent.value, positions)
+            added.forEach {
+                forgotten.remove(it.id)
+                forgotten.remove(it.uri)
+            }
+            // A file read without media access was listed under another id.
+            val listed = local.value.filterNot { old -> added.any { it.uri == old.uri && it.id != old.id } }
+            local.value = mergeLibrary(listed, added, recent.value, positions)
             val byId = local.value.associateBy { it.id }
             added.map { byId.getValue(it.id) }
         }
@@ -248,12 +296,17 @@ class LocalLibraryRepositoryImpl(
     override fun isImportedUri(uri: String): Boolean =
         imports.containsKey(uri) || imports.values.any { it.uri == uri }
 
-    override suspend fun removeImportedUri(uri: String) = withContext(Dispatchers.IO) {
-        val removed = mutex.withLock {
+    override suspend fun removeImportedUri(uri: String) = withContext(io) {
+        mutex.withLock {
             val entry = imports.entries.firstOrNull { (id, item) -> id == uri || item.uri == uri }
-                ?: return@withLock null
-            val item = imports.remove(entry.key) ?: return@withLock null
+                ?: return@withLock false
+            val item = imports.remove(entry.key) ?: return@withLock false
+            forgotten.add(entry.key)
+            forgotten.add(item.uri)
             loadRecent()
+            // A checkpoint for the removed video must not bring it back into the history.
+            val held = readCheckpoint()
+            if (held != null && (held.id == entry.key || held.uri == item.uri)) clearCheckpoint()
             recent.value = recent.value.filterNot { it.id == entry.key || it.uri == item.uri }
             local.value = local.value.filterNot { it.id == entry.key || it.uri == item.uri }
             val importedUris = LibraryPersistenceCodec.decodeStringList(
@@ -272,18 +325,16 @@ class LocalLibraryRepositoryImpl(
                 )
                 .remove(KEY_IMPORTED_AT + item.uri)
                 .apply()
-            entry.key to item.uri
-        }
-        if (removed != null) {
-            settingsStore.saveResumePosition(removed.first, 0L)
+            settingsStore.saveResumePosition(entry.key, 0L)
+            if (item.uri != entry.key) settingsStore.saveResumePosition(item.uri, 0L)
             runCatching {
                 contentResolver.releasePersistableUriPermission(
-                    Uri.parse(removed.second),
+                    Uri.parse(item.uri),
                     Intent.FLAG_GRANT_READ_URI_PERMISSION,
                 )
             }
+            true
         }
-        removed != null
     }
 
     private fun readDocument(uri: Uri): VideoItem {
@@ -371,22 +422,92 @@ class LocalLibraryRepositoryImpl(
         return System.currentTimeMillis().also { preferences.edit().putLong(key, it).apply() }
     }
 
-    override suspend fun recordPlayback(item: VideoItem, positionMs: Long) = withContext(Dispatchers.IO) {
-        mutex.withLock {
-            loadRecent()
-            val played = item.copy(lastPositionMs = positionMs.coerceAtLeast(0), lastPlayedEpochMs = System.currentTimeMillis())
-            settingsStore.saveResumePosition(item.id, played.lastPositionMs)
-            recent.value = (listOf(played) + recent.value.filterNot { it.id == item.id })
-                .sortedByDescending { it.lastPlayedEpochMs }
-            preferences.edit().putString(KEY_RECENT, LibraryPersistenceCodec.encodeVideoItems(recent.value)).apply()
-            local.value = local.value.map {
-                if (it.id != item.id) it
-                else it.copy(
-                    lastPositionMs = played.lastPositionMs,
-                    lastPlayedEpochMs = played.lastPlayedEpochMs,
-                    durationMs = it.durationMs.takeIf { ms -> ms > 0L } ?: played.durationMs,
-                )
+    override suspend fun recordPlayback(item: VideoItem, positionMs: Long) {
+        val order = saveOrder.incrementAndGet()
+        val played = item.playedNow(positionMs)
+        withContext(io) {
+            mutex.withLock {
+                if (!isNewestSave(item.id, order)) return@withLock
+                val held = readCheckpoint()
+                // The video before this one keeps the position it was left at.
+                if (held != null && held.id != item.id) record(held)
+                record(played)
+                if (held != null) clearCheckpoint()
             }
+        }
+    }
+
+    override suspend fun checkpoint(item: VideoItem, positionMs: Long) {
+        val order = saveOrder.incrementAndGet()
+        val played = item.playedNow(positionMs)
+        withContext(io) {
+            mutex.withLock {
+                if (!isNewestSave(item.id, order)) return@withLock
+                val held = readCheckpoint()
+                if (held != null && held.id != item.id) record(held)
+                if (item.id !in forgotten) {
+                    playhead.edit()
+                        .putString(KEY_PLAYHEAD, LibraryPersistenceCodec.encodeVideoItems(listOf(played)))
+                        .apply()
+                }
+            }
+        }
+    }
+
+    override suspend fun commitCheckpoint() = withContext(io) {
+        mutex.withLock { commitCheckpointLocked() }
+    }
+
+    // Call under the mutex. False when a later save for this video has already been written.
+    private fun isNewestSave(id: String, order: Long): Boolean {
+        if (order < (newestSave[id] ?: 0L)) return false
+        newestSave[id] = order
+        return true
+    }
+
+    // Call under the mutex, after loadRecent().
+    private suspend fun adoptImportHistoryLocked() {
+        val (history, moved) = adoptHistory(recent.value, imports.values)
+        if (moved.isEmpty()) return
+        recent.value = history
+        preferences.edit().putString(KEY_RECENT, LibraryPersistenceCodec.encodeVideoItems(history)).apply()
+        val byId = history.associateBy { it.id }
+        moved.forEach { (oldId, newId) ->
+            byId[newId]?.let { settingsStore.saveResumePosition(newId, it.lastPositionMs) }
+            settingsStore.saveResumePosition(oldId, 0L)
+        }
+    }
+
+    private fun VideoItem.playedNow(positionMs: Long) =
+        copy(lastPositionMs = positionMs.coerceAtLeast(0), lastPlayedEpochMs = System.currentTimeMillis())
+
+    private fun readCheckpoint(): VideoItem? =
+        LibraryPersistenceCodec.decodeVideoItems(playhead.getString(KEY_PLAYHEAD, null).orEmpty()).firstOrNull()
+
+    private fun clearCheckpoint() = playhead.edit().remove(KEY_PLAYHEAD).apply()
+
+    // Call under the mutex. Recording comes first, so a crash in between only repeats it.
+    private suspend fun commitCheckpointLocked() {
+        val held = readCheckpoint() ?: return
+        record(held)
+        clearCheckpoint()
+    }
+
+    // Call under the mutex: rewrites the history and the resume positions.
+    private suspend fun record(played: VideoItem) {
+        if (played.id in forgotten) return
+        loadRecent()
+        settingsStore.saveResumePosition(played.id, played.lastPositionMs)
+        recent.value = (listOf(played) + recent.value.filterNot { it.id == played.id })
+            .sortedByDescending { it.lastPlayedEpochMs }
+        preferences.edit().putString(KEY_RECENT, LibraryPersistenceCodec.encodeVideoItems(recent.value)).apply()
+        local.value = local.value.map {
+            if (it.id != played.id) it
+            else it.copy(
+                lastPositionMs = played.lastPositionMs,
+                lastPlayedEpochMs = played.lastPlayedEpochMs,
+                durationMs = it.durationMs.takeIf { ms -> ms > 0L } ?: played.durationMs,
+            )
         }
     }
 
@@ -405,53 +526,53 @@ class LocalLibraryRepositoryImpl(
         recentLoaded = true
     }
 
-    private suspend fun restorePersistedImports() = withContext(Dispatchers.IO) {
+    private suspend fun restorePersistedImports() = withContext(io) {
+        val permittedAtStart = permittedReadUris() ?: return@withContext
+        // Each document takes several provider calls, so read them before taking the lock: playback
+        // positions must not wait behind a rescan.
+        val restored = savedImportUris().filter { it in permittedAtStart }.mapNotNull { rawUri ->
+            try {
+                readDocument(Uri.parse(rawUri))
+            } catch (_: Exception) {
+                null
+            }
+        }
         mutex.withLock {
-            val savedUris = LibraryPersistenceCodec.decodeStringList(
-                preferences.getString(KEY_IMPORTED_URIS, null).orEmpty(),
-            ).distinct().filter { uri ->
-                runCatching { Uri.parse(uri).scheme == ContentResolver.SCHEME_CONTENT }.getOrDefault(false)
-            }
-            val permittedUris = try {
-                contentResolver.persistedUriPermissions
-                    .asSequence()
-                    .filter { it.isReadPermission }
-                    .map { it.uri.toString() }
-                    .toSet()
-            } catch (_: SecurityException) {
-                return@withLock
-            }
-            val restored = savedUris.asSequence()
-                .filter { it in permittedUris }
-                .mapNotNull { rawUri ->
-                    try {
-                        readDocument(Uri.parse(rawUri))
-                    } catch (_: Exception) {
-                        null
-                    }
-                }
-                .toList()
+            // Imports may have been added or removed while the documents were read.
+            val permitted = permittedReadUris() ?: return@withLock
             // Drop revoked grants only; a failed read (provider busy, card ejected) is retried next refresh.
-            val (kept, revoked) = savedUris.partition { it in permittedUris }
+            val (kept, revoked) = savedImportUris().partition { it in permitted }
             dropRevokedImports(imports, revoked.toSet())
-            restored.forEach { putRestoredImport(imports, it) }
-            preferences.edit()
-                .putString(KEY_IMPORTED_URIS, LibraryPersistenceCodec.encodeStringList(kept))
-                .apply()
+            val stillSaved = kept.toHashSet()
+            restored.filter { it.uri in stillSaved }.forEach { putRestoredImport(imports, it) }
+            preferences.edit().apply {
+                putString(KEY_IMPORTED_URIS, LibraryPersistenceCodec.encodeStringList(kept))
+                revoked.forEach { remove(KEY_IMPORTED_AT + it) }
+            }.apply()
+            loadRecent()
+            adoptImportHistoryLocked()
         }
     }
 
+    private fun savedImportUris(): List<String> = LibraryPersistenceCodec.decodeStringList(
+        preferences.getString(KEY_IMPORTED_URIS, null).orEmpty(),
+    ).distinct().filter { uri ->
+        runCatching { Uri.parse(uri).scheme == ContentResolver.SCHEME_CONTENT }.getOrDefault(false)
+    }
+
+    /** Null when the grants cannot be listed: filtering by an unknown set would erase every import. */
+    private fun permittedReadUris(): Set<String>? = try {
+        contentResolver.persistedUriPermissions
+            .asSequence()
+            .filter { it.isReadPermission }
+            .map { it.uri.toString() }
+            .toSet()
+    } catch (_: SecurityException) {
+        null
+    }
+
     private fun persistImportedUris() {
-        val permittedUris = try {
-            contentResolver.persistedUriPermissions
-                .asSequence()
-                .filter { it.isReadPermission }
-                .map { it.uri.toString() }
-                .toSet()
-        } catch (_: SecurityException) {
-            // Filtering by an unknown set would erase every saved import.
-            return
-        }
+        val permittedUris = permittedReadUris() ?: return
         val previous = LibraryPersistenceCodec.decodeStringList(preferences.getString(KEY_IMPORTED_URIS, null).orEmpty())
         val saved = (previous + imports.values.map { it.uri }).distinct().filter { it in permittedUris }
         preferences.edit().putString(KEY_IMPORTED_URIS, LibraryPersistenceCodec.encodeStringList(saved)).apply()
@@ -459,6 +580,7 @@ class LocalLibraryRepositoryImpl(
 
     private companion object {
         const val KEY_RECENT = "recent_videos"
+        const val KEY_PLAYHEAD = "playhead"
         const val KEY_IMPORTED_URIS = "imported_uris"
         const val KEY_IMPORTED_AT = "imported_at:"
         const val KEY_REMOVED_VIDEO_IDS = "removed_video_ids"

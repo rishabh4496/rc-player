@@ -1,5 +1,11 @@
 package com.rcplayer.app.ui.navigation
 
+import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.unit.dp
+import com.rcplayer.app.data.update.UpdateController
+import com.rcplayer.app.ui.update.UpdateAnnouncement
+import com.rcplayer.app.ui.update.UpdateBanner
+import com.rcplayer.app.ui.update.UpdateScreen
 import com.rcplayer.app.ui.components.RcRevealScrim
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.movableContentOf
@@ -50,7 +56,6 @@ import com.rcplayer.app.core.contracts.RcNavStyle
 import com.rcplayer.app.core.contracts.RcTransition
 import com.rcplayer.app.ui.components.RcTopTabs
 import com.rcplayer.app.ui.components.rcBackdrop
-import com.rcplayer.app.core.model.NetworkHostProfile
 import com.rcplayer.app.platform.RcShortcutsManager
 import com.rcplayer.app.ui.adaptive.rememberDeviceLayoutProfile
 import com.rcplayer.app.ui.components.RcBottomNavBar
@@ -100,6 +105,7 @@ fun RcNavHost(
     onEnterPip: (() -> Unit)? = null,
     onPickExternalSubtitle: (() -> Unit)? = null,
     onPickLocalSubtitleFolder: (() -> Unit)? = null,
+    updateController: UpdateController? = null,
     modifier: Modifier = Modifier,
 ) {
     var selectedTab by rememberSaveable { mutableStateOf(RcDestination.LIBRARY) }
@@ -114,6 +120,8 @@ fun RcNavHost(
         movableContentOf<Modifier> { contentModifier -> latestTabContent.value(contentModifier) }
     }
     val networkState by networkHubViewModel.uiState.collectAsStateWithLifecycle()
+    val updateState = updateController?.state?.collectAsStateWithLifecycle()?.value
+    var showUpdates by rememberSaveable { mutableStateOf(false) }
 
     val closePlayer: () -> Unit = {
         // The container saves the resume position, so it must run before anything clears the item.
@@ -213,35 +221,64 @@ fun RcNavHost(
 
     val layout = rememberDeviceLayoutProfile()
 
+    if (showUpdates && updateController != null && updateState != null) {
+        UpdateScreen(
+            state = updateState,
+            onBack = { showUpdates = false },
+            onCheck = updateController::check,
+            onDownload = updateController::downloadAndInstall,
+            onCancelDownload = updateController::cancelDownload,
+            onInstall = updateController::install,
+            onAutoCheckChange = updateController::setAutoCheck,
+            modifier = modifier.fillMaxSize().rcBackdrop().windowInsetsPadding(WindowInsets.safeDrawing),
+        )
+        return
+    }
+
+    // Announced on the tabs only: a pop-up must not cover a playing video.
+    if (updateController != null && updateState != null && updateState.shouldAnnounce) {
+        UpdateAnnouncement(
+            state = updateState,
+            onUpdate = {
+                updateController.dismiss()
+                showUpdates = true
+                updateController.downloadAndInstall()
+            },
+            onLater = updateController::dismiss,
+        )
+    }
+
     val tabContent: @Composable (RcDestination, Modifier) -> Unit = { destination, contentModifier ->
         saveableStateHolder.SaveableStateProvider(key = destination.name) {
             when (destination) {
-                RcDestination.LIBRARY -> HomeLibraryScreen(
+                RcDestination.LIBRARY -> Column(contentModifier) {
+                  updateState?.release?.let { release ->
+                      UpdateBanner(
+                          version = release.version,
+                          onClick = { showUpdates = true },
+                          modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                      )
+                  }
+                  HomeLibraryScreen(
                     viewModel = libraryViewModel,
                     tmdbLibraryService = tmdbLibraryService,
                     onPickLocalFiles = onPickLocalFiles,
                     onRequestMediaPermission = onRequestMediaPermission,
                     onOpenAppSettings = onOpenAppSettings,
                     onOpenLink = onOpenLink,
-                    onOpenSmbBrowser = { share ->
-                        if (share != null) {
-                            val hub = networkHubViewModel.uiState.value
-                            if (hub.activeProfile?.id != share.id) {
-                                // The saved profile has any edits made in Network; the old share entry is only a fallback.
-                                networkHubViewModel.selectProfile(
-                                    hub.savedProfiles.find { it.id == share.id }
-                                        ?: NetworkHostProfile.fromSmbShareConfig(share),
-                                )
-                            }
-                            selectedTab = RcDestination.NETWORK
-                        } else {
+                    onOpenNetwork = { host ->
+                        if (host == null) {
                             openDiscoverySheet = true
-                            selectedTab = RcDestination.NETWORK
+                        } else if (networkHubViewModel.uiState.value.activeProfile == null) {
+                            // A host already open in Network stays open; the shortcut only picks one when none is.
+                            networkHubViewModel.selectProfile(host)
                         }
+                        selectedTab = RcDestination.NETWORK
                     },
                     onOpenPlayer = openPlayer,
-                    modifier = contentModifier,
-                )
+                    modifier = Modifier.weight(1f),
+                  )
+                }
 
                 RcDestination.NETWORK -> NetworkHubScreen(
                     viewModel = networkHubViewModel,
@@ -270,6 +307,8 @@ fun RcNavHost(
 
                 RcDestination.LAB -> SettingsPictureLabScreen(
                     viewModel = pictureLabViewModel,
+                    onOpenUpdates = { showUpdates = true },
+                    updateAvailable = updateState?.release != null,
                     onManageSmbShares = {
                         returnToPlayerFromSettings = false
                         selectedTab = RcDestination.FAVORITES

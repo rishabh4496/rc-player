@@ -7,7 +7,8 @@ import com.rcplayer.app.core.model.BrowserPresentation
 import com.rcplayer.app.core.model.BrowserSortField
 import com.rcplayer.app.core.model.BrowserSortOrder
 import com.rcplayer.app.core.model.BrowserPresentationOrdering
-import com.rcplayer.app.core.model.SmbShareConfig
+import com.rcplayer.app.core.model.BrowserSection
+import com.rcplayer.app.core.model.NetworkHostProfile
 import com.rcplayer.app.core.model.VideoItem
 import com.rcplayer.app.data.library.EpisodeOrdering
 import kotlinx.coroutines.CancellationException
@@ -30,8 +31,11 @@ data class LibraryUiState(
     val totalLocalVideoCount: Int = 0,
     val recentVideos: List<VideoItem> = emptyList(),
     val importedUris: Set<String> = emptySet(),
+    // [localVideos] under the chosen grouping, computed off the main thread.
+    val localSections: List<BrowserSection<VideoItem>> = emptyList(),
+    val importErrorMessage: String? = null,
     val continueWatching: VideoItem? = null,
-    val savedShares: List<SmbShareConfig> = emptyList(),
+    val savedHosts: List<NetworkHostProfile> = emptyList(),
     val searchQuery: String = "",
     val presentation: BrowserPresentation = BrowserPresentation(
         sortField = BrowserSortField.DATE_ADDED,
@@ -57,6 +61,7 @@ class LibraryViewModel(
     private val thumbnailProvider: ThumbnailProvider,
     private val scope: CoroutineScope,
     private val computationDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    private val hostProfilesFlow: Flow<List<NetworkHostProfile>> = emptyFlow(),
 ) {
     private data class FilterOptions(
         val presentation: BrowserPresentation = BrowserPresentation(
@@ -79,7 +84,7 @@ class LibraryViewModel(
 
     init {
         scope.launch {
-            settingsStore.savedSharesFlow.collect { shares -> state.update { it.copy(savedShares = shares) } }
+            hostProfilesFlow.collect { hosts -> state.update { it.copy(savedHosts = hosts) } }
         }
         scope.launch {
             settingsStore.settingsFlow
@@ -131,20 +136,19 @@ class LibraryViewModel(
                 settingsStore.resumePositionsFlow,
             ) { local, recent, positions ->
                 fun VideoItem.withPosition() = positions[id]?.let { copy(lastPositionMs = it) } ?: this
-                Triple(
-                    local.map { it.withPosition() },
-                    dropDeletedVideos(recent, local).map { it.withPosition() }
-                        .sortedByDescending { it.lastPlayedEpochMs },
-                    positions,
-                )
-            }.flowOn(computationDispatcher).collect { (local, recent, positions) ->
+                val shownLocal = local.map { it.withPosition() }
+                val shownRecent = dropDeletedVideos(recent, local).map { it.withPosition() }
+                    .sortedByDescending { it.lastPlayedEpochMs }
+                val imported = (shownLocal + shownRecent).map { it.uri }
+                    .filter(mediaLibraryRepository::isImportedUri).toSet()
+                HistorySnapshot(shownLocal, shownRecent, positions, imported)
+            }.flowOn(computationDispatcher).collect { (local, recent, positions, imported) ->
                 allVideos.value = local
                 val resume = continueWatchingCandidate(recent)
                 state.update {
                     it.copy(
                         recentVideos = recent,
-                        importedUris = (local + recent).map { video -> video.uri }
-                            .filter(mediaLibraryRepository::isImportedUri).toSet(),
+                        importedUris = imported,
                         continueWatching = resume,
                         resumePositions = positions,
                     )
@@ -161,6 +165,7 @@ class LibraryViewModel(
                 state.update {
                     it.copy(
                         localVideos = derived.localVideos,
+                        localSections = derived.sections,
                         totalLocalVideoCount = derived.totalLocalVideoCount,
                         folders = derived.folders,
                     )
@@ -169,8 +174,16 @@ class LibraryViewModel(
         }
     }
 
+    private data class HistorySnapshot(
+        val local: List<VideoItem>,
+        val recent: List<VideoItem>,
+        val positions: Map<String, Long>,
+        val importedUris: Set<String>,
+    )
+
     private data class DerivedLists(
         val localVideos: List<VideoItem>,
+        val sections: List<BrowserSection<VideoItem>>,
         val totalLocalVideoCount: Int,
         val folders: List<LocalFolderSummary>,
     )
@@ -197,8 +210,10 @@ class LibraryViewModel(
             videos
         }
         val matches = folderScoped.filter { it.title.contains(query, ignoreCase = true) }
+        val sorted = BrowserPresentationOrdering.sortVideos(matches, options.presentation)
         return DerivedLists(
-            localVideos = BrowserPresentationOrdering.sortVideos(matches, options.presentation),
+            localVideos = sorted,
+            sections = BrowserPresentationOrdering.groupVideos(sorted, options.presentation.groupBy),
             totalLocalVideoCount = videos.size,
             folders = folderSummaries,
         )
@@ -262,7 +277,39 @@ class LibraryViewModel(
     }
 
     fun onPickLocalUris(uris: List<Uri>) {
-        if (uris.isNotEmpty()) scope.launch { mediaLibraryRepository.importLocalUris(uris) }
+        if (uris.isEmpty()) return
+        scope.launch {
+            val requested = uris.distinct().size
+            val added = try {
+                mediaLibraryRepository.importLocalUris(uris).size
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                0
+            }
+            val failed = requested - added
+            state.update {
+                it.copy(
+                    importErrorMessage = when {
+                        failed <= 0 -> null
+                        requested == 1 -> "That file couldn't be opened."
+                        else -> "$failed of $requested files couldn't be opened."
+                    },
+                )
+            }
+        }
+    }
+
+    fun dismissImportError() = state.update { it.copy(importErrorMessage = null) }
+
+    /**
+     * Resuming from Continue watching queues what tapping the video in the library would, so the next
+     * episode follows it. Only a video that is not in the library falls back to the history.
+     */
+    fun resumeVideo(item: VideoItem) {
+        val library = allVideos.value
+        val current = state.value
+        playVideo(item, if (library.any { it.id == item.id }) current.localVideos else current.recentVideos)
     }
 
     fun isImportedUri(uri: String): Boolean = mediaLibraryRepository.isImportedUri(uri)
@@ -326,7 +373,8 @@ class LibraryViewModel(
     fun enqueueVideo(item: VideoItem) = playlistController.enqueue(item)
 
     fun requestThumbnail(item: VideoItem) {
-        if (item.id in state.value.thumbnails || !pending.add(item.id)) return
+        // A failed preview is asked for again: the server may be back, and the cache paces the retries.
+        if (state.value.thumbnails[item.id] != null || !pending.add(item.id)) return
         scope.launch {
             try {
                 val bytes = try {

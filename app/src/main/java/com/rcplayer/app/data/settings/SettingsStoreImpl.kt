@@ -30,6 +30,7 @@ import com.rcplayer.app.core.model.PlayerSettings
 import com.rcplayer.app.core.model.RcThemeId
 import com.rcplayer.app.core.model.RcUiStyle
 import com.rcplayer.app.core.model.SmbShareConfig
+import com.rcplayer.app.core.model.ResizeMode
 import com.rcplayer.app.core.model.SubtitleSizePreset
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -220,6 +221,7 @@ private val libraryGroupModeKey = stringPreferencesKey("library_group_mode")
 private val libraryViewModeKey = stringPreferencesKey("library_view_mode")
 private val audioBoostDbKey = intPreferencesKey("audio_boost_db")
 private val gesturesEnabledKey = booleanPreferencesKey("gestures_enabled")
+private val resizeModeKey = stringPreferencesKey("resize_mode")
 private val brightnessGestureEnabledKey = booleanPreferencesKey("brightness_gesture_enabled")
 private val volumeGestureEnabledKey = booleanPreferencesKey("volume_gesture_enabled")
 private val volumeBoostGestureEnabledKey = booleanPreferencesKey("volume_boost_gesture_enabled")
@@ -232,6 +234,15 @@ private val longPressSpeedKey = floatPreferencesKey("long_press_speed")
 private val seekSensitivityKey = stringPreferencesKey("seek_sensitivity")
 private val tmdbArtworkEnabledKey = booleanPreferencesKey("tmdb_artwork_enabled")
 private const val POSITION = "position:"
+
+/**
+ * Skips the emissions that only moved a playback position. Positions are written on every pause and
+ * video change, and the flows built on this decrypt saved secrets each time they run.
+ */
+internal fun Flow<Preferences>.ignoringPlaybackPositions(): Flow<Preferences> = distinctUntilChanged { old, new ->
+    fun Preferences.others() = asMap().filterKeys { !it.name.startsWith(POSITION) }
+    old.others() == new.others()
+}
 private const val ORDER = "share_order:"
 
 private inline fun <reified T : Enum<T>> String?.enumOr(default: T) =
@@ -251,7 +262,7 @@ class SettingsStoreImpl(private val persistence: SettingsPersistence) : Settings
 
     private val tmdbKeyMutex = Mutex()
 
-    override val settingsFlow = persistence.data.map { prefs ->
+    override val settingsFlow = persistence.data.ignoringPlaybackPositions().map { prefs ->
         val defaults = PlayerSettings()
         val resolvedEqPreset = prefs[eqPresetKey].enumOr(defaults.eqPreset)
         val tmdbEnabled = (prefs[tmdbArtworkEnabledKey] ?: defaults.tmdbArtworkEnabled) &&
@@ -301,6 +312,7 @@ class SettingsStoreImpl(private val persistence: SettingsPersistence) : Settings
             libraryViewMode = prefs[libraryViewModeKey].enumOr(defaults.libraryViewMode),
             audioBoostDb = (prefs[audioBoostDbKey] ?: defaults.audioBoostDb).coerceIn(0, 15),
             gesturesEnabled = prefs[gesturesEnabledKey] ?: defaults.gesturesEnabled,
+            resizeMode = prefs[resizeModeKey].enumOr(defaults.resizeMode),
             brightnessGestureEnabled = prefs[brightnessGestureEnabledKey] ?: defaults.brightnessGestureEnabled,
             volumeGestureEnabled = prefs[volumeGestureEnabledKey] ?: defaults.volumeGestureEnabled,
             volumeBoostGestureEnabled = prefs[volumeBoostGestureEnabledKey] ?: defaults.volumeBoostGestureEnabled,
@@ -393,6 +405,9 @@ class SettingsStoreImpl(private val persistence: SettingsPersistence) : Settings
         persistence.edit { it[audioBoostDbKey] = db.coerceIn(0, 15) }
     override suspend fun setGesturesEnabled(enabled: Boolean) =
         persistence.edit { it[gesturesEnabledKey] = enabled }
+
+    override suspend fun setResizeMode(mode: ResizeMode) =
+        persistence.edit { it[resizeModeKey] = mode.name }
     override suspend fun setBrightnessGestureEnabled(enabled: Boolean) =
         persistence.edit { it[brightnessGestureEnabledKey] = enabled }
     override suspend fun setVolumeGestureEnabled(enabled: Boolean) =
@@ -432,7 +447,10 @@ class SettingsStoreImpl(private val persistence: SettingsPersistence) : Settings
 
     override val resumePositionsFlow = persistence.data.map { it.longs(POSITION) }.distinctUntilChanged()
     override suspend fun saveResumePosition(videoId: String, positionMs: Long) =
-        persistence.edit { it[longPreferencesKey(POSITION + videoId)] = positionMs }
+        persistence.edit {
+            val key = longPreferencesKey(POSITION + videoId)
+            if (positionMs > 0L) it[key] = positionMs else it.remove(key)
+        }
 
     override suspend fun getResumePosition(videoId: String) =
         persistence.data.first()[longPreferencesKey(POSITION + videoId)] ?: 0L
@@ -440,7 +458,7 @@ class SettingsStoreImpl(private val persistence: SettingsPersistence) : Settings
     private val recoveryShareIds = MutableStateFlow<Set<String>>(emptySet())
     val credentialReentryShareIds: StateFlow<Set<String>> = recoveryShareIds.asStateFlow()
 
-    override val savedSharesFlow = persistence.data.map { prefs ->
+    override val savedSharesFlow = persistence.data.ignoringPlaybackPositions().map { prefs ->
         val unavailable = linkedSetOf<String>()
         val shares = prefs.longs(ORDER).entries.sortedBy { it.value }.mapNotNull { (id, _) ->
             val token = prefs[stringPreferencesKey("token:$id")]

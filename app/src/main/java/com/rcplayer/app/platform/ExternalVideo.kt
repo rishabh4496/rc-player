@@ -24,7 +24,7 @@ fun externalVideoSource(scheme: String?, canonicalPath: String?, privateRoots: L
 
 /** A pasted http or https video link, tidied up, or null when it is not one. */
 fun parseVideoLink(text: String): String? {
-    val link = text.trim().replace(" ", "%20")
+    val link = encodeLink(text) ?: return null
     val uri = runCatching { URI(link) }.getOrNull() ?: return null
     return link.takeIf { uri.scheme?.lowercase() in webSchemes && !uri.host.isNullOrBlank() }
 }

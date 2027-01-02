@@ -79,6 +79,7 @@ interface SettingsStore {
     suspend fun setLibraryLayout(groupMode: BrowserGroupMode, viewMode: BrowserViewMode) {}
     suspend fun setAudioBoostDb(db: Int) {}
     suspend fun setGesturesEnabled(enabled: Boolean) {}
+    suspend fun setResizeMode(mode: ResizeMode) {}
     suspend fun setBrightnessGestureEnabled(enabled: Boolean) {}
     suspend fun setVolumeGestureEnabled(enabled: Boolean) {}
     suspend fun setVolumeBoostGestureEnabled(enabled: Boolean) {}
@@ -114,7 +115,17 @@ interface MediaLibraryRepository {
     suspend fun grantLocalSubtitleFolder(uri: Uri, item: VideoItem): String? = null
     fun isImportedUri(uri: String): Boolean = false
     suspend fun removeImportedUri(uri: String): Boolean = false
+    /** Saves the position into the watch history and the resume positions. */
     suspend fun recordPlayback(item: VideoItem, positionMs: Long)
+
+    /**
+     * Cheap save for a video that is still playing. Only [commitCheckpoint], or recording any
+     * video, moves it into the history, so this never makes the library redraw.
+     */
+    suspend fun checkpoint(item: VideoItem, positionMs: Long) = recordPlayback(item, positionMs)
+
+    /** Moves a checkpoint left behind, for example by a killed app, into the history. */
+    suspend fun commitCheckpoint() = Unit
 }
 
 interface ThumbnailProvider {

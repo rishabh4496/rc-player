@@ -6,10 +6,14 @@ import android.content.BroadcastReceiver
 import android.content.ContentResolver
 import android.content.Context
 import android.content.IntentFilter
+import android.media.AudioManager
 import android.net.Uri
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.provider.Settings
+import android.view.InputDevice
+import android.view.MotionEvent
+import android.view.inputmethod.InputMethodManager
 import android.widget.Toast
 import android.content.Intent
 import android.content.pm.ActivityInfo
@@ -54,6 +58,7 @@ import com.rcplayer.app.platform.PlayerOrientationRequest
 import com.rcplayer.app.platform.RcShortcutsManager
 import com.rcplayer.app.platform.ScreenMode
 import com.rcplayer.app.platform.buildPipPlayPauseRemoteAction
+import com.rcplayer.app.platform.cancelUpdatedNotification
 import com.rcplayer.app.platform.externalVideoSource
 import com.rcplayer.app.platform.isM3uPlaylistLink
 import com.rcplayer.app.platform.loadM3uPlaylist
@@ -68,6 +73,7 @@ import com.rcplayer.app.platform.shouldShowPipPauseAction
 import com.rcplayer.app.player.inferSubtitleMimeType
 import com.rcplayer.app.player.RcMediaSessionService
 import com.rcplayer.app.ui.navigation.RcNavHost
+import com.rcplayer.app.ui.player.PlayerKeyHandler
 import com.rcplayer.app.ui.theme.RcPlayerTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -146,8 +152,10 @@ class MainActivity : ComponentActivity() {
             runCatching {
                 contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            val mimeType = resolveSubtitleMimeType(uri)
-            container.playerViewModel.loadExternalSubtitle(uri.toString(), mimeType)
+            lifecycleScope.launch {
+                val mimeType = resolveSubtitleMimeType(uri)
+                container.playerViewModel.loadExternalSubtitle(uri.toString(), mimeType)
+            }
         }
     }
 
@@ -169,7 +177,8 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun resolveSubtitleMimeType(uri: Uri): String {
+    /** A cloud provider can take seconds to answer, so this stays off the main thread. */
+    private suspend fun resolveSubtitleMimeType(uri: Uri): String = withContext(Dispatchers.IO) {
         val displayName = runCatching {
             contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
                 ?.use { cursor ->
@@ -178,7 +187,7 @@ class MainActivity : ComponentActivity() {
                 }
         }.getOrNull()
         val contentMimeType = runCatching { contentResolver.getType(uri) }.getOrNull()
-        return inferSubtitleMimeType(displayName ?: uri.toString(), contentMimeType)
+        inferSubtitleMimeType(displayName ?: uri.toString(), contentMimeType)
     }
 
     private var mediaPermissionDeferred = false
@@ -240,6 +249,7 @@ class MainActivity : ComponentActivity() {
                     playerViewModel = container.playerViewModel,
                     pictureLabViewModel = container.pictureLabViewModel,
                     tmdbLibraryService = container.tmdbLibraryService,
+                    updateController = container.updateController,
                     exoPlayer = container.playbackEngine.exoPlayer,
                     onPickLocalFiles = { pickVideosLauncher.launch(arrayOf("video/*")) },
                     onRequestMediaPermission = ::requestMediaReadPermissionIfNeeded,
@@ -277,33 +287,65 @@ class MainActivity : ComponentActivity() {
     // Handled here rather than in Compose: in touch mode nothing on the player has focus.
     @SuppressLint("RestrictedApi") // lint false positive on Activity.dispatchKeyEvent
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (!playerVisibleState) return super.dispatchKeyEvent(event)
-        val vm = container.playerViewModel
-        val engine = container.playbackEngine
-        val isCasting = vm.castState.value.isCasting
-        val player = engine.exoPlayer
-        val active = if (isCasting) {
-            vm.castState.value.isPlaying
-        } else {
-            shouldShowPipPauseAction(
-                playbackState = player.playbackState,
-                playWhenReady = player.playWhenReady,
-                playbackSuppressionReason = player.playbackSuppressionReason,
-                hasError = player.playerError != null,
-            )
+        if (event.action == KeyEvent.ACTION_UP) playerKeys.endHold(event.keyCode)
+        return (playerVisibleState && playerKeys.handle(event)) || super.dispatchKeyEvent(event)
+    }
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        // A finger on the screen ends Tab browsing, so the keys control playback again.
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) container.playerViewModel.keyboard.browsing = false
+        return super.dispatchTouchEvent(event)
+    }
+
+    // A mouse or touchpad behaves as on a desktop player: moving shows the controls, the wheel
+    // changes the volume.
+    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+        if (playerVisibleState && event.isFromSource(InputDevice.SOURCE_MOUSE)) {
+            val keyboard = container.playerViewModel.keyboard
+            when (event.actionMasked) {
+                MotionEvent.ACTION_HOVER_MOVE -> if (event.eventTime - lastMouseWakeMs > 300) {
+                    lastMouseWakeMs = event.eventTime
+                    keyboard.wake()
+                }
+                MotionEvent.ACTION_SCROLL -> if (!keyboard.panelOpen) {
+                    val scroll = event.getAxisValue(MotionEvent.AXIS_VSCROLL)
+                    if (scroll != 0f) {
+                        getSystemService(AudioManager::class.java)?.adjustStreamVolume(
+                            AudioManager.STREAM_MUSIC,
+                            if (scroll > 0) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER,
+                            AudioManager.FLAG_SHOW_UI,
+                        )
+                        return true
+                    }
+                }
+            }
         }
-        val action: () -> Unit = when (event.keyCode) {
-            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_HEADSETHOOK -> vm::togglePlayPause
-            KeyEvent.KEYCODE_MEDIA_PLAY -> { { if (!active) vm.togglePlayPause() } }
-            KeyEvent.KEYCODE_MEDIA_PAUSE -> { { if (active) vm.togglePlayPause() } }
-            KeyEvent.KEYCODE_MEDIA_REWIND -> { { vm.seekBy(-10_000) } }
-            KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> { { vm.seekBy(10_000) } }
-            KeyEvent.KEYCODE_MEDIA_PREVIOUS -> vm::playPrevious
-            KeyEvent.KEYCODE_MEDIA_NEXT -> vm::playNext
-            else -> return super.dispatchKeyEvent(event)
-        }
-        if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) action()
-        return true
+        return super.dispatchGenericMotionEvent(event)
+    }
+
+    private var lastMouseWakeMs = 0L
+
+    private val playerKeys by lazy {
+        PlayerKeyHandler(
+            vm = container.playerViewModel,
+            audio = getSystemService(AudioManager::class.java),
+            isPlaying = ::isPlayingForKeys,
+            isTyping = { getSystemService(InputMethodManager::class.java)?.isAcceptingText == true },
+            rotate = ::toggleOrientationManually,
+            back = { onBackPressedDispatcher.onBackPressed() },
+        )
+    }
+
+    private fun isPlayingForKeys(): Boolean {
+        val cast = container.playerViewModel.castState.value
+        if (cast.isCasting) return cast.isPlaying
+        val player = container.playbackEngine.exoPlayer
+        return shouldShowPipPauseAction(
+            playbackState = player.playbackState,
+            playWhenReady = player.playWhenReady,
+            playbackSuppressionReason = player.playbackSuppressionReason,
+            hasError = player.playerError != null,
+        )
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -400,12 +442,17 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        cancelUpdatedNotification(this)
+        // Also finishes an install that was waiting for the "allow installing" switch.
+        container.updateController.onForeground()
         container.playbackEngine.setHostVisible(true)
         container.playbackEngine.setBackgrounded(false)
     }
 
     override fun onStop() {
         super.onStop()
+        // The key that was running through the video may never report its release now.
+        container.playerViewModel.stopHoldSeek()
         if (!isChangingConfigurations) container.playbackEngine.setHostVisible(false)
         // A floating window on a lit screen is still being watched. Behind a dark screen it is not.
         val screenOn = getSystemService(PowerManager::class.java).isInteractive
@@ -545,7 +592,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun displayName(uri: Uri): String {
-        val name = if (uri.scheme == ContentResolver.SCHEME_CONTENT) {
+        val name = if (uri.scheme.equals(ContentResolver.SCHEME_CONTENT, ignoreCase = true)) {
             runCatching {
                 contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
                     if (it.moveToFirst()) it.getString(0) else null
@@ -568,6 +615,13 @@ class MainActivity : ComponentActivity() {
         container.playbackEngine.exoPlayer.addListener(pipPlayerListener)
         pipControlsRegistered = true
         updatePipParams(force = true)
+        // While casting, play and pause happen on the TV and the local player never reports them.
+        lifecycleScope.launch {
+            container.playerViewModel.castState
+                .map { it.isCasting to it.isPlaying }
+                .distinctUntilChanged()
+                .collect { updatePipParams() }
+        }
     }
 
     private fun unregisterPipControls() {

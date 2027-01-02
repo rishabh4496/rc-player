@@ -202,6 +202,18 @@ class NetworkDataSourcePrefetchCache(
         private var cachedOffset = 0
         private var cachedEnd = 0
         private var upstreamOpen = false
+        private var pendingTail: DataSpec? = null
+
+        private fun openTail(tailSpec: DataSpec): Long {
+            upstreamOpen = true
+            return try {
+                upstream.open(tailSpec)
+            } catch (error: Exception) {
+                runCatching { upstream.close() }
+                upstreamOpen = false
+                throw error
+            }
+        }
 
         override fun addTransferListener(transferListener: TransferListener) {
             upstream.addTransferListener(transferListener)
@@ -262,21 +274,15 @@ class NetworkDataSourcePrefetchCache(
                 .setPosition(nextPosition)
                 .setLength(requestedTail)
                 .build()
-            upstreamOpen = true
-            val tailLength = try {
-                upstream.open(tailSpec)
-            } catch (error: Exception) {
-                runCatching { upstream.close() }
-                upstreamOpen = false
-                activeUri = null
-                cachedBytes = null
-                throw error
+            // With the length already known the cached bytes can be served at once. The connection for
+            // the rest waits until it is read: a player that reads the header and jumps away never needs it.
+            if (knownTail != null || dataSpec.length != C.LENGTH_UNSET.toLong()) {
+                pendingTail = tailSpec
+                return if (knownTail != null) prefixCount + requestedTail else dataSpec.length
             }
-            return when {
-                knownTail != null && (tailLength == C.LENGTH_UNSET.toLong() || tailLength > knownTail) -> prefixCount + knownTail
-                tailLength == C.LENGTH_UNSET.toLong() -> C.LENGTH_UNSET.toLong()
-                else -> prefixCount + tailLength
-            }
+            // Only the server knows how long the file is, so ask it now.
+            val tailLength = openTail(tailSpec)
+            return if (tailLength == C.LENGTH_UNSET.toLong()) tailLength else prefixCount + tailLength
         }
 
         override fun getUri() = if (upstreamOpen) upstream.uri else activeUri
@@ -292,12 +298,17 @@ class NetworkDataSourcePrefetchCache(
                 cachedOffset += count
                 return count
             }
+            pendingTail?.let {
+                openTail(it)
+                pendingTail = null
+            }
             return if (upstreamOpen) upstream.read(buffer, offset, length) else C.RESULT_END_OF_INPUT
         }
 
         override fun close() {
             val shouldCloseUpstream = upstreamOpen
             upstreamOpen = false
+            pendingTail = null
             activeUri = null
             cachedBytes = null
             cachedOffset = 0

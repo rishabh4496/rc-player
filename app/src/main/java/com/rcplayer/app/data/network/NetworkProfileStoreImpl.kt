@@ -17,6 +17,7 @@ import com.rcplayer.app.data.settings.InMemorySettingsPersistence
 import com.rcplayer.app.data.settings.SettingsPersistence
 import com.rcplayer.app.data.settings.SmbCredentials
 import java.util.UUID
+import com.rcplayer.app.data.settings.ignoringPlaybackPositions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -127,7 +128,7 @@ class NetworkProfileStoreImpl(
         val unavailableIds: Set<String>,
     )
 
-    private val saved = persistence.data.map { prefs ->
+    private val saved = persistence.data.ignoringPlaybackPositions().map { prefs ->
         val unavailable = linkedSetOf<String>()
         val profiles = prefs.orders().entries.sortedBy { it.value }.mapNotNull { (id, _) ->
             val keys = Keys(id)
@@ -169,7 +170,7 @@ class NetworkProfileStoreImpl(
         SavedProfilesSnapshot(profiles, unavailable)
     }
 
-    override val favoriteFoldersFlow = persistence.data.map { prefs ->
+    override val favoriteFoldersFlow = persistence.data.ignoringPlaybackPositions().map { prefs ->
         prefs.favoriteFolderOrders().entries.sortedBy { it.value }.mapNotNull { (id, _) ->
             val keys = FavoriteFolderKeys(id)
             FavoriteFolderBookmark(
@@ -186,7 +187,7 @@ class NetworkProfileStoreImpl(
         saved,
         legacySmbSharesFlow.onEmpty { emit(emptyList()) },
         legacyCredentialReentryIdsFlow.onEmpty { emit(emptySet()) },
-        persistence.data,
+        persistence.data.ignoringPlaybackPositions(),
     ) { snapshot, shares, legacyUnavailable, prefs ->
         latestLegacyUnavailable = legacyUnavailable
         val savedIds = snapshot.profiles.mapTo(mutableSetOf()) { it.id }
@@ -219,6 +220,11 @@ class NetworkProfileStoreImpl(
             if (prefs[keys.order] == null) {
                 prefs[keys.order] = (prefs.orders().values.maxOrNull() ?: 0L) + 1
             }
+            // Pinned folders show the host's name, so a rename has to reach them.
+            prefs.asMap().entries
+                .filter { it.key.name.startsWith(FAVORITE_FOLDER_HOST_ID) && it.value == profile.id }
+                .map { it.key.name.removePrefix(FAVORITE_FOLDER_HOST_ID) }
+                .forEach { prefs[FavoriteFolderKeys(it).hostName] = profile.displayName }
             prefs[keys.favorite] = profile.isFavorite
             prefs[keys.authMode] = profile.authMode.name
             prefs[keys.allowInsecureTransport] = profile.allowInsecureTransport

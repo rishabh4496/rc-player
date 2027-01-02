@@ -1,5 +1,6 @@
 package com.rcplayer.app.ui.lab
 
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -125,6 +126,8 @@ fun SettingsPictureLabScreen(
     onManageSmbShares: () -> Unit,
     onBack: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
+    onOpenUpdates: () -> Unit = {},
+    updateAvailable: Boolean = false,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val p = RcTheme.palette
@@ -171,6 +174,13 @@ fun SettingsPictureLabScreen(
                 text = state.aiState.statusBadge,
                 color = if (state.aiState.isProcessingActive) p.success else p.accent,
             )
+            IconButton(onClick = onOpenUpdates, modifier = Modifier.size(48.dp)) {
+                Icon(
+                    Icons.Rounded.SystemUpdate,
+                    contentDescription = if (updateAvailable) "Updates, new version available" else "Updates",
+                    tint = if (updateAvailable) p.accent else p.textPrimary,
+                )
+            }
         }
 
         BoxWithConstraints(

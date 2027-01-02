@@ -39,7 +39,8 @@ class DlnaProtocolClient {
                     resource.attribute("size")?.toLongOrNull() ?: 0, url.toASCIIString(),
                     mimeType = resource.attribute("protocolInfo")?.split(':')?.getOrNull(2)))
             }
-        }
+            // Some servers list one folder or video twice; the browser keys its rows by these.
+        }.distinctBy { it.streamUri ?: it.fullPath }
     }
 
     private fun discover(description: URI): URI {

@@ -553,21 +553,35 @@ private class NcnnSuperResolutionProgram(
                 glCompileShader(shader)
                 val compiled = IntArray(1)
                 glGetShaderiv(shader, GL_COMPILE_STATUS, compiled, 0)
-                check(compiled[0] == GL_TRUE) { "$label shader compile failed: ${glGetShaderInfoLog(shader)}" }
+                if (compiled[0] != GL_TRUE) {
+                    val log = glGetShaderInfoLog(shader)
+                    glDeleteShader(shader)
+                    error("$label shader compile failed: $log")
+                }
                 return shader
             }
-            val vertex = compile(GL_VERTEX_SHADER, VERTEX_SHADER)
-            val fragment = compile(GL_FRAGMENT_SHADER, fragmentSource)
-            val id = glCreateProgram()
-            glAttachShader(id, vertex)
-            glAttachShader(id, fragment)
-            glLinkProgram(id)
-            val linked = IntArray(1)
-            glGetProgramiv(id, GL_LINK_STATUS, linked, 0)
-            glDeleteShader(vertex)
-            glDeleteShader(fragment)
-            check(linked[0] == GL_TRUE) { "$label shader link failed: ${glGetProgramInfoLog(id)}" }
-            return id
+            // Deleted shaders live on while a program holds them; deleting 0 does nothing.
+            var vertex = 0
+            var fragment = 0
+            var id = 0
+            var complete = false
+            try {
+                vertex = compile(GL_VERTEX_SHADER, VERTEX_SHADER)
+                fragment = compile(GL_FRAGMENT_SHADER, fragmentSource)
+                id = glCreateProgram()
+                glAttachShader(id, vertex)
+                glAttachShader(id, fragment)
+                glLinkProgram(id)
+                val linked = IntArray(1)
+                glGetProgramiv(id, GL_LINK_STATUS, linked, 0)
+                check(linked[0] == GL_TRUE) { "$label shader link failed: ${glGetProgramInfoLog(id)}" }
+                complete = true
+                return id
+            } finally {
+                glDeleteShader(vertex)
+                glDeleteShader(fragment)
+                if (!complete) glDeleteProgram(id)
+            }
         }
 
         program = linkProgram(FRAGMENT_SHADER, "NCNN blend")

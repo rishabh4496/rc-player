@@ -1,5 +1,8 @@
 package com.rcplayer.app.data.network.cast
 
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.channels.Channel
 import com.rcplayer.app.core.model.VideoItem
 import com.rcplayer.app.data.network.server.CastMediaUrls
 import java.net.URL
@@ -54,6 +57,36 @@ class DlnaCastController(
     val state = mutableState.asStateFlow()
     private var session: Job = Job().apply { complete() }
     @Volatile private var completionHandler: CastPlaybackCompletionHandler? = null
+
+    private class Command<T>(val renderer: DlnaRenderer, val session: Job, val value: T)
+
+    private val seeks = Channel<Command<Long>>(Channel.CONFLATED)
+    private val playChanges = Channel<Command<Boolean>>(Channel.CONFLATED)
+
+    init {
+        val oneAtATime = Mutex()
+        scope.launch {
+            for (seek in seeks) oneAtATime.withLock {
+                if (!seek.session.isCancelled) {
+                    runCatching { soap.seek(seek.renderer, seek.value) }
+                        .onFailure { error -> updateIfStillOn(seek) { copy(errorMessage = error.message ?: "TV seek failed") } }
+                }
+            }
+        }
+        scope.launch {
+            for (change in playChanges) oneAtATime.withLock {
+                if (!change.session.isCancelled) {
+                    runCatching { if (change.value) soap.play(change.renderer) else soap.pause(change.renderer) }
+                        .onSuccess { updateIfStillOn(change) { copy(isPlaying = change.value, errorMessage = null) } }
+                        .onFailure { error ->
+                            updateIfStillOn(change) {
+                                copy(isPlaying = !change.value, errorMessage = error.message ?: "TV playback control failed")
+                            }
+                        }
+                }
+            }
+        }
+    }
 
     fun setPlaybackCompletionHandler(handler: CastPlaybackCompletionHandler?) {
         completionHandler = handler
@@ -207,32 +240,29 @@ class DlnaCastController(
 
     private fun CoroutineScope.end(errorMessage: String?) {
         mediaServer.stop()
-        publish { DlnaCastState(errorMessage = errorMessage) }
+        publish { idle(errorMessage) }
     }
 
-    fun togglePlayback() {
+    @Synchronized fun togglePlayback() {
         val renderer = mutableState.value.renderer ?: return
         val shouldPlay = !mutableState.value.isPlaying
-        scope.launch {
-            runCatching { if (shouldPlay) soap.play(renderer) else soap.pause(renderer) }
-                .onSuccess { updateIfStillOn(renderer) { copy(isPlaying = shouldPlay, errorMessage = null) } }
-                .onFailure { error -> updateIfStillOn(renderer) { copy(errorMessage = error.message ?: "TV playback control failed") } }
-        }
+        // Shown at once, so a second tap asks for the opposite rather than the same thing again.
+        mutableState.update { it.copy(isPlaying = shouldPlay) }
+        playChanges.trySend(Command(renderer, session, shouldPlay))
     }
 
-    fun seekTo(positionMs: Long) {
+    @Synchronized fun seekTo(positionMs: Long) {
         val renderer = mutableState.value.renderer ?: return
         val target = positionMs.coerceIn(0L, mutableState.value.durationMs.takeIf { it > 0 } ?: Long.MAX_VALUE)
         mutableState.update { it.copy(positionMs = target) }
-        scope.launch {
-            runCatching { soap.seek(renderer, target) }
-                .onFailure { error -> updateIfStillOn(renderer) { copy(errorMessage = error.message ?: "TV seek failed") } }
-        }
+        seeks.trySend(Command(renderer, session, target))
     }
 
     // A TV can answer long after casting to it ended; that answer must not change what is on screen.
-    private fun updateIfStillOn(renderer: DlnaRenderer, change: DlnaCastState.() -> DlnaCastState) {
-        mutableState.update { if (it.renderer == renderer) it.change() else it }
+    private fun updateIfStillOn(command: Command<*>, change: DlnaCastState.() -> DlnaCastState) {
+        mutableState.update {
+            if (!command.session.isCancelled && it.renderer == command.renderer) it.change() else it
+        }
     }
 
     @Synchronized fun stop() {
@@ -245,7 +275,7 @@ class DlnaCastController(
                 mediaServer.stop()
             }
         }
-        mutableState.value = DlnaCastState()
+        mutableState.update { it.idle() }
     }
 
     fun close() {
@@ -280,3 +310,7 @@ class DlnaCastController(
 private fun directHttpUrl(value: String?): String? = value?.let { raw ->
     runCatching { URL(raw).takeIf { it.protocol in listOf("http", "https") && it.host.isNotBlank() && it.userInfo == null }?.toString() }.getOrNull()
 }
+
+/** Casting over, but the TVs that were found stay listed, ready to be picked again. */
+private fun DlnaCastState.idle(errorMessage: String? = null) =
+    DlnaCastState(isScanning = isScanning, scanComplete = scanComplete, devices = devices, errorMessage = errorMessage)

@@ -138,6 +138,19 @@ class DlnaCastControllerTest {
         assertEquals("Stop", tv.actions.last())
     }
 
+    @Test fun endingACastKeepsTheFoundTvsListed() {
+        controller.scan()
+        awaitTrue("the scan") { state.scanComplete }
+        cast()
+        awaitTrue("casting") { state.isCasting }
+
+        controller.stop()
+
+        assertFalse(state.isCasting)
+        assertEquals(listOf(tv.renderer), state.devices)
+        assertTrue(state.scanComplete)
+    }
+
     @Test fun tvCompletionAdvancesViaContinuationHandlerAndRecastsNextVideo() {
         val nextVideo = video.copy(id = "local-2", title = "second.mp4")
         val completions = AtomicInteger(0)

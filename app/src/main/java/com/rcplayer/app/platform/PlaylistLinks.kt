@@ -30,7 +30,19 @@ fun isHlsLink(link: String): Boolean = linkPath(link)?.endsWith(".m3u8", ignoreC
 fun isM3uPlaylistLink(link: String): Boolean = linkPath(link)?.endsWith(".m3u", ignoreCase = true) == true
 
 private fun linkPath(link: String): String? =
-    runCatching { URI(link.trim().replace(" ", "%20")).path }.getOrNull()
+    runCatching { URI(encodeLink(link)!!).path }.getOrNull()
+
+/** Scheme and authority, which keep their own brackets (IPv6 addresses). */
+private val authorityPrefix = Regex("""^(?:[a-zA-Z][a-zA-Z0-9+.-]*:)?//[^/?#\\]*""")
+
+/** [raw] with everything after the host made safe for a URI, or null when it is not a link at all. */
+internal fun encodeLink(raw: String): String? {
+    val text = raw.trim()
+    val authority = authorityPrefix.find(text)?.value.orEmpty()
+    val rest = text.substring(authority.length)
+    val encodedRest = if (rest.isEmpty()) "" else encodeReference(rest) ?: return null
+    return (authority.replace(" ", "%20") + encodedRest).ifEmpty { null }
+}
 
 /** One playlist entry that passed every check and may be queued. */
 internal data class M3uEntry(val uri: URI, val title: String)
@@ -129,7 +141,7 @@ private fun isWebUri(uri: URI): Boolean =
     uri.scheme?.lowercase() in webSchemes && !uri.host.isNullOrBlank()
 
 private fun parseWebLink(link: String): URI? {
-    val uri = runCatching { URI(link.trim().replace(" ", "%20")) }.getOrNull() ?: return null
+    val uri = runCatching { URI(encodeLink(link)!!) }.getOrNull() ?: return null
     return uri.takeIf { isWebUri(it) && it.userInfo == null }
 }
 

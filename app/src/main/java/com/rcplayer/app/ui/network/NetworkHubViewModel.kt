@@ -92,7 +92,7 @@ class NetworkHubViewModel(
                 }
                 val hosts = state.value.discoveredHosts
                 if (hosts.isNotEmpty() && profiles.isNotEmpty()) {
-                    reconcileDiscoveredHosts(hosts, profiles)
+                    reconcileDiscoveredHosts(hosts)
                 }
             }
         }
@@ -111,7 +111,7 @@ class NetworkHubViewModel(
                 state.update { it.copy(discoveredHosts = hosts) }
                 val profiles = state.value.savedProfiles
                 if (hosts.isNotEmpty() && profiles.isNotEmpty()) {
-                    reconcileDiscoveredHosts(hosts, profiles)
+                    reconcileDiscoveredHosts(hosts)
                 }
             }
         }
@@ -321,12 +321,11 @@ class NetworkHubViewModel(
     fun deleteProfile(profileId: String) {
         scope.launch {
             try {
-                profileStore.deleteProfile(profileId)
+                // Stopped first: a listing still failing over could save the host again.
                 val removedTabIds = state.value.tabs.filter { it.profile.id == profileId }.map { it.tabId }.toSet()
-                removedTabIds.forEach { tabId ->
-                    tabJobs.remove(tabId)?.cancel()
-                    tabTrails.remove(tabId)
-                }
+                removedTabIds.forEach { tabJobs.remove(it)?.cancel() }
+                profileStore.deleteProfile(profileId)
+                removedTabIds.forEach(tabTrails::remove)
                 state.update { current ->
                     val firstRemovedIdx = current.tabs.indexOfFirst { it.tabId in removedTabIds }
                     val remaining = current.tabs.filterNot { it.tabId in removedTabIds }
@@ -344,6 +343,7 @@ class NetworkHubViewModel(
                 throw e
             } catch (e: Exception) {
                 ensureActive()
+                updateTabsForProfile(profileId) { it.copy(isLoading = false) }
                 state.update { it.copy(errorMessage = "Could not remove host data: ${e.message}") }
             }
         }
@@ -661,7 +661,8 @@ class NetworkHubViewModel(
             ?: return
         val trail = if (bookmark.fullPath.isBlank()) {
             emptyList()
-        } else if (profile.protocol == NetworkProtocol.DLNA) {
+        } else if (profile.protocol == NetworkProtocol.DLNA || profile.protocol == NetworkProtocol.PLEX) {
+            // These paths are opaque request addresses, not folder names joined by slashes.
             listOf(
                 NetworkEntry(
                     id = "fav-${bookmark.id}",
@@ -786,6 +787,12 @@ class NetworkHubViewModel(
                         }
                         ensureActive()
                         if (!activeIp.isNullOrBlank() && !activeIp.equals(activeProfile.host, ignoreCase = true)) {
+                            // An open port is not proof this is the server, so the address is saved and shown
+                            // only once it has listed the folder.
+                            val listed = networkRepository.listDirectory(
+                                activeProfile.withActiveEndpointHost(activeIp), path,
+                            ).getOrThrow()
+                            ensureActive()
                             // Re-read fresh profile from savedProfiles so failover never overwrites edited passwords
                             // or resurrects a deleted profile.
                             val fresh = state.value.savedProfiles.find { it.id == activeProfile.id }
@@ -801,7 +808,7 @@ class NetworkHubViewModel(
                                     statusNotice = if (tab.tabId == tabId) "Switched to active IP $activeIp" else tab.statusNotice,
                                 )
                             }
-                            networkRepository.listDirectory(switched, path).getOrThrow()
+                            listed
                         } else {
                             throw initialError
                         }
@@ -893,14 +900,14 @@ class NetworkHubViewModel(
 
     private suspend fun reconcileDiscoveredHosts(
         discoveredHosts: List<DiscoveredHost>,
-        savedProfiles: List<NetworkHostProfile>,
     ) {
         if (reconciling) return
         reconciling = true
         try {
-            val workingProfiles = savedProfiles.toMutableList()
             for (discovered in discoveredHosts) {
-                val matched = findMatchingSavedProfile(discovered, workingProfiles) ?: continue
+                // Read for every host: the user can edit or delete one while another is being saved.
+                val saved = profileStore.profilesFlow.first()
+                val matched = findMatchingSavedProfile(discovered, saved) ?: continue
                 val result = mergeIfNeeded(matched, discovered) ?: continue
                 val (merged, ipChanged) = result
                 if (lastAutoMergedByProfile[merged.id] == merged) continue
@@ -912,8 +919,6 @@ class NetworkHubViewModel(
                     continue
                 }
                 lastAutoMergedByProfile[merged.id] = merged
-                val idx = workingProfiles.indexOfFirst { it.id == merged.id }
-                if (idx >= 0) workingProfiles[idx] = merged
                 updateTabsForProfile(merged.id) { tab ->
                     tab.copy(
                         profile = merged,

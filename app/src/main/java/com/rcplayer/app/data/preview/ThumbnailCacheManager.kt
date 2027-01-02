@@ -48,11 +48,17 @@ class ThumbnailCacheManager(
     private val memory = LinkedHashMap<String, ByteArray>(16, 0.75f, true)
     private val failedUntil = LinkedHashMap<String, Long>(16, 0.75f, true)
     private var memoryBytes = 0L
-    private var diskChecked = false
+    // Guards the preview folder and [diskBytes]. Memory hits must never wait on file I/O, so this
+    // is a lock of its own, always taken before [memory] and never while holding it.
+    private val disk = Any()
+    // Size of the preview folder, or -1 before it has been measured.
+    private var diskBytes = -1L
     private var generation = 0L
     private val localExtraction = Mutex()
     // Network frames can take seconds; they must not hold up previews of files on the device.
     private val remoteExtraction = Mutex()
+    // The frame under the seek bar must not queue behind posters for a whole folder.
+    private val scrubExtraction = Mutex()
 
     override suspend fun getThumbnail(item: VideoItem) =
         load(item, "poster") { extractor.extractThumbnail(item) }
@@ -72,24 +78,29 @@ class ThumbnailCacheManager(
                 memory[key]?.let { return@withContext it }
                 generation
             }
-            val extraction = if (item.sourceType == MediaSourceType.LOCAL) localExtraction else remoteExtraction
+            val extraction = when {
+                kind != "poster" -> scrubExtraction
+                item.sourceType == MediaSourceType.LOCAL -> localExtraction
+                else -> remoteExtraction
+            }
             extraction.withLock {
                 val file = File(directory, key)
                 synchronized(memory) {
                     memory[key]?.let { return@withContext it }
-                    if (!diskChecked) {
-                        trimDisk()
-                        diskChecked = true
-                    }
+                }
+                synchronized(disk) {
+                    if (diskBytes < 0L) trimDisk()
                     if (file.isFile && file.length() in 1L..maxDiskBytes) {
                         try {
                             val bytes = file.readBytes()
-                            remember(key, bytes)
+                            synchronized(memory) { if (version == generation) remember(key, bytes) }
                             return@withContext bytes
                         } catch (_: IOException) {
                             file.delete()
                         }
                     }
+                }
+                synchronized(memory) {
                     if ((failedUntil[key] ?: 0L) > previewElapsedMs()) return@withContext null
                 }
                 val bytes = safely { extract() }
@@ -109,19 +120,25 @@ class ThumbnailCacheManager(
                     }
                     return@withContext null
                 }
-                synchronized(memory) {
-                    failedUntil.remove(key)
-                    if (version == generation) {
-                        remember(key, bytes)
-                        if (bytes.size <= maxDiskBytes) {
-                            try {
-                                directory.mkdirs()
-                                file.writeBytes(bytes)
-                            } catch (_: IOException) {
-                                file.delete()
-                            }
+                synchronized(disk) {
+                    val current = synchronized(memory) {
+                        failedUntil.remove(key)
+                        (version == generation).also { if (it) remember(key, bytes) }
+                    }
+                    if (current && bytes.size <= maxDiskBytes) {
+                        val replaced = file.length()
+                        // Written beside the file and renamed, so a killed app leaves no half picture
+                        // that every later load would serve as the preview.
+                        val partial = File(directory, "$key.part")
+                        try {
+                            directory.mkdirs()
+                            partial.writeBytes(bytes)
+                            if (replaced > 0L && file.delete()) diskBytes -= replaced
+                            if (partial.renameTo(file)) diskBytes += bytes.size else partial.delete()
+                        } catch (_: IOException) {
+                            partial.delete()
                         }
-                        trimDisk()
+                        if (diskBytes > maxDiskBytes) trimDisk()
                     }
                 }
                 bytes
@@ -140,24 +157,29 @@ class ThumbnailCacheManager(
         }
     }
 
+    /** Measures the preview folder and deletes the oldest files over budget. Call holding [disk]. */
     private fun trimDisk() {
-        val files = directory.listFiles()?.filter { it.isFile } ?: return
+        val files = directory.listFiles()?.filter { it.isFile }.orEmpty()
         var total = files.sumOf { it.length() }
-        if (total <= maxDiskBytes) return
-        for (file in files.map { it to it.lastModified() }.sortedBy { it.second }.map { it.first }) {
-            val length = file.length()
-            if (file.delete()) total -= length
-            if (total <= maxDiskBytes) break
+        if (total > maxDiskBytes) {
+            for (file in files.map { it to it.lastModified() }.sortedBy { it.second }.map { it.first }) {
+                val length = file.length()
+                if (file.delete()) total -= length
+                if (total <= maxDiskBytes) break
+            }
         }
+        diskBytes = total
     }
 
-    override fun clear() = synchronized(memory) {
-        generation++
-        memory.clear()
-        failedUntil.clear()
-        memoryBytes = 0
+    override fun clear() = synchronized(disk) {
+        synchronized(memory) {
+            generation++
+            memory.clear()
+            failedUntil.clear()
+            memoryBytes = 0
+        }
         directory.listFiles()?.forEach { it.delete() }
-        Unit
+        diskBytes = -1L
     }
 }
 
@@ -256,7 +278,7 @@ class AndroidFrameExtractor(
         override fun readAt(position: Long, buffer: ByteArray, offset: Int, requestedSize: Int): Int {
             if (closed || position < 0L || requestedSize <= 0) return -1
             if (Thread.currentThread().isInterrupted || SystemClock.elapsedRealtime() >= deadlineMs ||
-                bytesRead >= maxBytes || openCount >= MAX_SOURCE_OPENS
+                bytesRead >= maxBytes
             ) return -1
             val active = ensureSource(position) ?: return -1
             val count = active.read(buffer, offset, minOf(requestedSize.toLong(), maxBytes - bytesRead).toInt())

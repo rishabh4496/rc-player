@@ -63,21 +63,18 @@ class PlaylistManager(
         if (changed) onNextItemChanged(next)
     }
 
-    override fun next(): VideoItem? {
-        val target = synchronized(lock) { queue.value.currentIndex + 1 }
-        return selectIndex(target)
-    }
+    override fun next(): VideoItem? = select { it.currentIndex + 1 }
 
-    override fun previous(): VideoItem? {
-        val target = synchronized(lock) { queue.value.currentIndex - 1 }
-        return selectIndex(target)
-    }
+    override fun previous(): VideoItem? = select { it.currentIndex - 1 }
 
-    override fun selectIndex(index: Int): VideoItem? {
+    override fun selectIndex(index: Int): VideoItem? = select { index }
+
+    private fun select(target: (PlaybackQueue) -> Int): VideoItem? {
         var selected: VideoItem? = null
         var next: VideoItem? = null
         synchronized(lock) {
             val old = queue.value
+            val index = target(old)
             val item = old.items.getOrNull(index) ?: return null
             val updated = old.copy(currentIndex = index)
             queue.value = updated

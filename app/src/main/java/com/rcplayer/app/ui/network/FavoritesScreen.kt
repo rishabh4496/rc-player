@@ -179,8 +179,12 @@ fun FavoritesScreen(
                         PinnedFolderChip(
                             bookmark = bookmark,
                             onOpen = {
-                                viewModel.openFavoriteFolder(bookmark)
-                                onOpenHostInNetwork()
+                                if (bookmark.hostId in state.credentialReentryProfileIds) {
+                                    editingProfileId = bookmark.hostId
+                                } else {
+                                    viewModel.openFavoriteFolder(bookmark)
+                                    onOpenHostInNetwork()
+                                }
                             },
                             onRemove = {
                                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -215,8 +219,12 @@ fun FavoritesScreen(
                     starred = true,
                     needsReentry = profile.id in state.credentialReentryProfileIds,
                     onOpen = {
-                        viewModel.selectProfile(profile)
-                        onOpenHostInNetwork()
+                        if (profile.id in state.credentialReentryProfileIds) {
+                            editingProfileId = profile.id
+                        } else {
+                            viewModel.selectProfile(profile)
+                            onOpenHostInNetwork()
+                        }
                     },
                     onToggleFavorite = {
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -232,8 +240,12 @@ fun FavoritesScreen(
                     },
                     onEdit = { editingProfileId = profile.id },
                     onNewTab = {
-                        viewModel.openProfileInNewTab(profile)
-                        onOpenHostInNetwork()
+                        if (profile.id in state.credentialReentryProfileIds) {
+                            editingProfileId = profile.id
+                        } else {
+                            viewModel.openProfileInNewTab(profile)
+                            onOpenHostInNetwork()
+                        }
                     },
                     onDelete = { deleteCandidateId = profile.id },
                 )
@@ -258,8 +270,12 @@ fun FavoritesScreen(
                     starred = false,
                     needsReentry = profile.id in state.credentialReentryProfileIds,
                     onOpen = {
-                        viewModel.selectProfile(profile)
-                        onOpenHostInNetwork()
+                        if (profile.id in state.credentialReentryProfileIds) {
+                            editingProfileId = profile.id
+                        } else {
+                            viewModel.selectProfile(profile)
+                            onOpenHostInNetwork()
+                        }
                     },
                     onToggleFavorite = {
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -275,8 +291,12 @@ fun FavoritesScreen(
                     },
                     onEdit = { editingProfileId = profile.id },
                     onNewTab = {
-                        viewModel.openProfileInNewTab(profile)
-                        onOpenHostInNetwork()
+                        if (profile.id in state.credentialReentryProfileIds) {
+                            editingProfileId = profile.id
+                        } else {
+                            viewModel.openProfileInNewTab(profile)
+                            onOpenHostInNetwork()
+                        }
                     },
                     onDelete = { deleteCandidateId = profile.id },
                 )

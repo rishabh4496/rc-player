@@ -1,6 +1,8 @@
 package com.rcplayer.app.data.network.cast
 
 import com.rcplayer.app.core.model.VideoItem
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
 import java.io.StringReader
 import java.net.HttpURLConnection
 import java.net.URL
@@ -115,6 +117,8 @@ class DlnaSoapClient(
         val connection = URL(renderer.controlUrl).openConnection() as HttpURLConnection
         try {
             connection.requestMethod = "POST"
+            // The control URL comes from whatever answered discovery; do not follow it elsewhere.
+            connection.instanceFollowRedirects = false
             connection.connectTimeout = connectTimeoutMs
             connection.readTimeout = readTimeoutMs
             connection.doOutput = true
@@ -125,7 +129,7 @@ class DlnaSoapClient(
             connection.outputStream.use { it.write(request) }
             val code = connection.responseCode
             val stream = if (code in 200..299) connection.inputStream else connection.errorStream
-            val response = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            val response = stream?.use { it.readAtMost(MAX_SOAP_RESPONSE_BYTES) }.orEmpty()
             if (code !in 200..299) {
                 val fault = Regex("<errorDescription>(.*?)</errorDescription>", RegexOption.DOT_MATCHES_ALL)
                     .find(response)?.groupValues?.get(1)?.let(::xmlUnescape)
@@ -136,6 +140,20 @@ class DlnaSoapClient(
             connection.disconnect()
         }
     }
+}
+
+private const val MAX_SOAP_RESPONSE_BYTES = 256 * 1024
+
+private fun InputStream.readAtMost(limit: Int): String {
+    val out = ByteArrayOutputStream()
+    val buffer = ByteArray(8 * 1024)
+    while (true) {
+        val count = read(buffer)
+        if (count < 0) break
+        check(out.size() + count <= limit) { "The TV sent an oversized response" }
+        out.write(buffer, 0, count)
+    }
+    return out.toString("UTF-8")
 }
 
 internal data class DlnaSubtitleFormat(
