@@ -234,6 +234,8 @@ data class PlaybackState(
     val audioEffectsSupported: Boolean = true,
     val audioBoostApplied: Boolean = true,
     val repeatMode: RepeatMode = RepeatMode.OFF,
+    /** Counts the pauses made by [com.rcplayer.app.core.contracts.PlaybackEngine.setPauseAtEndOfItem]. */
+    val itemEndPauses: Int = 0,
     val audioBoostDb: Int = 0,
     val abLoopStartMs: Long? = null,
     val abLoopEndMs: Long? = null,

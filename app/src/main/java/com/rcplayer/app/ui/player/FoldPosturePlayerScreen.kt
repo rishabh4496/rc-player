@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -163,7 +164,11 @@ internal fun FoldPosturePlayerScreen(
                         QueueHeading("Playlist", state.queue.items.size, Modifier.weight(1f))
                         Action(Icons.Default.Close, "Close playlist", viewModel::toggleQueueDrawer)
                     }
-                    LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 8.dp)) {
+                    LazyColumn(
+                        Modifier.weight(1f),
+                        state = rememberLazyListState(state.queue.currentIndex.coerceAtLeast(0)),
+                        contentPadding = PaddingValues(bottom = 8.dp),
+                    ) {
                         queueRows(state, viewModel, upcomingFirst = false)
                     }
                 }

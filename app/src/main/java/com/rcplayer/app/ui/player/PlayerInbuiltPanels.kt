@@ -69,17 +69,10 @@ internal fun PanelFrame(
             .rcOverlaySurface(shape, backing = 0.84f)
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Vertical + WindowInsetsSides.End))
             .focusGroup()
-            // Keep touches in blank panel space from hitting the video underneath.
-            .pointerInput(Unit) {
-                awaitEachGesture {
-                    awaitFirstDown(requireUnconsumed = false).consume()
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        event.changes.forEach { it.consume() }
-                        if (event.changes.none { it.pressed }) break
-                    }
-                }
-            },
+            // Keeps touches on blank panel space from reaching the video underneath. An empty handler
+            // is enough because the panel lies over the video as a sibling. It must not consume
+            // anything: a consumed finger movement cancels the scrolling and sliders inside.
+            .pointerInput(Unit) {},
         verticalAlignment = Alignment.CenterVertically,
     ) {
         // Subtle vertical grabber pill cues swipe-right dismiss on floating glass panels.

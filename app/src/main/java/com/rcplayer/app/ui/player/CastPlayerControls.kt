@@ -1,6 +1,8 @@
 package com.rcplayer.app.ui.player
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -162,15 +164,18 @@ internal fun CastDevicePickerDialog(
                 state.devices.isEmpty() && state.hasScanned -> Text("No compatible TVs found. Make sure the TV and phone are on the same network.", color = palette.textMuted, fontSize = 13.sp)
                 else -> Text("Choose a DLNA / UPnP TV on your network.", color = palette.textMuted, fontSize = 13.sp)
             }
-            state.devices.forEach { renderer ->
-                RcOutlinedButton(
-                    onClick = { onSelect(renderer) },
-                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                    enabled = !state.isConnecting,
-                ) {
-                    Icon(Icons.Default.Cast, contentDescription = null, tint = palette.accent, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(10.dp))
-                    Text(renderer.name, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            // The TVs scroll on their own, so a long list never pushes Close and Scan off a landscape screen.
+            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+                state.devices.forEach { renderer ->
+                    RcOutlinedButton(
+                        onClick = { onSelect(renderer) },
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                        enabled = !state.isConnecting,
+                    ) {
+                        Icon(Icons.Default.Cast, contentDescription = null, tint = palette.accent, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(10.dp))
+                        Text(renderer.name, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                 }
             }
             state.errorMessage?.takeIf { state.devices.isNotEmpty() }?.let {

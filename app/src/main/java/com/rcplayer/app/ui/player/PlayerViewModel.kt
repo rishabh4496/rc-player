@@ -89,6 +89,9 @@ class PlayerViewModel(
     init {
         castController?.setPlaybackCompletionHandler(::advanceCastQueue)
         scope.launch {
+            state.map { it.sleepTimerEndOfVideo }.distinctUntilChanged().collect(playbackEngine::setPauseAtEndOfItem)
+        }
+        scope.launch {
             playbackEngine.stateFlow.collect { playback ->
                 val id = playback.currentItem?.id
                 val reason = playback.errorMessage
@@ -137,7 +140,7 @@ class PlayerViewModel(
                     playlistController.clearItemFailed(id)
                 }
                 val shouldFinishEndOfVideoTimer = state.value.sleepTimerEndOfVideo && (
-                    playback.currentItem?.id != state.value.playback.currentItem?.id ||
+                    playback.itemEndPauses != state.value.playback.itemEndPauses ||
                         playback.currentItem == null ||
                         (playback.durationMs > 0L && playback.positionMs >= playback.durationMs && !playback.isPlaying)
                     )
@@ -799,7 +802,6 @@ class PlayerViewModel(
     }
 
     fun setAiStrengthPercent(percent: Int) = setAiStrength(percent)
-    fun setPlayerPanelOpen(open: Boolean) = playbackEngine.setVideoEffectsBypassedByUi(open)
     fun setVividEnabled(enabled: Boolean) {
         scope.launch { settingsStore.setVividEnabled(enabled) }
     }

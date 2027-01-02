@@ -617,7 +617,6 @@ class RcPlaybackEngine(
     private val appContext = context.applicationContext
     private val totalRamMb = AiHardwareOptimizer.detectTotalRamMb(appContext)
     private val fastPassthroughActive = AtomicBoolean(false)
-    private val playerPanelBypassActive = AtomicBoolean(false)
     private val audioEffects = AudioEffectsController(appContext)
     private val audioDelayMs = AtomicInteger(0)
     private val subtitleDelayMs = AtomicInteger(0)
@@ -829,6 +828,12 @@ class RcPlaybackEngine(
                 }
                 publishPosition()
                 scheduleProgress()
+            }
+
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM) {
+                    state.update { it.copy(itemEndPauses = it.itemEndPauses + 1) }
+                }
             }
 
             override fun onTracksChanged(tracks: Tracks) {
@@ -1564,6 +1569,10 @@ class RcPlaybackEngine(
         updateEnhancementState(videoFormat != HdrFormat.SDR)
     }
 
+    override fun setPauseAtEndOfItem(enabled: Boolean) = runOnPlayerThread {
+        exoPlayer.pauseAtEndOfMediaItems = enabled
+    }
+
     override fun setRepeatMode(mode: RepeatMode) = runOnPlayerThread {
         exoPlayer.repeatMode = repeatModeToPlayerMode(mode)
         state.update { it.copy(repeatMode = mode) }
@@ -1829,10 +1838,6 @@ class RcPlaybackEngine(
         updateVideoEffects()
     }
 
-    override fun setVideoEffectsBypassedByUi(bypassed: Boolean) {
-        playerPanelBypassActive.set(bypassed)
-    }
-
     override fun setVideoEnhancements(
         vividEnabled: Boolean,
         sharpenEnabled: Boolean,
@@ -2022,7 +2027,7 @@ class RcPlaybackEngine(
             casSharpnessProvider = { sharpnessAmount.get().coerceAtLeast(0.45f) },
             onShaderPassMs = { shaderPassMs.set(it) },
             bypassProvider = {
-                fastPassthroughActive.get() || playerPanelBypassActive.get() ||
+                fastPassthroughActive.get() ||
                     enhancementPausedForSpeed(requestedSpeed, activeModel?.runtime)
             },
             playbackSpeedProvider = { advancingSpeed },
