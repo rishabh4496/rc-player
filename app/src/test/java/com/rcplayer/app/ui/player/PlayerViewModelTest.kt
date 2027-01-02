@@ -101,6 +101,8 @@ class PlayerViewModelTest {
         var appliedSubtitleDelayMs: Int? = null
         var appliedHdrPreference: HdrModePreference? = null
         var stopPlaybackCalls = 0
+        var holdsAtItemEnd = false
+        override fun setPauseAtEndOfItem(enabled: Boolean) { holdsAtItemEnd = enabled }
         private fun update(change: PlaybackState.() -> PlaybackState) {
             stateFlow.value = stateFlow.value.change()
             positionMsFlow.value = stateFlow.value.positionMs
@@ -640,17 +642,33 @@ class PlayerViewModelTest {
         assertTrue(vm.uiState.value.backgroundAudioEnabled)
     }
 
-    @Test fun endOfVideoSleepTimerPausesWhenPlaybackChangesItem() = runTest {
+    @Test fun endOfVideoSleepTimerHoldsTheVideoAtItsEnd() = runTest {
         engine.stateFlow.value = engine.stateFlow.value.copy(isPlaying = true)
         val vm = player()
         vm.setSleepTimerEndOfVideo()
+        runCurrent()
         assertTrue(vm.uiState.value.sleepTimerEndOfVideo)
+        assertTrue(engine.holdsAtItemEnd)
+
+        engine.stateFlow.value = engine.stateFlow.value.copy(isPlaying = false, itemEndPauses = 1)
+        runCurrent()
+
+        assertFalse(vm.uiState.value.sleepTimerEndOfVideo)
+        assertFalse(engine.holdsAtItemEnd)
+    }
+
+    @Test fun endOfVideoSleepTimerStaysArmedWhenTheViewerSkipsToAnotherVideo() = runTest {
+        engine.stateFlow.value = engine.stateFlow.value.copy(isPlaying = true)
+        val vm = player()
+        vm.setSleepTimerEndOfVideo()
+        runCurrent()
 
         engine.stateFlow.value = PlaybackState(videos[1], isPlaying = true, durationMs = 10_000)
         runCurrent()
 
-        assertFalse(vm.uiState.value.sleepTimerEndOfVideo)
-        assertFalse(engine.stateFlow.value.isPlaying)
+        assertTrue(vm.uiState.value.sleepTimerEndOfVideo)
+        assertTrue(engine.stateFlow.value.isPlaying)
+        assertTrue(engine.holdsAtItemEnd)
     }
 
     @Test fun decoderModeUpdatesEngineAndPersistsSetting() = runTest {

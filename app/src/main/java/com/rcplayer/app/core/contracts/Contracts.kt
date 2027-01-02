@@ -168,12 +168,13 @@ interface PlaybackEngine {
     /** The real-time shader that takes over when the selected neural model cannot keep up with playback. */
     fun setAiLiveStandIn(model: AiModelSpec?, shaderSource: String?) {}
     fun setVideoEnhancements(vividEnabled: Boolean, sharpenEnabled: Boolean, sharpnessPercent: Int, upscaleEnabled: Boolean) {}
-    fun setVideoEffectsBypassedByUi(bypassed: Boolean) {}
     fun setComparisonDivider(position: Float) {}
     fun setComparisonMode(mode: ComparisonMode) {}
     fun setComparisonDividerY(position: Float) {}
     fun setComparisonScrollVertical(vertical: Boolean) {}
     fun setRepeatMode(mode: RepeatMode) {}
+    /** Holds playback at the end of the current video instead of moving to the next or repeating. */
+    fun setPauseAtEndOfItem(enabled: Boolean) {}
     fun setAudioBoostDb(db: Int) {}
     fun setAbLoop(startMs: Long?, endMs: Long?) {}
     fun loadExternalSubtitle(uri: String, mimeType: String? = null) {}

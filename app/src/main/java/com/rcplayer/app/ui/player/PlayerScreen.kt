@@ -68,6 +68,8 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -224,9 +226,6 @@ fun PlayerScreen(
     }
     val closePicker = { picker = null }
     val inPip = rememberInPictureInPicture()
-    LaunchedEffect(picker != null, inPip) {
-        viewModel.setPlayerPanelOpen(picker != null && !inPip)
-    }
     // The brightness swipe overrides this window only while the player is showing.
     val playerWindow = LocalActivity.current?.window
     DisposableEffect(playerWindow) {
@@ -235,9 +234,6 @@ fun PlayerScreen(
         }
         viewModel.sessionBrightness.value?.let(::applyBrightness)
         onDispose { applyBrightness(android.view.WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE) }
-    }
-    DisposableEffect(viewModel) {
-        onDispose { viewModel.setPlayerPanelOpen(false) }
     }
     val panel: @Composable (Picker, Modifier) -> Unit = { selected, panelModifier ->
         LivePanel(selected, state, viewModel, onOpenSettingsLab, onPickExternalSubtitle, onPickLocalSubtitleFolder,
@@ -549,7 +545,11 @@ fun PlayerScreen(
                     Text("Playlist", Modifier.weight(1f), p.textPrimary, fontWeight = FontWeight.Bold)
                     Action(Icons.Default.Close, "Close playlist", viewModel::toggleQueueDrawer)
                 }
-                LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 8.dp)) {
+                LazyColumn(
+                    Modifier.weight(1f),
+                    state = rememberLazyListState(state.queue.currentIndex.coerceAtLeast(0)),
+                    contentPadding = PaddingValues(bottom = 8.dp),
+                ) {
                     queueRows(state, viewModel, upcomingFirst = false)
                 }
             }
@@ -840,7 +840,12 @@ internal fun PlayerVideoSurface(
         )
         if (state.playback.comparisonMode != ComparisonMode.OFF && !locked) {
             ComparisonOverlay(
-                state.playback, vm, panelOpen, scrollVertical, Modifier.matchParentSize(),
+                // Only the landscape panel covers the picture; elsewhere it sits below or beside it.
+                state.playback, vm, panelOpen && wide, scrollVertical, Modifier.matchParentSize(),
+                // What the enhanced quadrant is running: the stand-in shader, else the chosen model.
+                enhancedName = state.playback.aiStandInName
+                    ?: state.installedAiModels.firstOrNull { it.spec.id == state.playback.activeAiModelId }?.spec?.shortName
+                    ?: "Current",
                 topInset = comparisonTopInset,
                 bottomInset = comparisonBottomInset,
             )
@@ -880,6 +885,7 @@ private fun ComparisonOverlay(
     panelOpen: Boolean,
     scrollVertical: Boolean,
     modifier: Modifier = Modifier,
+    enhancedName: String,
     // Player chrome over the picture: the header above, the transport or comparison strip below.
     topInset: androidx.compose.ui.unit.Dp = 0.dp,
     bottomInset: androidx.compose.ui.unit.Dp = 0.dp,
@@ -934,7 +940,7 @@ private fun ComparisonOverlay(
             }
             ComparisonMode.SIDE_BY_SIDE -> {
                 ComparisonLabel("ORIGINAL", Modifier.align(Alignment.TopStart).padding(start = 10.dp, top = labelTop))
-                ComparisonLabel("ENHANCED", Modifier.align(Alignment.TopEnd).padding(end = 10.dp, top = labelTop))
+                ComparisonLabel("ENHANCED", Modifier.align(Alignment.TopEnd).padding(end = panelWidth + 10.dp, top = labelTop))
                 ComparisonBand(topInset, bandHeight) {
                     Box(Modifier.align(Alignment.Center).width(1.dp).fillMaxHeight(.8f).background(Color.White.copy(alpha = .45f)))
                 }
@@ -974,7 +980,7 @@ private fun ComparisonOverlay(
                     }
                 }
                 ComparisonLabel("ORIGINAL", Modifier.align(Alignment.TopStart).padding(start = 10.dp, top = labelTop))
-                ComparisonLabel("ENHANCED", Modifier.align(Alignment.TopEnd).padding(end = 10.dp, top = labelTop))
+                ComparisonLabel("ENHANCED", Modifier.align(Alignment.TopEnd).padding(end = panelWidth + 10.dp, top = labelTop))
             }
             ComparisonMode.QUAD_VIEW -> {
                 ComparisonBand(topInset, bandHeight) {
@@ -1001,15 +1007,11 @@ private fun ComparisonOverlay(
                         contentAlignment = Alignment.Center,
                     ) { ComparisonHandle() }
                 }
-                val labels = playback.quadVariantLabels.toMutableList().also { labels ->
-                    playback.activeAiModelId?.let { model ->
-                        if (labels.size > 3) labels[3] = model
-                    }
-                }
+                val labels = playback.quadVariantLabels
                 ComparisonLabel(labels.getOrElse(0) { "Original" }, Modifier.align(Alignment.TopStart).padding(start = 16.dp, top = labelTop))
-                ComparisonLabel(labels.getOrElse(1) { "CAS Detail" }, Modifier.align(Alignment.TopEnd).padding(end = 16.dp, top = labelTop))
+                ComparisonLabel(labels.getOrElse(1) { "CAS Detail" }, Modifier.align(Alignment.TopEnd).padding(end = panelWidth + 16.dp, top = labelTop))
                 ComparisonLabel(labels.getOrElse(2) { "Vivid+Detail" }, Modifier.align(Alignment.BottomStart).padding(start = 16.dp, bottom = quadBottomPadding))
-                ComparisonLabel(labels.getOrElse(3) { "AI Model" }, Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = quadBottomPadding))
+                ComparisonLabel(enhancedName, Modifier.align(Alignment.BottomEnd).padding(end = panelWidth + 16.dp, bottom = quadBottomPadding))
             }
         }
     }
@@ -2092,10 +2094,14 @@ private fun LivePanel(
                     "Playback" -> picker in setOf(Picker.SPEED, Picker.DECODER, Picker.SLEEP, Picker.LOOP, Picker.STATS)
                     else -> picker == destination
                 }
+                // The strip is wider than the panel, so the open tab has to scroll itself into view.
+                val intoView = remember { BringIntoViewRequester() }
+                LaunchedEffect(selected) { if (selected) intoView.bringIntoView() }
                 FilterChip(
                     selected = selected,
                     onClick = { pick(destination) },
                     label = { Text(label) },
+                    modifier = Modifier.bringIntoViewRequester(intoView),
                 )
             }
         }
@@ -2649,7 +2655,7 @@ private fun DelaySyncRow(delayMs: Int, onMinus: () -> Unit, onReset: () -> Unit,
             Text("-50ms", fontSize = 11.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
         }
         OutlinedButton(onClick = onReset, modifier = Modifier.weight(1.35f), contentPadding = PaddingValues(horizontal = 2.dp)) {
-            Text(if (delayMs == 0) "0ms (Reset)" else "${delayMs}ms (Reset)", fontSize = 11.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+            Text("Reset", fontSize = 11.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
         }
         OutlinedButton(onClick = onPlus, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 4.dp)) {
             Text("+50ms", fontSize = 11.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
