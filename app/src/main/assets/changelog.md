@@ -5,6 +5,31 @@ section as the release notes. Format: "## <version> (<yyyy-mm-dd>)", then "### <
 groups of "- " points. Newest first.
 -->
 
+## 0.7.1 (2027-01-02)
+
+### Faster
+- The app starts sooner. Security code that only SFTP needs is now loaded on your first SFTP connection instead of at every launch.
+
+### Fixed
+- With large system text, the portrait player no longer draws the timeline over the badges, and tool names are shown in full.
+- On very narrow screens the player controls sit below the video, and "Up next" scrolls.
+- The Liquid Glass tab bar keeps all four tabs on screen.
+- Tab names and the Continue Watching card are no longer cut off.
+- A playback error is no longer covered by the status badges.
+- The search button opens the keyboard.
+- Rotating the screen keeps open Settings pickers, dialogs and typed subtitle text.
+- Settings opened from the player goes back to the tab you started on.
+- The keyboard no longer covers text fields in Settings.
+- The app no longer flashes the default theme while it opens.
+- A dismissed casting error stays dismissed, and the audio and subtitle panels say which choices cannot change the TV.
+- Subtitle search says when nothing was found and shows which subtitle is downloading.
+- Date and length groups follow the sort direction.
+- A folder that becomes empty closes by itself.
+- Keyboard and controller speed keys reach 3x and 4x.
+- A pinned shared folder stays pinned correctly after the share changes.
+- Local sharing restarts when the Wi-Fi address changes.
+- If an in-app update fails to start installing, a later install from elsewhere no longer opens the app by itself.
+
 ## 0.7.0 (2027-01-02)
 
 ### New
