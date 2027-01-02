@@ -312,6 +312,7 @@ private class NcnnSuperResolutionProgram(
                     if (bypassing) {
                         requestInferenceCancellation(inFlightFrameTimeUs)
                     } else if (
+                        inFlightFrameTimeUs != cancelRequestedFrameTimeUs.get() &&
                         shouldAbortStaleNcnnInference(inferenceAgeUs, recentFramePeriodUs, !warmedUp.get())
                     ) {
                         requestInferenceCancellation(inFlightFrameTimeUs)
@@ -329,7 +330,10 @@ private class NcnnSuperResolutionProgram(
                         val resultAgeUs = presentationTimeUs - result.frameTimeUs
                         val isCurrentGeneration = result.effectGeneration == effectGeneration.get()
                         // The warm-up frame is shown if it is fresh, but never counts against the model.
-                        val resultIsLate = resultAgeUs > maxAcceptAgeUs && !result.isWarmUp
+                        // Nor does one that was cancelled or finished while enhancement was paused, such
+                        // as during a hold for 2x: its age says nothing about the model's speed.
+                        val resultIsLate = resultAgeUs > maxAcceptAgeUs && !result.isWarmUp &&
+                            !bypassing && result.frameTimeUs != cancelRequestedFrameTimeUs.get()
                         val shouldPauseForSlowInference = slowResultTracker.onResult(
                             isCurrentGeneration = isCurrentGeneration,
                             wasLate = resultIsLate,

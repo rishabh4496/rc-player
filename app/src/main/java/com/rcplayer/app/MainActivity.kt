@@ -377,7 +377,8 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun RefreshRateEffect(active: Boolean) {
         val fpsFlow = remember(container) {
-            container.playbackEngine.stateFlow.map { it.mediaStats.frameRate }.distinctUntilChanged()
+            // At 2x a 30 fps video puts 60 frames a second on screen.
+            container.playbackEngine.stateFlow.map { it.mediaStats.frameRate * it.speed }.distinctUntilChanged()
         }
         val fps by fpsFlow.collectAsStateWithLifecycle(initialValue = 0f)
         val displayId = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) display?.displayId else null
