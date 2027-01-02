@@ -16,6 +16,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 @OptIn(UnstableApi::class)
 class RcMediaSessionService : MediaSessionService() {
@@ -26,6 +29,7 @@ class RcMediaSessionService : MediaSessionService() {
 
     override fun onCreate() {
         super.onCreate()
+        backgroundAudioEnabled = container.playerViewModel.uiState.value.backgroundAudioEnabled
         serviceScope.launch {
             container.settingsStore.settingsFlow.collect { settings ->
                 backgroundAudioEnabled = settings.backgroundAudioEnabled
@@ -51,12 +55,41 @@ class RcMediaSessionService : MediaSessionService() {
             openPlayerIntent,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        mediaSession = MediaSession.Builder(this, container.playbackEngine.exoPlayer)
+        val localPlayer = container.playbackEngine.exoPlayer
+        mediaSession = MediaSession.Builder(this, localPlayer)
             .setSessionActivity(sessionActivity)
+            .setPeriodicPositionUpdateEnabled(true)
             .build()
             // Registered here because no controller connects to do it; without this Media3 never
             // shows the playback notification that keeps the service in the foreground.
             .also(::addSession)
+        serviceScope.launch(Dispatchers.Main.immediate) {
+            var wasCasting = false
+            container.dlnaCastController.state
+                .map { it.isCasting to it.isPlaying }
+                .distinctUntilChanged()
+                .collect { (isCasting, _) ->
+                    val session = mediaSession ?: return@collect
+                    if (isCasting) {
+                        val playerViewModel = container.playerViewModel
+                        session.setPlayer(
+                            CastAwareMediaSessionPlayer(
+                                player = localPlayer,
+                                castStateProvider = { container.dlnaCastController.state.value },
+                                toggleCastPlayback = playerViewModel::togglePlayPause,
+                                seekCastTo = playerViewModel::seekTo,
+                                nextCastItem = playerViewModel::playNext,
+                                previousCastItem = playerViewModel::playPrevious,
+                                stopCastPlayback = playerViewModel::stopPlayback,
+                            ),
+                        )
+                    } else {
+                        if (session.player !== localPlayer) session.setPlayer(localPlayer)
+                        if (wasCasting && !backgroundAudioEnabled && !localPlayer.playWhenReady) stopSelf()
+                    }
+                    wasCasting = isCasting
+                }
+        }
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
@@ -64,10 +97,12 @@ class RcMediaSessionService : MediaSessionService() {
     override fun onTaskRemoved(rootIntent: Intent?) {
         // Read intent to play before Media3's default handling can pause: a rebuffering stream
         // is not "playing" but the listener has not stopped it.
-        val wantsToPlay = container.playbackEngine.exoPlayer.playWhenReady
-        super.onTaskRemoved(rootIntent)
-        if (!shouldKeepServiceAlive(wantsToPlay, backgroundAudioEnabled)) {
-            container.playbackEngine.stopPlayback()
+        val castActive = container.dlnaCastController.state.value.let { it.isCasting || it.isConnecting }
+        val wantsToPlay = castActive || container.playbackEngine.exoPlayer.playWhenReady
+        if (!castActive) super.onTaskRemoved(rootIntent)
+        if (!castActive && !shouldKeepServiceAlive(wantsToPlay, backgroundAudioEnabled)) {
+            // Through the container, so the resume position is saved on the way out.
+            container.stopPlayback()
             stopSelf()
         }
     }
@@ -98,11 +133,14 @@ class RcMediaSessionService : MediaSessionService() {
         fun stopIfIdle(context: Context) {
             runCatching {
                 val application = context.applicationContext as RcPlayerApplication
-                if (!application.container.playbackEngine.stateFlow.value.isPlaying) {
+                val castActive = application.container.dlnaCastController.state.value.let { it.isCasting || it.isConnecting }
+                if (shouldStopServiceIfIdle(application.container.playbackEngine.stateFlow.value.isPlaying, castActive)) {
                     context.stopService(Intent(context, RcMediaSessionService::class.java))
                 }
             }
         }
+
+        fun shouldStopServiceIfIdle(isPlaying: Boolean, isCastingOrConnecting: Boolean): Boolean = !isPlaying && !isCastingOrConnecting
 
         fun shouldKeepServiceAlive(isPlaying: Boolean, backgroundAudioEnabled: Boolean): Boolean =
             isPlaying && backgroundAudioEnabled

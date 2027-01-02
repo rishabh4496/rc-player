@@ -39,6 +39,14 @@ class TmdbLibraryMetadataTest {
             TmdbSearchTitle("the expanse", 2015, TmdbMediaType.TV, season = 2, episode = 3),
             TmdbTitleParser.parse("The.Expanse.2015.S02E03.1080p.mkv"),
         )
+        assertEquals(
+            TmdbSearchTitle("show name", null, TmdbMediaType.TV, season = 1, episode = 5),
+            TmdbTitleParser.parse("Show.Name.S01E05.Back.to.1999.720p.mkv"),
+        )
+        assertEquals(
+            TmdbSearchTitle("Mr Robot", null, TmdbMediaType.MOVIE),
+            TmdbTitleParser.parse("Mr.Robot"),
+        )
     }
 
     @Test
@@ -139,6 +147,41 @@ class TmdbLibraryMetadataTest {
     }
 
     @Test
+    fun restoringHiddenArtworkLooksTheTitleUpAgain() = runTest {
+        val cacheDir = Files.createTempDirectory("tmdb-restore-").toFile()
+        FakeTmdbServer("""{"results":[{"id":27205,"title":"Inception","release_date":"2010-07-15","overview":"A thief enters dreams.","poster_path":"/poster.jpg","vote_average":8.4,"genre_ids":[878,28]}]}""").use { server ->
+            val title = TmdbSearchTitle("Inception", 2010, TmdbMediaType.MOVIE)
+            val client = TmdbApiClient({ "test-key" }, TmdbDiskCache(cacheDir), server.baseUrl, 0)
+
+            assertEquals("Inception", client.lookup(title)?.title)
+            client.clearMatch(title)
+            assertEquals(1, client.hiddenMatchCount())
+            assertNull(client.lookup(title))
+            assertEquals(1, client.restoreHiddenMatches())
+            assertEquals(0, client.hiddenMatchCount())
+            assertEquals("Inception", client.lookup(title)?.title)
+            assertEquals(2, server.requests.size)
+        }
+        cacheDir.deleteRecursively()
+    }
+
+    @Test
+    fun restoringHiddenArtworkKeepsPlainNoMatchResultsCached() = runTest {
+        val cacheDir = Files.createTempDirectory("tmdb-restore-miss-").toFile()
+        FakeTmdbServer("""{"results":[]}""").use { server ->
+            val title = TmdbSearchTitle("unknown title", null, TmdbMediaType.MOVIE)
+            val client = TmdbApiClient({ "test-key" }, TmdbDiskCache(cacheDir), server.baseUrl, 0)
+
+            assertNull(client.lookup(title))
+            assertEquals(0, client.hiddenMatchCount())
+            assertEquals(0, client.restoreHiddenMatches())
+            assertNull(client.lookup(title))
+            assertEquals(1, server.requests.size)
+        }
+        cacheDir.deleteRecursively()
+    }
+
+    @Test
     fun sendsOnlyTheCleanedTitleAndYearAsSearchFields() = runTest {
         val cacheDir = Files.createTempDirectory("tmdb-query-").toFile()
         FakeTmdbServer("""{"results":[]}""").use { server ->
@@ -154,9 +197,64 @@ class TmdbLibraryMetadataTest {
         }
         cacheDir.deleteRecursively()
     }
+
+    @Test
+    fun writeIfNotHiddenPreservesHiddenEntry() {
+        val cacheDir = Files.createTempDirectory("tmdb-hidden-race-").toFile()
+        try {
+            val cache = TmdbDiskCache(cacheDir)
+            val title = TmdbSearchTitle("Inception", 2010, TmdbMediaType.MOVIE)
+            val metadata = TmdbMetadata(27205, TmdbMediaType.MOVIE, "Inception", 2010, "", emptyList(), 8.4, "/p.jpg")
+
+            cache.clearMatch(title)
+            assertFalse(cache.writeIfNotHidden(title, metadata))
+            assertEquals(1, cache.hiddenMatchCount())
+            assertNull(cache.read(title)?.metadata)
+        } finally {
+            cacheDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun stopsCallingTmdbAfterAuthRejectionForSameKey() = runTest {
+        val cacheDir = Files.createTempDirectory("tmdb-auth-").toFile()
+        try {
+            FakeTmdbServer("""{"status_message":"Invalid API key"}""", statusLine = "401 Unauthorized").use { server ->
+                val client = TmdbApiClient({ "bad-key" }, TmdbDiskCache(cacheDir), server.baseUrl, 0)
+                assertNull(client.lookup(TmdbSearchTitle("Alpha", null, TmdbMediaType.MOVIE)))
+                assertNull(client.lookup(TmdbSearchTitle("Beta", null, TmdbMediaType.MOVIE)))
+                assertEquals(1, server.requests.size)
+            }
+        } finally {
+            cacheDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun backsOffAfterRateLimitResponse() = runTest {
+        val cacheDir = Files.createTempDirectory("tmdb-429-").toFile()
+        try {
+            FakeTmdbServer(
+                """{"status_message":"Rate limit"}""",
+                statusLine = "429 Too Many Requests",
+                extraHeaders = "Retry-After: 60\r\n",
+            ).use { server ->
+                val client = TmdbApiClient({ "rate-key" }, TmdbDiskCache(cacheDir), server.baseUrl, 0)
+                assertNull(client.lookup(TmdbSearchTitle("Alpha", null, TmdbMediaType.MOVIE)))
+                assertNull(client.lookup(TmdbSearchTitle("Beta", null, TmdbMediaType.MOVIE)))
+                assertEquals(1, server.requests.size)
+            }
+        } finally {
+            cacheDir.deleteRecursively()
+        }
+    }
 }
 
-private class FakeTmdbServer(private val body: String) : AutoCloseable {
+private class FakeTmdbServer(
+    private val body: String,
+    private val statusLine: String = "200 OK",
+    private val extraHeaders: String = "",
+) : AutoCloseable {
     private val server = ServerSocket(0)
     val requests = CopyOnWriteArrayList<String>()
     val baseUrl = "http://127.0.0.1:${server.localPort}/3"
@@ -176,7 +274,7 @@ private class FakeTmdbServer(private val body: String) : AutoCloseable {
         while (reader.readLine()?.isNotEmpty() == true) Unit
         val bytes = body.toByteArray(Charsets.UTF_8)
         socket.getOutputStream().apply {
-            write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n".toByteArray())
+            write("HTTP/1.1 $statusLine\r\nContent-Type: application/json\r\nContent-Length: ${bytes.size}\r\n${extraHeaders}Connection: close\r\n\r\n".toByteArray())
             write(bytes)
             flush()
         }

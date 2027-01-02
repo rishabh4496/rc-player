@@ -40,7 +40,7 @@ internal fun wsdProbe(): ByteArray = envelope(
 internal data class WsdDevice(val endpoint: String, val addresses: List<String>)
 
 private fun parseWsdXml(xml: String) = runCatching {
-    if ("<!DOCTYPE" in xml) return@runCatching null
+    if (xml.contains("<!DOCTYPE", ignoreCase = true)) return@runCatching null
     val factory = DocumentBuilderFactory.newInstance().apply {
         isNamespaceAware = true
     }

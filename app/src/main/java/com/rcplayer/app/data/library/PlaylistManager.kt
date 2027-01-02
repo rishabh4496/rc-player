@@ -13,6 +13,10 @@ class PlaylistManager(
     private val queue = MutableStateFlow(PlaybackQueue())
     override val queueFlow = queue.asStateFlow()
 
+    /** Counts whole-queue replacements, as opposed to entries being added or removed. */
+    @Volatile var replacements = 0
+        private set
+
     private fun updateAndNotify(transform: (PlaybackQueue) -> PlaybackQueue): Pair<PlaybackQueue, VideoItem?> {
         val next: VideoItem?
         val updated: PlaybackQueue
@@ -28,7 +32,10 @@ class PlaylistManager(
     override fun setQueue(items: List<VideoItem>, startIndex: Int) {
         val snapshot = items.toList()
         val index = if (snapshot.isEmpty()) -1 else startIndex.coerceIn(snapshot.indices)
-        updateAndNotify { PlaybackQueue(snapshot, index) }
+        updateAndNotify {
+            replacements++
+            PlaybackQueue(snapshot, index)
+        }
     }
 
     override fun enqueue(item: VideoItem) {

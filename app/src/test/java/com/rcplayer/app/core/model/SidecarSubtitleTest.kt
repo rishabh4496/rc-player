@@ -22,6 +22,12 @@ class SidecarSubtitleTest {
     }
 
     @Test
+    fun recognizesPgsSidecars() {
+        assertEquals(true, isSubtitleFile("Movie.en.SUP"))
+        assertEquals("Movie.sup", findSidecar("Movie.mkv", listOf("Movie.sup")))
+    }
+
+    @Test
     fun ignoresOtherVideosAndOtherFiles() {
         val names = listOf("Movie 2.srt", "Movie.Part.Two.Extended.srt", "Movie.nfo", "Movie.mp4")
         assertNull(findSidecar("Movie.mp4", names))

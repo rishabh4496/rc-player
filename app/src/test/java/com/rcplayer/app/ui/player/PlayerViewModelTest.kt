@@ -208,6 +208,18 @@ class PlayerViewModelTest {
         }
     }
 
+    @Test fun switchingVideosWhileCastingDoesNotCarryOverPreviousPosition() = runTest {
+        whileCasting { vm, tv ->
+            engine.stateFlow.value = PlaybackState(videos[1], isPlaying = false, positionMs = 42_000L, durationMs = 60_000L)
+            runCurrent()
+
+            awaitTrue("the second video on the TV") { tv.uris.size == 2 && !vm.castState.value.isConnecting }
+            assertEquals("2", vm.castState.value.itemId)
+            assertEquals(0L, vm.castState.value.positionMs)
+            assertTrue(tv.seekTargets.isEmpty())
+        }
+    }
+
     @Test fun playbackStartedOnThePhoneWhileCastingIsPaused() = runTest {
         whileCasting { _, tv ->
             engine.stateFlow.value = engine.stateFlow.value.copy(isPlaying = true)
@@ -592,8 +604,10 @@ class PlayerViewModelTest {
         vm.setRepeatMode(RepeatMode.ALL)
         vm.setAudioBoostDb(20)
         engine.stateFlow.value = engine.stateFlow.value.copy(positionMs = 1_500)
+        engine.positionMsFlow.value = 1_500
         vm.setAbLoopStart()
         engine.stateFlow.value = engine.stateFlow.value.copy(positionMs = 4_500)
+        engine.positionMsFlow.value = 4_500
         vm.setAbLoopEnd()
         runCurrent()
 
@@ -659,6 +673,8 @@ class PlayerViewModelTest {
         assertEquals(EqPreset.CINEMA, memorySettings.settingsFlow.value.eqPreset)
 
         vm.setEqBand(2, 725)
+        // Slider changes are saved once they settle.
+        advanceTimeBy(300)
         runCurrent()
         val expectedBands = listOf(350, 150, 600, 200, 300)
         assertEquals(EqPreset.CUSTOM to expectedBands, engine.appliedEq)
@@ -741,6 +757,46 @@ class PlayerViewModelTest {
         cachedFile.delete()
     }
 
+    @Test fun onlineSubtitleResultsAreClearedWhenThePlaylistChangesVideo() = runTest {
+        val candidate = OnlineSubtitleCandidate("s1", "Movie English", "en", "srt", "https://example.test/sub.srt", "Fixture")
+        val service = object : OnlineSubtitleSearchService {
+            override suspend fun search(query: String, language: String) = Result.success(listOf(candidate))
+            override suspend fun downloadToCache(candidate: OnlineSubtitleCandidate) = Result.failure<File>(error("unused"))
+        }
+        val vm = PlayerViewModel(engine, playlist, frames, store, backgroundScope, onlineSubtitleService = service)
+        runCurrent()
+
+        vm.searchOnlineSubtitles("First movie")
+        runCurrent()
+        assertEquals(listOf(candidate), vm.uiState.value.onlineSubtitles)
+
+        engine.stateFlow.value = PlaybackState(videos[1])
+        runCurrent()
+        assertTrue(vm.uiState.value.onlineSubtitles.isEmpty())
+        assertNull(vm.uiState.value.subtitleSearchError)
+        assertFalse(vm.uiState.value.isSearchingSubtitles)
+    }
+
+    @Test fun localSidecarsAreResolvedForEachLocalPlaylistItem() = runTest {
+        val vm = PlayerViewModel(
+            engine,
+            playlist,
+            frames,
+            store,
+            backgroundScope,
+            localSubtitleSidecarProvider = { item -> "content://sidecars/${item.id}.srt" },
+        )
+        runCurrent()
+
+        engine.stateFlow.value = PlaybackState(videos[1])
+        runCurrent()
+        assertEquals("content://sidecars/2.srt", engine.externalSubtitleUri)
+
+        engine.stateFlow.value = PlaybackState(videos[2])
+        runCurrent()
+        assertEquals("content://sidecars/3.srt", engine.externalSubtitleUri)
+    }
+
     @Test fun stopPlaybackStopsEngineClearsScrubAndSpeedBoost() = runTest {
         val vm = player()
         engine.playPause()
@@ -767,5 +823,90 @@ class PlayerViewModelTest {
         runCurrent()
 
         assertEquals(7_500L, vm.uiState.value.scrubPositionMs)
+        assertEquals(7_500L, vm.uiState.value.scrubOriginMs)
+
+        vm.updateScrub(9_000L)
+        runCurrent()
+        assertEquals(7_500L, vm.uiState.value.scrubOriginMs)
+        assertEquals(9_000L, vm.uiState.value.scrubPositionMs)
+
+        vm.finishScrub(9_000L)
+        runCurrent()
+        assertNull(vm.uiState.value.scrubOriginMs)
+    }
+
+    @Test fun comparisonScrollVerticalIsExposedOnUiState() = runTest {
+        val vm = player()
+        assertFalse(vm.uiState.value.comparisonScrollVertical)
+
+        vm.toggleComparisonScrollAxis()
+        runCurrent()
+        assertTrue(vm.uiState.value.comparisonScrollVertical)
+
+        vm.toggleComparisonScrollAxis()
+        runCurrent()
+        assertFalse(vm.uiState.value.comparisonScrollVertical)
+    }
+
+    @Test fun disablingSubtitlesPreventsInFlightSidecarFromReEnablingThem() = runTest {
+        val sidecarReady = kotlinx.coroutines.CompletableDeferred<String?>()
+        val vm = PlayerViewModel(
+            engine,
+            playlist,
+            frames,
+            store,
+            backgroundScope,
+            localSubtitleSidecarProvider = { sidecarReady.await() },
+        )
+        runCurrent()
+
+        engine.stateFlow.value = PlaybackState(videos[1])
+        runCurrent()
+        vm.selectSubtitleTrack(null)
+        sidecarReady.complete("content://sidecars/2.srt")
+        runCurrent()
+
+        assertNull(engine.externalSubtitleUri)
+    }
+
+    @Test fun selectingEmbeddedSubtitlePreventsInFlightSidecarFromOverwritingIt() = runTest {
+        val sidecarReady = kotlinx.coroutines.CompletableDeferred<String?>()
+        val vm = PlayerViewModel(
+            engine,
+            playlist,
+            frames,
+            store,
+            backgroundScope,
+            localSubtitleSidecarProvider = { sidecarReady.await() },
+        )
+        runCurrent()
+
+        engine.stateFlow.value = PlaybackState(videos[1])
+        runCurrent()
+        val embedded = TrackOption(0, 0, "English", "en", selected = true)
+        vm.selectSubtitleTrack(embedded)
+        sidecarReady.complete("content://sidecars/2.srt")
+        runCurrent()
+
+        assertNull(engine.externalSubtitleUri)
+        assertEquals(listOf(embedded), engine.stateFlow.value.subtitleTracks)
+    }
+
+    @Test fun previewAndCommitSubtitleStyleSeparateLiveUpdatesFromPersistence() = runTest {
+        val vm = player()
+
+        vm.previewSubtitleStyle(0xFF00FFFFL, 0.4f, false, 0.18f)
+        runCurrent()
+        assertEquals(0xFF00FFFFL, vm.uiState.value.subtitleStyle.textColorArgb)
+        assertEquals(0.4f, vm.uiState.value.subtitleStyle.backgroundOpacity, 0.001f)
+        assertEquals(0.18f, vm.uiState.value.subtitleStyle.bottomPaddingFraction, 0.001f)
+        assertNotEquals(0xFF00FFFFL, memorySettings.settingsFlow.value.subtitleTextColorArgb)
+
+        vm.commitSubtitleStyle()
+        runCurrent()
+        assertEquals(0xFF00FFFFL, memorySettings.settingsFlow.value.subtitleTextColorArgb)
+        assertEquals(0.4f, memorySettings.settingsFlow.value.subtitleBgOpacity, 0.001f)
+        assertFalse(memorySettings.settingsFlow.value.subtitleEdgeOutline)
+        assertEquals(0.18f, memorySettings.settingsFlow.value.subtitleVerticalOffsetFraction, 0.001f)
     }
 }

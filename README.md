@@ -20,14 +20,14 @@ Native Android video player built with **Kotlin**, **Jetpack Compose**, **Androi
   - **Sleep Timer, Repeat Mode, A-B Loop, Picture-in-Picture (`PiP`), and Media Stats (`i`).**
 - **Library Folder Tree View, Watched Badges & Next-Episode Auto-Detect:**
   - `Folders` / `List` toggle on Library, bottom watch-progress bars, green `✓` watched checkmarks, and automatic `S01E01 → S01E02` sequential episode queuing.
-- **6 Themes (Including Android 12+ Material You Dynamic) × 13 Layout Styles + Android TV D-Pad Support:**
-  - Live interactive preview before applying (`Glassmorphism`, `AMOLED Dark`, `Cyber HUD`, `Cinema Theater`, `Minimal Clean`, `Prismatic`, `Nebula Depth`, `Titanium`, `Analog Reel`, `Hologram`, `Thermal Wave`, `Monolith`, `Synthwave` × `Pulse`, `Aurora`, `Ember`, `OLED`, `Glacier`, `Dynamic`), Leanback TV banner + D-Pad focus rings, Predictive Back, and Dynamic Launcher Shortcuts.
+- **6 Themes (Including Android 12+ Material You Dynamic) × 10 Layout Styles + Android TV D-Pad Support:**
+  - Live interactive preview before applying (`Glassmorphism`, `Liquid Glass`, `Material 3`, `One UI`, `HyperOS`, `Cupertino`, `AMOLED Minimal`, `Cyber HUD`, `Cinema`, `Neumorphism` × `Pulse`, `Aurora`, `Ember`, `OLED`, `Glacier`, `Dynamic`), Leanback TV banner + D-Pad focus rings, Predictive Back, and Dynamic Launcher Shortcuts.
 - **All-in-One UI Style & Theme Studio (Live Interactive Preview Before Applying):**
-  - 13 distinct layout styles — **Glassmorphism**, **AMOLED Dark** (`#000000`), **Cyber HUD**, **Cinema Theater**, **Minimal Clean**, **Prismatic**, **Nebula Depth**, **Titanium**, **Analog Reel**, **Hologram**, **Thermal Wave**, **Monolith**, and **Synthwave** — paired with 6 color themes (**Pulse**, **Aurora**, **Ember**, **OLED**, **Glacier**, **Dynamic**).
+  - 10 distinct layout styles — **Glassmorphism**, **Liquid Glass**, **Material 3**, **One UI**, **HyperOS**, **Cupertino**, **AMOLED Minimal**, **Cyber HUD**, **Cinema**, and **Neumorphism** — paired with 6 color themes (**Pulse**, **Aurora**, **Ember**, **OLED**, **Glacier**, **Dynamic**).
   - Preview any Style + Theme combination live inside Settings before tapping **Apply Style**.
   - Futuristic hexagonal prism **RC Player** brand logo & adaptive Android launcher icon.
 - **Permanent Always On / Always Off Locks (Zero-Lag Track Switching):**
-  - Lock **SDR / HDR Output Mode** and **AI Enhancement Master Switch** to **Always On** or **Always Off** across Next, Previous, Playlist, and Folder transitions without pipeline rebuilds.
+  - The chosen **HDR output mode** is saved, and the **AI Enhancement Master Switch** can be locked **Always On** or **Always Off**, across Next, Previous, Playlist, and Folder transitions.
 - **Adaptive Screen Ratios & Multi-Form-Factor Support:**
   - 5 player aspect/resize modes (`Fit`, `Fill`, `Zoom`, `21:9`, `Stretch`), display-cutout short-edges fullscreen (`LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES`), portrait & immersive landscape player, and responsive grid/rail/side-by-side layouts tuned for **Galaxy S26 Ultra**, **Nothing Phone (2)**, **Galaxy Z Fold / Flip**, **Xiaomi Pad 7 / Pad 8**, **Redmi Pad**, **Realme Pad**, **Lenovo Tab**, **OnePlus Pad Go**, and **Galaxy Tab**.
 - **Android AI Enhancement:** Download hash-verified models on demand in **Settings → AI Enhancement Models**.

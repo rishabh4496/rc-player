@@ -14,7 +14,10 @@ fun externalVideoSource(scheme: String?, canonicalPath: String?, privateRoots: L
         "content" -> MediaSourceType.LOCAL
         in webSchemes -> MediaSourceType.NETWORK
         "file" -> MediaSourceType.LOCAL.takeIf {
-            canonicalPath != null && privateRoots.none { canonicalPath.startsWith("$it/") }
+            canonicalPath != null && privateRoots.none { root ->
+                val prefix = root.trimEnd('/')
+                canonicalPath == prefix || canonicalPath.startsWith("$prefix/")
+            }
         }
         else -> null
     }

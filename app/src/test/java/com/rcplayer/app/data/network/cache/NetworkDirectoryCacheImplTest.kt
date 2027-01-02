@@ -13,7 +13,7 @@ class NetworkDirectoryCacheImplTest {
     private fun files() = temp.root.walk().filter { it.extension == "json" }.toList()
     private val entries = listOf(
         NetworkEntry("1", "my \"雪\" \n\\🎞.mp4", "/a\tb", false, 5_000_000_000L,
-            "https://host/a?x=\"b\"", 12345, "video/mp4"),
+            "https://host/a?x=\"b\"", 12345, "video/mp4", dateModifiedEpochMs = 1_700_000_000_000L),
         NetworkEntry("2", "Folder", "/Folder", true, itemCountHint = 9),
         NetworkEntry("3", "b.mp4", "/b.mp4", false, sidecarPath = "/b.srt"),
     )
@@ -22,7 +22,7 @@ class NetworkDirectoryCacheImplTest {
         val old = listOf(NetworkEntry("2", "Folder", "/Folder", true, itemCountHint = 9))
         NetworkDirectoryCacheImpl(temp.root, clock = { 1L }).put("h", "a", old)
         val file = files().single()
-        file.writeText(file.readText().replace(",9,null]", ",9]"))
+        file.writeText(file.readText().replace(",9,null,0]", ",9]"))
         assertEquals(old, NetworkDirectoryCacheImpl(temp.root).get("h", "a")?.entries)
     }
 

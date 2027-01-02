@@ -35,7 +35,8 @@ class UnifiedNetworkRepository(
         SMB -> smbRepository.listDirectory(profile.toSmbShareConfig(), path).map { entries ->
             entries.map {
                 NetworkEntry(smbRepository.buildSmbUri(profile.id, it.fullPath), it.name, it.fullPath,
-                    it.isDirectory, it.sizeBytes, itemCountHint = it.itemCountHint, sidecarPath = it.sidecarPath)
+                    it.isDirectory, it.sizeBytes, itemCountHint = it.itemCountHint, sidecarPath = it.sidecarPath,
+                    dateModifiedEpochMs = it.dateModifiedEpochMs)
             }
         }
         DLNA -> dlna.listDirectory(profile, path)
@@ -96,7 +97,7 @@ class UnifiedNetworkRepository(
         if (profile.protocol == SMB) {
             return smbRepository.toVideoItem(profile.toSmbShareConfig(),
                 SmbEntry(entry.name, entry.fullPath, entry.isDirectory, entry.sizeBytes, entry.itemCountHint,
-                    entry.sidecarPath))
+                    entry.sidecarPath, entry.dateModifiedEpochMs))
                 .copy(durationMs = entry.durationMs)
         }
         val scheme = when (profile.protocol) {
@@ -105,8 +106,14 @@ class UnifiedNetworkRepository(
             WEBDAV, HTTP, RC_SHARE, JELLYFIN, PLEX -> "rchttp"
             else -> null
         }
-        fun uriFor(path: String, streamUri: String? = null) = when {
-            scheme != null -> "$scheme://${encode(profile.id)}/${encodePath(path)}"
+        fun uriFor(path: String, streamUri: String? = null): String = when {
+            scheme != null -> {
+                val base = "$scheme://${encode(profile.id)}/${encodePath(path)}"
+                val rawQuery = if (scheme == "rchttp" && streamUri != null) {
+                    runCatching { URI(streamUri).rawQuery }.getOrNull()?.takeIf { it.isNotEmpty() }
+                } else null
+                if (rawQuery != null) "$base?$rawQuery" else base
+            }
             else -> streamUri?.let { raw -> rewriteUrlHost(raw, profile.host) ?: raw }
                 ?: profile.httpUri(path).toASCIIString()
         }
@@ -116,8 +123,26 @@ class UnifiedNetworkRepository(
             smbShareId = profile.id, sizeBytes = entry.sizeBytes, durationMs = entry.durationMs,
             folderPath = entry.fullPath.substringBeforeLast('/', ""),
             subtitleUri = entry.sidecarPath?.let { uriFor(it) },
+            dateModifiedEpochMs = entry.dateModifiedEpochMs,
         )
     }
+}
+
+internal data class ProfileUriParts(
+    val scheme: String,
+    val profileId: String,
+    val path: String,
+    val rawQuery: String? = null,
+)
+
+internal fun parseProfileUriWithQuery(uri: String): ProfileUriParts? {
+    val parsed = runCatching { URI(uri) }.getOrNull() ?: return null
+    val scheme = parsed.scheme?.lowercase() ?: return null
+    if (scheme !in setOf("smb", "rcftp", "rcsftp", "rchttp") ||
+        (parsed.rawQuery != null && scheme != "rchttp") ||
+        parsed.fragment != null || parsed.authority.isNullOrBlank() || parsed.path.isNullOrEmpty()
+    ) return null
+    return ProfileUriParts(scheme, parsed.authority, parsed.path.removePrefix("/"), parsed.rawQuery?.takeIf { it.isNotEmpty() })
 }
 
 fun parseProfileUri(uri: String): Triple<String, String, String>? {

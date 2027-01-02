@@ -1,5 +1,6 @@
 package com.rcplayer.app.ui.library
 
+import androidx.activity.compose.BackHandler
 import com.rcplayer.app.ui.components.rememberRcRichMotion
 import com.rcplayer.app.ui.components.rememberRcEntrance
 import com.rcplayer.app.ui.components.rcTilt3d
@@ -44,6 +45,10 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
@@ -74,13 +79,23 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import com.rcplayer.app.platform.parseVideoLink
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -220,13 +235,25 @@ fun HomeLibraryScreen(
     onOpenPlayer: () -> Unit,
     modifier: Modifier = Modifier,
     onOpenLink: (String) -> Unit = {},
+    onRequestMediaPermission: () -> Unit = {},
+    onOpenAppSettings: () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val p = RcTheme.palette
     val haptics = LocalHapticFeedback.current
     val pullToRefreshState = rememberPullToRefreshState()
     var searching by rememberSaveable { mutableStateOf(state.searchQuery.isNotEmpty()) }
+    // Back closes search or the open folder; without these it leaves the app.
+    BackHandler(enabled = state.folderViewEnabled && state.selectedFolder != null && !searching) {
+        viewModel.closeFolder()
+    }
+    BackHandler(enabled = searching) {
+        searching = false
+        viewModel.onSearchQueryChange("")
+    }
     var showLinkDialog by rememberSaveable { mutableStateOf(false) }
+    var pendingRemovalUri by rememberSaveable { mutableStateOf<String?>(null) }
+    RemoveVideoDialog(pendingRemovalUri, viewModel) { pendingRemovalUri = null }
     if (showLinkDialog) {
         OpenLinkDialog(
             onDismiss = { showLinkDialog = false },
@@ -238,10 +265,51 @@ fun HomeLibraryScreen(
     }
 
     LaunchedEffect(viewModel) { viewModel.refresh() }
+    // Back from the app settings page with access now allowed: rescan without needing a manual refresh.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val accessDenied by rememberUpdatedState(state.refreshAccessDenied)
+    DisposableEffect(lifecycleOwner, viewModel) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && accessDenied) viewModel.refresh()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     val sections = rememberVideoSections(state.localVideos, state.presentation.groupBy)
     // Restarts once the first videos arrive, so a cold start animates them too.
     val entrance = rememberRcEntrance(state.localVideos.isNotEmpty())
+
+    // A hidden title has no details button left, so the library offers the undo itself.
+    val artworkScope = rememberCoroutineScope()
+    var hiddenArtworkCount by remember { mutableIntStateOf(0) }
+    var artworkRestoreRevision by remember { mutableIntStateOf(0) }
+    val recountHiddenArtwork: () -> Unit = {
+        artworkScope.launch {
+            hiddenArtworkCount = withContext(Dispatchers.IO) {
+                if (tmdbLibraryService != null && state.tmdbArtworkEnabled) tmdbLibraryService.hiddenArtworkCount() else 0
+            }
+        }
+    }
+    LaunchedEffect(tmdbLibraryService, state.tmdbArtworkEnabled) { recountHiddenArtwork() }
+    val restoreHiddenArtwork: () -> Unit = {
+        tmdbLibraryService?.let { service ->
+            artworkScope.launch {
+                withContext(Dispatchers.IO) { service.restoreHiddenArtwork() }
+                hiddenArtworkCount = 0
+                artworkRestoreRevision++
+            }
+        }
+    }
+    val hideArtwork: (VideoItem) -> Unit = { video ->
+        tmdbLibraryService?.let { service ->
+            artworkScope.launch {
+                withContext(Dispatchers.IO) { service.clearMatch(video) }
+                artworkRestoreRevision++
+                recountHiddenArtwork()
+            }
+        }
+    }
 
     PullToRefreshBox(
         isRefreshing = state.isRefreshing,
@@ -330,8 +398,9 @@ fun HomeLibraryScreen(
                             groupModes = BrowserPresentationOrdering.localGroupModes,
                             folderViewEnabled = state.folderViewEnabled,
                             onToggleFolderView = viewModel::toggleFolderView,
-                            onSortFieldSelected = { viewModel.setPresentation(state.presentation.copy(sortField = it)) },
-                            onSortOrderSelected = { viewModel.setPresentation(state.presentation.copy(sortOrder = it)) },
+                            onSortSelected = { field, order ->
+                                viewModel.setPresentation(state.presentation.copy(sortField = field, sortOrder = order))
+                            },
                             onGroupModeSelected = { viewModel.setPresentation(state.presentation.copy(groupBy = it)) },
                             onViewModeSelected = { viewModel.setPresentation(state.presentation.copy(viewMode = it)) },
                         )
@@ -352,15 +421,66 @@ fun HomeLibraryScreen(
                 }
             }
 
+            state.refreshErrorMessage?.let { message ->
+                fullRow {
+                    if (state.refreshAccessDenied) {
+                        // A refused permission cannot be retried by tapping the card: offer the system prompt and the settings page.
+                        MediaCard(Modifier.fillMaxWidth()) {
+                            Text(message, color = p.error, fontSize = 13.sp)
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                TextButton(
+                                    onClick = onRequestMediaPermission,
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                ) {
+                                    Text("Allow access", color = p.accent, fontWeight = FontWeight.SemiBold)
+                                }
+                                TextButton(
+                                    onClick = onOpenAppSettings,
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                ) {
+                                    Text("Open settings", color = p.accent, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+                    } else {
+                        MediaCard(
+                            Modifier.fillMaxWidth(),
+                            interaction = Modifier.clickable(onClick = viewModel::refresh),
+                        ) {
+                            Text(message, color = p.error, fontSize = 13.sp)
+                            Text("Tap to retry", color = p.textMuted, fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+
+            if (!searching && hiddenArtworkCount > 0) {
+                fullRow {
+                    MediaCard(
+                        Modifier.fillMaxWidth(),
+                        interaction = Modifier.clickable(onClick = restoreHiddenArtwork),
+                    ) {
+                        Text(
+                            text = "Show artwork again for $hiddenArtworkCount hidden " +
+                                if (hiddenArtworkCount == 1) "title" else "titles",
+                            color = p.accent,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+            }
+
             if (!searching) {
-                if (state.recentVideos.isNotEmpty() && state.selectedFolder == null) {
-                    val recent = state.recentVideos.first()
+                // The view model picks the latest partly watched video; the most recent one may be finished.
+                val resumeVideo = state.continueWatching
+                if (resumeVideo != null && state.selectedFolder == null) {
                     fullRow {
                         ContinueWatchingHero(
                             entrance = entrance,
-                            video = recent,
+                            video = resumeVideo,
                             onResume = {
-                                viewModel.playVideo(recent, state.recentVideos)
+                                viewModel.playVideo(resumeVideo, state.recentVideos)
                                 onOpenPlayer()
                             },
                         )
@@ -421,8 +541,17 @@ fun HomeLibraryScreen(
             } else if (state.localVideos.isEmpty() && !state.isRefreshing) {
                 fullRow {
                     EmptyLibraryCard(
-                        message = if (state.searchQuery.isNotBlank()) "No matching videos found." else "No local videos yet. Tap here to add files.",
-                        onPickLocalFiles = onPickLocalFiles,
+                        message = if (state.refreshErrorMessage != null) {
+                            "Tap here to choose video files."
+                        } else if (state.searchQuery.isNotBlank()) {
+                            "No matching videos found."
+                        } else {
+                            "No local videos yet. Tap here to add files."
+                        },
+                        // A search with no matches is not a reason to open the file picker.
+                        onPickLocalFiles = onPickLocalFiles.takeIf {
+                            state.refreshErrorMessage != null || state.searchQuery.isBlank()
+                        },
                     )
                 }
             } else {
@@ -433,9 +562,13 @@ fun HomeLibraryScreen(
                     recent = false,
                     entrance = entrance,
                     importedUris = state.importedUris,
+                    onRequestRemove = { pendingRemovalUri = it },
                     presentation = state.presentation,
                     tmdbLibraryService = tmdbLibraryService,
                     tmdbArtworkEnabled = state.tmdbArtworkEnabled,
+                    artworkRestoreRevision = artworkRestoreRevision,
+                    onHideArtwork = hideArtwork,
+                    onArtworkHidden = recountHiddenArtwork,
                 )
             }
         }
@@ -483,6 +616,8 @@ fun RecentScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val p = RcTheme.palette
     val sections = rememberVideoSections(state.recentVideos, BrowserGroupMode.NONE)
+    var pendingRemovalUri by rememberSaveable { mutableStateOf<String?>(null) }
+    RemoveVideoDialog(pendingRemovalUri, viewModel) { pendingRemovalUri = null }
     MediaGrid(modifier, posters = true) {
         fullRow { RcScreenHeader(title = "Recent") }
         if (state.recentVideos.isEmpty()) {
@@ -492,9 +627,34 @@ fun RecentScreen(
                 }
             }
         } else {
-            videoRows(sections, viewModel, onOpenPlayer, recent = true, importedUris = state.importedUris)
+            videoRows(
+                sections,
+                viewModel,
+                onOpenPlayer,
+                recent = true,
+                importedUris = state.importedUris,
+                onRequestRemove = { pendingRemovalUri = it },
+            )
         }
     }
+}
+
+/** Removal also drops the resume position, so it is confirmed first. */
+@Composable
+private fun RemoveVideoDialog(uri: String?, viewModel: LibraryViewModel, onDismiss: () -> Unit) {
+    if (uri == null) return
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Remove from library?") },
+        text = { Text("It stays hidden until you import it again, and your place in it is forgotten. The file itself is not deleted.") },
+        confirmButton = {
+            TextButton(onClick = {
+                viewModel.removeImportedUri(uri)
+                onDismiss()
+            }) { Text("Remove") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
 }
 
 @Composable
@@ -643,6 +803,7 @@ private fun ContinueWatchingHero(video: VideoItem, entrance: RcEntrance, onResum
 private fun OpenLinkDialog(onDismiss: () -> Unit, onOpen: (String) -> Unit) {
     var text by rememberSaveable { mutableStateOf("") }
     val link = parseVideoLink(text)
+    val invalid = text.isNotBlank() && link == null
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Open a video link") },
@@ -652,9 +813,15 @@ private fun OpenLinkDialog(onDismiss: () -> Unit, onOpen: (String) -> Unit) {
                 onValueChange = { text = it },
                 label = { Text("http or https link") },
                 supportingText = {
-                    Text("Direct video files, HLS streams (.m3u8), or .m3u playlists of video links.")
+                    Text(
+                        if (invalid) "Not a valid http or https video link."
+                        else "Direct video files, HLS streams (.m3u8), or .m3u playlists of video links.",
+                    )
                 },
+                isError = invalid,
                 singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
+                keyboardActions = KeyboardActions(onGo = { link?.let(onOpen) }),
                 modifier = Modifier.fillMaxWidth(),
             )
         },
@@ -677,7 +844,7 @@ private fun SourcePill(
     val p = RcTheme.palette
     Row(
         modifier = Modifier
-            .heightIn(min = 40.dp)
+            .heightIn(min = 48.dp)
             .rcSurface(RcTheme.style.buttonShape, highlighted = highlighted)
             .clickable(onClick = onClick)
             .padding(horizontal = 13.dp, vertical = 8.dp),
@@ -718,9 +885,10 @@ private fun SourcePill(
 }
 
 @Composable
-private fun EmptyLibraryCard(message: String, onPickLocalFiles: () -> Unit) {
+private fun EmptyLibraryCard(message: String, onPickLocalFiles: (() -> Unit)?) {
     val p = RcTheme.palette
-    MediaCard(interaction = Modifier.clickable(onClick = onPickLocalFiles)) {
+    // Without a picker action the card is plain text, so it does not look tappable.
+    MediaCard(interaction = if (onPickLocalFiles != null) Modifier.clickable(onClick = onPickLocalFiles) else Modifier) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -730,7 +898,9 @@ private fun EmptyLibraryCard(message: String, onPickLocalFiles: () -> Unit) {
         ) {
             Icon(Icons.Rounded.Movie, contentDescription = null, tint = p.textMuted, modifier = Modifier.size(22.dp))
             Text(message, color = p.textMuted, fontSize = 13.sp, modifier = Modifier.weight(1f))
-            Icon(Icons.Rounded.Add, contentDescription = "Add videos", tint = p.accent, modifier = Modifier.size(20.dp))
+            if (onPickLocalFiles != null) {
+                Icon(Icons.Rounded.Add, contentDescription = "Add videos", tint = p.accent, modifier = Modifier.size(20.dp))
+            }
         }
     }
 }
@@ -823,9 +993,13 @@ private fun LazyGridScope.videoRows(
     onOpenPlayer: () -> Unit,
     recent: Boolean,
     importedUris: Set<String>,
+    onRequestRemove: (String) -> Unit,
     presentation: BrowserPresentation = BrowserPresentation(),
     tmdbLibraryService: TmdbLibraryService? = null,
     tmdbArtworkEnabled: Boolean = false,
+    artworkRestoreRevision: Int = 0,
+    onHideArtwork: ((VideoItem) -> Unit)? = null,
+    onArtworkHidden: () -> Unit = {},
     entrance: RcEntrance? = null,
 ) {
     val effective = if (recent) {
@@ -842,6 +1016,8 @@ private fun LazyGridScope.videoRows(
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.fillMaxWidth().padding(top = 9.dp, bottom = 2.dp),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
@@ -857,7 +1033,7 @@ private fun LazyGridScope.videoRows(
                     },
                     onQueue = { viewModel.enqueueVideo(video) },
                     onRemoveFromLibrary = if (video.uri in importedUris) {
-                        { viewModel.removeImportedUri(video.uri) }
+                        { onRequestRemove(video.uri) }
                     } else null,
                 )
             }
@@ -876,11 +1052,18 @@ private fun LazyGridScope.videoRows(
                         onPlay,
                         onQueue,
                         onRemoveFromLibrary = if (video.uri in importedUris) {
-                            { viewModel.removeImportedUri(video.uri) }
+                            { onRequestRemove(video.uri) }
                         } else null,
                     )
                 } else {
-                    TmdbLibraryArtwork(video, tmdbLibraryService, tmdbArtworkEnabled) { posterUrl, onDetails, onPosterError ->
+                    TmdbLibraryArtwork(
+                        video = video,
+                        service = tmdbLibraryService,
+                        enabled = tmdbArtworkEnabled,
+                        restoreRevision = artworkRestoreRevision,
+                        onHideArtwork = onHideArtwork,
+                        onArtworkHidden = onArtworkHidden,
+                    ) { posterUrl, onDetails, onPosterError ->
                         val context = LocalContext.current
                         val cardDetails = listOfNotNull(
                             video.sizeBytes.takeIf { it > 0L }
@@ -905,7 +1088,7 @@ private fun LazyGridScope.videoRows(
                             onQueue = onQueue,
                             onDetails = onDetails,
                             onRemoveFromLibrary = if (video.uri in importedUris) {
-                                { viewModel.removeImportedUri(video.uri) }
+                                { onRequestRemove(video.uri) }
                             } else null,
                             thumbnail = {
                                 if (posterUrl != null) {

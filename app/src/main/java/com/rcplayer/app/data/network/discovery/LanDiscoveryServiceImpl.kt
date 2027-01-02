@@ -80,9 +80,13 @@ private fun Element.field(name: String) =
 
 fun parseUpnpDeviceDescription(locationUrl: String, xml: String): DiscoveredHost? {
     val location = httpUrl(locationUrl) ?: return null
-    if ("<!DOCTYPE" in xml) return null
+    if (xml.contains("<!DOCTYPE", ignoreCase = true)) return null
     return runCatching {
-        val builder = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }.newDocumentBuilder()
+        val factory = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
+        runCatching { factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
+        runCatching { factory.setFeature("http://xml.org/sax/features/external-general-entities", false) }
+        runCatching { factory.setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
+        val builder = factory.newDocumentBuilder()
         builder.setEntityResolver { _, _ -> InputSource(StringReader("")) }
         val root = builder.parse(InputSource(StringReader(xml))).documentElement
         val services = root.getElementsByTagNameNS("*", "service")
@@ -308,18 +312,23 @@ class LanDiscoveryServiceImpl(context: Context) : NetworkDiscoveryService {
                     continue
                 }
                 val location = parseSsdpResponse(String(buffer, 0, packet.length)) ?: continue
-                if (URL(location).host != packet.address.hostAddress || !seen.add(location)) continue
+                val sender = packet.address.hostAddress?.substringBefore('%')
+                val locationHost = runCatching { URL(location).host.trim('[', ']') }.getOrNull()
+                if (locationHost == null || sender == null || !locationHost.equals(sender, ignoreCase = true) ||
+                    !seen.add(location)
+                ) continue
                 launch {
                     slots.withPermit {
-                        runCatching { fetchDescription(location) }.getOrNull()?.let(publish)
+                        runCatching { fetchDescription(location, network) }.getOrNull()?.let(publish)
                     }
                 }
             }
         }
     }
 
-    private fun fetchDescription(location: String): DiscoveredHost? {
-        val connection = URL(location).openConnection() as HttpURLConnection
+    private fun fetchDescription(location: String, network: Network?): DiscoveredHost? {
+        val url = URL(location)
+        val connection = (network?.openConnection(url) ?: url.openConnection()) as HttpURLConnection
         try {
             connection.instanceFollowRedirects = false
             connection.connectTimeout = 1000

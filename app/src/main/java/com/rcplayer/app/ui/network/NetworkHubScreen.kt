@@ -1,5 +1,7 @@
 package com.rcplayer.app.ui.network
 
+import android.graphics.BitmapFactory
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import com.rcplayer.app.ui.components.RcScreenHeader
@@ -88,14 +90,19 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -116,6 +123,7 @@ import com.rcplayer.app.core.model.NetworkAuthMode
 import com.rcplayer.app.core.model.NetworkHostProfile
 import com.rcplayer.app.core.model.NetworkProtocol
 import com.rcplayer.app.core.model.NetworkTabState
+import com.rcplayer.app.core.model.VideoItem
 import com.rcplayer.app.ui.adaptive.rememberDeviceLayoutProfile
 import com.rcplayer.app.ui.components.BrowserMenuAction
 import com.rcplayer.app.ui.components.BrowserOptionsButton
@@ -159,12 +167,14 @@ fun NetworkHubScreen(
 
     var dialogId by rememberSaveable { mutableStateOf<String?>(null) }
     var editing by rememberSaveable { mutableStateOf(false) }
-    var seed by remember { mutableStateOf<NetworkHostProfile?>(null) }
+    var seed by rememberSaveable(stateSaver = NullableHostProfileSaver) { mutableStateOf<NetworkHostProfile?>(null) }
     var showNewTabPicker by rememberSaveable { mutableStateOf(false) }
+    var pickerSwitchesExistingTab by rememberSaveable { mutableStateOf(false) }
     var showDiscoverySheet by rememberSaveable { mutableStateOf(false) }
     var isPullRefreshing by remember { mutableStateOf(false) }
     var searching by rememberSaveable { mutableStateOf(state.searchQuery.isNotEmpty()) }
     var loginOnly by rememberSaveable { mutableStateOf(false) }
+    val searchExpanded = active != null && (searching || state.searchQuery.isNotEmpty())
 
     fun showEditor(profile: NetworkHostProfile?, edit: Boolean = false, login: Boolean = false) {
         loginOnly = login
@@ -198,7 +208,14 @@ fun NetworkHubScreen(
     }
 
     val nested = state.breadcrumbs.size > 1
-    BackHandler(enabled = nested) { viewModel.navigateUp() }
+    BackHandler(enabled = searchExpanded || nested) {
+        if (searchExpanded) {
+            searching = false
+            viewModel.updateSearchQuery("")
+        } else {
+            viewModel.navigateUp()
+        }
+    }
 
     val horizontalPad = layout.contentHorizontalPadding
 
@@ -212,7 +229,10 @@ fun NetworkHubScreen(
             showBack = nested || onBack != null,
             isScanning = state.isScanning,
             onBack = { if (nested) viewModel.navigateUp() else onBack?.invoke() },
-            onSwitchHostClick = { showNewTabPicker = true },
+            onSwitchHostClick = {
+                pickerSwitchesExistingTab = true
+                showNewTabPicker = true
+            },
             onScanClick = ::openDiscoverySheet,
             onAddHostClick = { showEditor(null) },
             modifier = Modifier.padding(
@@ -229,7 +249,10 @@ fun NetworkHubScreen(
                 activeTabId = state.activeTabId,
                 onSelectTab = viewModel::switchTab,
                 onCloseTab = viewModel::closeTab,
-                onNewTab = { showNewTabPicker = true },
+                onNewTab = {
+                    pickerSwitchesExistingTab = false
+                    showNewTabPicker = true
+                },
                 contentPadding = PaddingValues(horizontal = horizontalPad, vertical = 4.dp),
             )
         }
@@ -242,44 +265,78 @@ fun NetworkHubScreen(
         }
 
         if (active == null) {
+            state.errorMessage?.let { errorText ->
+                Box(Modifier.padding(horizontal = horizontalPad, vertical = 6.dp)) {
+                    MediaCard {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(errorText, modifier = Modifier.weight(1f), color = p.error, fontSize = 13.sp)
+                            IconButton(onClick = viewModel::dismissError, modifier = Modifier.size(48.dp)) {
+                                Icon(Icons.Rounded.Close, contentDescription = "Dismiss error", tint = p.textMuted, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                }
+            }
             EmptyNetworkState(
                 savedProfiles = state.savedProfiles,
+                credentialReentryProfileIds = state.credentialReentryProfileIds,
                 onScanWifi = ::openDiscoverySheet,
                 onOpenFavorites = onOpenFavorites,
                 onAddHost = { showEditor(null) },
-                onOpenProfile = viewModel::selectProfile,
+                onOpenProfile = { profile ->
+                    if (profile.id in state.credentialReentryProfileIds) showEditor(profile, edit = true, login = true)
+                    else viewModel.selectProfile(profile)
+                },
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
                     .padding(horizontal = horizontalPad),
             )
         } else {
+            if (active.id in state.credentialReentryProfileIds) {
+                NetworkCredentialRecoveryBanner(
+                    profileName = active.displayName,
+                    onSignInAgain = { showEditor(active, edit = true, login = true) },
+                    modifier = Modifier.padding(horizontal = horizontalPad, vertical = 4.dp),
+                )
+            }
             // ROW 2: Unified Utility Bar (connection status dot + scrollable Breadcrumbs + 48dp Search + 48dp MoreVert overflow)
             UtilityBreadcrumbBar(
                 profile = active,
                 activeTab = activeTab,
                 state = state,
-                searching = searching,
+                searching = searchExpanded,
                 isCurrentFolderPinned = isCurrentFolderPinned,
                 presentation = state.presentation,
                 onNavigateBreadcrumb = viewModel::navigateToBreadcrumb,
                 onPresentationChange = viewModel::setPresentation,
                 onToggleSearch = {
-                    searching = !searching
-                    if (!searching) viewModel.updateSearchQuery("")
+                    if (searchExpanded) {
+                        searching = false
+                        viewModel.updateSearchQuery("")
+                    } else {
+                        searching = true
+                    }
                 },
                 onToggleFavoriteHost = onToggleFavoriteHost,
                 onTogglePinFolder = onTogglePinFolder,
                 onCheckIp = { viewModel.probeAndSwitchActiveIp(active.id) },
                 onEditHost = { showEditor(active, edit = true) },
                 onRefresh = viewModel::refreshCurrentDirectory,
-                onNewTab = { showNewTabPicker = true },
+                onNewTab = {
+                    pickerSwitchesExistingTab = false
+                    showNewTabPicker = true
+                },
                 modifier = Modifier.padding(start = horizontalPad, end = (horizontalPad - 4.dp).coerceAtLeast(4.dp)),
             )
 
             // Expandable Search bar
             AnimatedVisibility(
-                visible = searching || state.searchQuery.isNotEmpty(),
+                visible = searchExpanded,
                 enter = fadeIn() + expandVertically(),
                 exit = fadeOut() + shrinkVertically(),
             ) {
@@ -334,23 +391,40 @@ fun NetworkHubScreen(
                     .weight(1f)
                     .fillMaxWidth(),
             ) {
-                Column(Modifier.fillMaxSize()) {
-                    state.errorMessage?.let { message ->
-                        Box(Modifier.padding(horizontal = horizontalPad, vertical = 6.dp)) {
-                            NetworkErrorCard(
-                                message = message,
-                                onRetry = viewModel::refreshCurrentDirectory,
-                                onEditHost = { showEditor(active, edit = true) },
-                            )
+                if (sortedVisible.isEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState()),
+                    ) {
+                        state.errorMessage?.let { message ->
+                            Box(Modifier.padding(horizontal = horizontalPad, vertical = 6.dp)) {
+                                NetworkErrorCard(
+                                    message = message,
+                                    onRetry = viewModel::refreshCurrentDirectory,
+                                    onEditHost = { showEditor(active, edit = true) },
+                                )
+                            }
+                        }
+                        if (!state.isLoading && state.errorMessage == null) {
+                            EmptyFolderMessage(isSearching = state.searchQuery.isNotBlank())
                         }
                     }
-                    if (sortedVisible.isEmpty() && !state.isLoading && state.errorMessage == null) {
-                        EmptyFolderMessage(isSearching = state.searchQuery.isNotBlank())
-                    } else {
+                } else {
+                    Column(Modifier.fillMaxSize()) {
+                        state.errorMessage?.let { message ->
+                            Box(Modifier.padding(horizontal = horizontalPad, vertical = 6.dp)) {
+                                NetworkErrorCard(
+                                    message = message,
+                                    onRetry = viewModel::refreshCurrentDirectory,
+                                    onEditHost = { showEditor(active, edit = true) },
+                                )
+                            }
+                        }
                         BrowserResults(
                             sections = BrowserPresentationOrdering.groupNetworkEntries(sortedVisible, state.presentation.groupBy),
                             viewMode = state.presentation.viewMode,
-                            keyOf = { it.fullPath },
+                            keyOf = { it.streamUri?.takeIf(String::isNotBlank) ?: it.fullPath },
                             modifier = Modifier.weight(1f),
                             contentPadding = PaddingValues(horizontal = horizontalPad, vertical = 8.dp),
                             itemSpacing = if (s.compactDensity) 8.dp else 10.dp,
@@ -358,6 +432,8 @@ fun NetworkHubScreen(
                                 NetworkEntryRow(
                                     entry = entry,
                                     viewMode = mode,
+                                    previewItem = viewModel.previewItem(activeTab?.tabId, entry),
+                                    loadThumbnail = viewModel::getThumbnail,
                                     onOpenFolder = { viewModel.openFolder(entry) },
                                     onPlay = {
                                         viewModel.playEntry(entry)
@@ -376,7 +452,11 @@ fun NetworkHubScreen(
     if (showDiscoverySheet) {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
-            onDismissRequest = { showDiscoverySheet = false },
+            onDismissRequest = {
+                showDiscoverySheet = false
+                // The scan was started when the sheet opened; stop it rather than let it run in the background.
+                if (viewModel.uiState.value.isScanning) viewModel.toggleScan()
+            },
             sheetState = sheetState,
             containerColor = p.card,
             contentColor = p.textPrimary,
@@ -394,9 +474,12 @@ fun NetworkHubScreen(
                     viewModel.selectProfile(matched)
                 },
                 onSaveHost = { host ->
-                    if (host.protocol.supportsCredentials) {
+                    val draft = host.toHostProfile(idOverride = UUID.randomUUID().toString())
+                    val needsTransportConsent = host.protocol == NetworkProtocol.RC_SHARE &&
+                        !draft.useHttps && !draft.allowInsecureTransport
+                    if (host.protocol.supportsCredentials || needsTransportConsent) {
                         showDiscoverySheet = false
-                        showEditor(host.toHostProfile(idOverride = UUID.randomUUID().toString()))
+                        showEditor(draft)
                     } else {
                         viewModel.quickAddDiscoveredHost(host)
                         showDiscoverySheet = false
@@ -413,9 +496,11 @@ fun NetworkHubScreen(
     if (showNewTabPicker) {
         NewTabPickerDialog(
             savedProfiles = state.savedProfiles,
-            onOpenInNewTab = { profile ->
+            switchExisting = pickerSwitchesExistingTab,
+            onOpenHost = { profile ->
                 showNewTabPicker = false
-                viewModel.openProfileInNewTab(profile)
+                if (pickerSwitchesExistingTab) viewModel.selectProfile(profile)
+                else viewModel.openProfileInNewTab(profile)
             },
             onAddNewHost = {
                 showNewTabPicker = false
@@ -427,7 +512,7 @@ fun NetworkHubScreen(
 
     dialogId?.let { id ->
         val resolvedInitial = seed ?: state.savedProfiles.find { it.id == id }
-        key(id, editing) {
+        key(id, editing, loginOnly) {
             HostEditor(
                 id = id,
                 initial = resolvedInitial,
@@ -565,7 +650,8 @@ private fun UtilityBreadcrumbBar(
     val activeIp = activeTab?.activeEndpointHost?.takeIf { it.isNotBlank() } ?: profile.host
     val candidateCount = profile.allCandidateHosts().size
     val actions = buildList {
-        if (onTogglePinFolder != null) add(
+        // A host's root is not a folder to pin; starring the host covers it.
+        if (onTogglePinFolder != null && !activeTab?.currentPath.isNullOrBlank()) add(
             BrowserMenuAction(if (isCurrentFolderPinned) "Unpin folder" else "Pin folder") { onTogglePinFolder() },
         )
         if (onToggleFavoriteHost != null) add(
@@ -644,8 +730,9 @@ private fun UtilityBreadcrumbBar(
             groupModes = BrowserPresentationOrdering.networkGroupModes,
             actions = actions,
             contentDescription = "Network browse options",
-            onSortFieldSelected = { onPresentationChange(presentation.copy(sortField = it)) },
-            onSortOrderSelected = { onPresentationChange(presentation.copy(sortOrder = it)) },
+            onSortSelected = { field, order ->
+                onPresentationChange(presentation.copy(sortField = field, sortOrder = order))
+            },
             onGroupModeSelected = { onPresentationChange(presentation.copy(groupBy = it)) },
             onViewModeSelected = { onPresentationChange(presentation.copy(viewMode = it)) },
         )
@@ -657,6 +744,8 @@ private fun UtilityBreadcrumbBar(
 private fun NetworkEntryRow(
     entry: NetworkEntry,
     viewMode: BrowserViewMode,
+    previewItem: VideoItem?,
+    loadThumbnail: suspend (VideoItem) -> ByteArray?,
     onOpenFolder: () -> Unit,
     onPlay: () -> Unit,
     onEnqueue: () -> Unit,
@@ -690,11 +779,11 @@ private fun NetworkEntryRow(
                         .background((if (entry.isDirectory) p.accent else p.secondaryAccent).copy(alpha = 0.10f)),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(
-                        imageVector = if (entry.isDirectory) Icons.Rounded.Folder else Icons.Rounded.Videocam,
-                        contentDescription = null,
-                        tint = if (entry.isDirectory) p.accent else p.secondaryAccent,
-                        modifier = Modifier.size(if (viewMode == BrowserViewMode.SMALL_ICONS) 18.dp else 24.dp),
+                    NetworkPreviewIcon(
+                        entry,
+                        previewItem,
+                        loadThumbnail,
+                        if (viewMode == BrowserViewMode.SMALL_ICONS) 18.dp else 24.dp,
                     )
                 }
                 VideoTitle(entry.name)
@@ -715,6 +804,7 @@ private fun NetworkEntryRow(
                 detailsMode -> 72.dp
                 else -> 58.dp
             })
+            .clip(shape)
             .clickable(onClick = open)
             .border(0.5.dp, p.border.copy(alpha = 0.28f), shape)
             .padding(start = 12.dp, end = if (entry.isDirectory) 12.dp else 4.dp, top = 6.dp, bottom = 6.dp),
@@ -728,12 +818,7 @@ private fun NetworkEntryRow(
                 .background((if (entry.isDirectory) p.accent else p.secondaryAccent).copy(alpha = 0.10f)),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(
-                imageVector = if (entry.isDirectory) Icons.Rounded.Folder else Icons.Rounded.Videocam,
-                contentDescription = null,
-                tint = if (entry.isDirectory) p.accent else p.secondaryAccent,
-                modifier = Modifier.size(if (contentMode) 24.dp else 19.dp),
-            )
+            NetworkPreviewIcon(entry, previewItem, loadThumbnail, if (contentMode) 24.dp else 19.dp)
         }
         Column(
             modifier = Modifier.weight(1f),
@@ -756,6 +841,37 @@ private fun NetworkEntryRow(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun NetworkPreviewIcon(
+    entry: NetworkEntry,
+    item: VideoItem?,
+    loadThumbnail: suspend (VideoItem) -> ByteArray?,
+    iconSize: androidx.compose.ui.unit.Dp,
+) {
+    val bytes by produceState<ByteArray?>(null, item?.id, item?.dateModifiedEpochMs, item?.sizeBytes) {
+        value = if (item == null) null else try {
+            loadThumbnail(item)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
+    }
+    val bitmap = remember(bytes) {
+        bytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() }
+    }
+    if (bitmap == null) {
+        Icon(
+            imageVector = if (entry.isDirectory) Icons.Rounded.Folder else Icons.Rounded.Videocam,
+            contentDescription = null,
+            tint = if (entry.isDirectory) RcTheme.palette.accent else RcTheme.palette.secondaryAccent,
+            modifier = Modifier.size(iconSize),
+        )
+    } else {
+        Image(bitmap, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
     }
 }
 
@@ -785,6 +901,7 @@ private fun NetworkEntryDetail(entry: NetworkEntry, viewMode: BrowserViewMode) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun NetworkErrorCard(
     message: String,
@@ -794,7 +911,10 @@ private fun NetworkErrorCard(
     val p = RcTheme.palette
     MediaCard {
         Text(message, color = p.error, fontSize = 13.sp)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
             TextButton(
                 onClick = onRetry,
                 modifier = Modifier.heightIn(min = 48.dp),
@@ -806,6 +926,32 @@ private fun NetworkErrorCard(
                 modifier = Modifier.heightIn(min = 48.dp),
             ) {
                 Text("Edit host", color = p.accent, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
+}
+
+@Composable
+private fun NetworkCredentialRecoveryBanner(
+    profileName: String,
+    onSignInAgain: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val p = RcTheme.palette
+    MediaCard(modifier) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = "Saved credentials for $profileName are unavailable. Sign in again.",
+                modifier = Modifier.weight(1f),
+                color = p.error,
+                fontSize = 12.sp,
+            )
+            TextButton(onClick = onSignInAgain, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text("Sign in", color = p.accent, fontWeight = FontWeight.Bold)
             }
         }
     }
@@ -856,6 +1002,7 @@ private fun formatMediaDuration(durationMs: Long): String {
 @Composable
 private fun EmptyNetworkState(
     savedProfiles: List<NetworkHostProfile>,
+    credentialReentryProfileIds: Set<String>,
     onScanWifi: () -> Unit,
     onOpenFavorites: () -> Unit,
     onAddHost: () -> Unit,
@@ -907,9 +1054,10 @@ private fun EmptyNetworkState(
                     textAlign = TextAlign.Center,
                 )
 
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Button(
                         onClick = onScanWifi,
@@ -921,13 +1069,26 @@ private fun EmptyNetworkState(
                     ) {
                         Icon(Icons.Rounded.WifiFind, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Scan Wi-Fi", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        Text(
+                            "Scan Wi-Fi",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                     OutlinedButton(
                         onClick = onOpenFavorites,
                         modifier = Modifier.heightIn(min = 48.dp),
                     ) {
-                        Text("Favorites", color = p.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                        Text(
+                            "Favorites",
+                            color = p.textPrimary,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
 
@@ -957,14 +1118,17 @@ private fun EmptyNetworkState(
                             Row(
                                 modifier = Modifier
                                     .heightIn(min = 48.dp)
-                                    .rcSurface(RcTheme.style.buttonShape)
-                                    .clickable { onOpenProfile(profile) }
+                                    .rcSurface(
+                                        RcTheme.style.buttonShape,
+                                        interaction = Modifier.clickable { onOpenProfile(profile) },
+                                    )
                                     .padding(horizontal = 14.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 Text(
                                     text = profile.displayName,
+                                    modifier = Modifier.weight(1f, fill = false),
                                     color = p.textPrimary,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Medium,
@@ -972,10 +1136,12 @@ private fun EmptyNetworkState(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
-                                    text = profile.protocol.badge,
-                                    color = p.accent,
+                                    text = if (profile.id in credentialReentryProfileIds) "Sign in again" else profile.protocol.badge,
+                                    color = if (profile.id in credentialReentryProfileIds) p.error else p.accent,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false,
                                 )
                             }
                         }
@@ -1046,6 +1212,8 @@ private fun DiscoverySheetContent(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState())
                     .padding(vertical = 28.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -1111,6 +1279,8 @@ private fun BadgeText(text: String) {
         fontSize = 11.sp,
         fontWeight = FontWeight.Bold,
         style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
+        maxLines = 1,
+        softWrap = false,
     )
 }
 
@@ -1126,6 +1296,7 @@ private fun StatusBadge(text: String, tint: Color) {
         fontWeight = FontWeight.Bold,
         style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
         maxLines = 1,
+        softWrap = false,
     )
 }
 
@@ -1357,14 +1528,20 @@ private fun BrowserTabStrip(
 @Composable
 private fun NewTabPickerDialog(
     savedProfiles: List<NetworkHostProfile>,
-    onOpenInNewTab: (NetworkHostProfile) -> Unit,
+    switchExisting: Boolean,
+    onOpenHost: (NetworkHostProfile) -> Unit,
     onAddNewHost: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val p = RcTheme.palette
     Dialog(onDismissRequest = onDismiss) {
         MediaCard(Modifier.fillMaxWidth().background(p.card, RcTheme.style.cardShape)) {
-            Text("Switch or Open Host", color = p.textPrimary, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+            Text(
+                if (switchExisting) "Switch or Open Host" else "Open Host in New Tab",
+                color = p.textPrimary,
+                fontWeight = FontWeight.Bold,
+                fontSize = 18.sp,
+            )
             if (savedProfiles.isEmpty()) {
                 Text("No saved hosts yet", color = p.textMuted, fontSize = 13.sp)
             } else {
@@ -1381,7 +1558,7 @@ private fun NewTabPickerDialog(
                                 .heightIn(min = 52.dp)
                                 .clip(RoundedCornerShape(RcTheme.style.buttonCornerRadius))
                                 .background(p.cardElevated)
-                                .clickable { onOpenInNewTab(profile) }
+                                .clickable { onOpenHost(profile) }
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1394,6 +1571,8 @@ private fun NewTabPickerDialog(
                                     color = p.textMuted,
                                     fontSize = 12.sp,
                                     style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                             BadgeText(profile.protocol.badge)
@@ -1424,6 +1603,7 @@ private fun HubSwitch(checked: Boolean, change: (Boolean) -> Unit) {
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun HostEditor(
     id: String,
@@ -1449,9 +1629,9 @@ internal fun HostEditor(
     var trustedSshHostKeyFingerprint by rememberSaveable {
         mutableStateOf(initial?.trustedSshHostKeyFingerprint.orEmpty())
     }
-    var username by remember { mutableStateOf(initial?.username.orEmpty()) }
-    var password by remember { mutableStateOf(initial?.password.orEmpty()) }
-    var domain by remember { mutableStateOf(initial?.domain.orEmpty()) }
+    var username by rememberSaveable { mutableStateOf(initial?.username.orEmpty()) }
+    var password by rememberSaveable { mutableStateOf(initial?.password.orEmpty()) }
+    var domain by rememberSaveable { mutableStateOf(initial?.domain.orEmpty()) }
     var control by rememberSaveable { mutableStateOf(initial?.controlUrl.orEmpty()) }
     var knownIps by rememberSaveable {
         mutableStateOf(
@@ -1465,7 +1645,14 @@ internal fun HostEditor(
     var newAltIp by rememberSaveable { mutableStateOf("") }
     var showMergeList by rememberSaveable { mutableStateOf(false) }
     var confirmDelete by rememberSaveable { mutableStateOf(false) }
-    var advanced by rememberSaveable { mutableStateOf(!loginOnly && (editing || initial == null)) }
+    var advanced by rememberSaveable {
+        mutableStateOf(
+            !loginOnly && (
+                editing || initial == null ||
+                    (initial.protocol == NetworkProtocol.RC_SHARE && !initial.useHttps && !initial.allowInsecureTransport)
+                ),
+        )
+    }
 
     val mergeCandidates = remember(savedProfiles, id, protocol, editing) {
         if (!editing) emptyList()
@@ -1586,11 +1773,14 @@ internal fun HostEditor(
                 }
                 if (credentials) {
                     if (protocol == NetworkProtocol.JELLYFIN) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
                             FilterChip(
                                 selected = authMode == NetworkAuthMode.USER_PASSWORD,
                                 onClick = { authMode = NetworkAuthMode.USER_PASSWORD },
-                                label = { Text("Username + password") },
+                                label = { Text("Username + password", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                                 colors = FilterChipDefaults.filterChipColors(
                                     selectedContainerColor = p.accent, selectedLabelColor = p.onAccent,
                                     labelColor = p.textPrimary,
@@ -1599,7 +1789,7 @@ internal fun HostEditor(
                             FilterChip(
                                 selected = authMode == NetworkAuthMode.TOKEN,
                                 onClick = { authMode = NetworkAuthMode.TOKEN },
-                                label = { Text("API key") },
+                                label = { Text("API key", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                                 colors = FilterChipDefaults.filterChipColors(
                                     selectedContainerColor = p.accent, selectedLabelColor = p.onAccent,
                                     labelColor = p.textPrimary,
@@ -1622,12 +1812,19 @@ internal fun HostEditor(
                     if (smb && advanced) HostField("Domain (optional)", domain) { domain = it }
                 }
                 if (!advanced) {
-                    Text(
-                        text = initial?.host.orEmpty() + " · leave both blank for guest access",
-                        color = p.textMuted,
-                        fontSize = 12.sp,
-                        style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
-                    )
+                    val hint = if (initial?.protocol == NetworkProtocol.SMB) {
+                        initial.host + " · leave both blank for guest access"
+                    } else {
+                        initial?.host.orEmpty()
+                    }
+                    if (hint.isNotBlank()) {
+                        Text(
+                            text = hint,
+                            color = p.textMuted,
+                            fontSize = 12.sp,
+                            style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
+                        )
+                    }
                     TextButton(
                         onClick = { advanced = true },
                         modifier = Modifier.heightIn(min = 48.dp),
@@ -1744,12 +1941,21 @@ internal fun HostEditor(
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                     ) {
                                         Column(Modifier.weight(1f)) {
-                                            Text(other.displayName, color = p.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                            Text(
+                                                other.displayName,
+                                                color = p.textPrimary,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
                                             Text(
                                                 text = other.host,
                                                 color = p.textMuted,
                                                 fontSize = 11.sp,
                                                 style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
                                             )
                                         }
                                         Text("Merge", color = p.accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
@@ -1760,64 +1966,60 @@ internal fun HostEditor(
                     }
                 }
             }
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 if (onDelete != null) {
                     TextButton(
                         onClick = { confirmDelete = true },
                         modifier = Modifier.heightIn(min = 48.dp),
                     ) {
-                        Text("Delete", color = p.error)
+                        Text("Delete", color = p.error, maxLines = 1, softWrap = false)
                     }
-                } else {
-                    Spacer(Modifier.width(1.dp))
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                    TextButton(
-                        onClick = dismiss,
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    ) { Text("Cancel", color = p.textMuted) }
-                    TextButton(
-                        enabled = valid,
-                        modifier = Modifier.heightIn(min = 48.dp),
-                        onClick = {
-                            val primaryHost = host.trim()
-                            val mergedKnown = (listOf(primaryHost) + knownIps + listOfNotNull(newAltIp.trim().takeIf { it.isNotEmpty() }))
-                                .map { it.trim() }
-                                .filter { it.isNotEmpty() }
-                                .distinct()
-                            save(
-                                NetworkHostProfile(
-                                    id = id,
-                                    displayName = name.trim().ifEmpty { primaryHost },
-                                    protocol = protocol,
-                                    host = primaryHost,
-                                    port = port.toInt(),
-                                    shareName = if (smb) share.trim() else "",
-                                    basePath = if (!smb) path.trim() else "",
-                                    username = if (credentials) username.trim() else "",
-                                    password = if (credentials) password else "",
-                                    domain = if (smb) domain.trim() else "",
-                                    useHttps = supportsTls && https,
-                                    controlUrl = control.trim().takeIf { protocol == NetworkProtocol.DLNA && it.isNotEmpty() },
-                                    knownHosts = mergedKnown,
-                                    deviceFingerprint = initial?.deviceFingerprint,
-                                    hostname = initial?.hostname,
-                                    macAddress = initial?.macAddress,
-                                    lastActiveHost = primaryHost,
-                                    isFavorite = initial?.isFavorite ?: false,
-                                    authMode = authMode,
-                                    allowInsecureTransport = allowInsecureTransport,
-                                    trustedSshHostKeyFingerprint = trustedSshHostKeyFingerprint.trim()
-                                        .takeIf(String::isNotEmpty),
-                                ),
-                            )
-                        },
-                    ) { Text("Connect", color = if (valid) p.accent else p.textMuted, fontWeight = FontWeight.Bold) }
-                }
+                TextButton(
+                    onClick = dismiss,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) { Text("Cancel", color = p.textMuted, maxLines = 1, softWrap = false) }
+                TextButton(
+                    enabled = valid,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                    onClick = {
+                        val primaryHost = host.trim()
+                        val mergedKnown = (listOf(primaryHost) + knownIps + listOfNotNull(newAltIp.trim().takeIf { it.isNotEmpty() }))
+                            .map { it.trim() }
+                            .filter { it.isNotEmpty() }
+                            .distinct()
+                        save(
+                            NetworkHostProfile(
+                                id = id,
+                                displayName = name.trim().ifEmpty { primaryHost },
+                                protocol = protocol,
+                                host = primaryHost,
+                                port = port.toInt(),
+                                shareName = if (smb) share.trim() else "",
+                                basePath = if (!smb) path.trim() else "",
+                                username = if (credentials) username.trim() else "",
+                                password = if (credentials) password else "",
+                                domain = if (smb) domain.trim() else "",
+                                useHttps = supportsTls && https,
+                                controlUrl = control.trim().takeIf { protocol == NetworkProtocol.DLNA && it.isNotEmpty() },
+                                knownHosts = mergedKnown,
+                                deviceFingerprint = initial?.deviceFingerprint,
+                                hostname = initial?.hostname,
+                                macAddress = initial?.macAddress,
+                                lastActiveHost = primaryHost,
+                                isFavorite = initial?.isFavorite ?: false,
+                                authMode = authMode,
+                                allowInsecureTransport = allowInsecureTransport,
+                                trustedSshHostKeyFingerprint = trustedSshHostKeyFingerprint.trim()
+                                    .takeIf(String::isNotEmpty),
+                            ),
+                        )
+                    },
+                ) { Text("Connect", color = if (valid) p.accent else p.textMuted, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false) }
             }
         }
     }
@@ -1883,3 +2085,61 @@ private fun HostField(label: String, value: String, type: KeyboardType = Keyboar
         ),
     )
 }
+
+private val NullableHostProfileSaver: Saver<NetworkHostProfile?, Any> = listSaver(
+    save = { profile ->
+        if (profile == null) {
+            emptyList()
+        } else {
+            listOf(
+                profile.id,
+                profile.displayName,
+                profile.protocol.name,
+                profile.host,
+                profile.port.toString(),
+                profile.shareName,
+                profile.basePath,
+                profile.useHttps.toString(),
+                profile.controlUrl.orEmpty(),
+                profile.knownHosts.joinToString("\n"),
+                profile.deviceFingerprint.orEmpty(),
+                profile.hostname.orEmpty(),
+                profile.macAddress.orEmpty(),
+                profile.lastActiveHost.orEmpty(),
+                profile.isFavorite.toString(),
+                profile.authMode.name,
+                profile.allowInsecureTransport.toString(),
+                profile.trustedSshHostKeyFingerprint.orEmpty(),
+            )
+        }
+    },
+    restore = { list ->
+        val items = list.filterIsInstance<String>()
+        if (items.size < 18) {
+            null
+        } else {
+            val protocol = NetworkProtocol.entries.find { it.name == items[2] } ?: NetworkProtocol.SMB
+            val authMode = NetworkAuthMode.entries.find { it.name == items[15] } ?: NetworkAuthMode.USER_PASSWORD
+            NetworkHostProfile(
+                id = items[0],
+                displayName = items[1],
+                protocol = protocol,
+                host = items[3],
+                port = items[4].toIntOrNull() ?: protocol.defaultPort,
+                shareName = items[5],
+                basePath = items[6],
+                useHttps = items[7].toBooleanStrictOrNull() ?: false,
+                controlUrl = items[8].takeIf(String::isNotEmpty),
+                knownHosts = items[9].split('\n').filter(String::isNotBlank).ifEmpty { listOf(items[3]) },
+                deviceFingerprint = items[10].takeIf(String::isNotEmpty),
+                hostname = items[11].takeIf(String::isNotEmpty),
+                macAddress = items[12].takeIf(String::isNotEmpty),
+                lastActiveHost = items[13].takeIf(String::isNotEmpty),
+                isFavorite = items[14].toBooleanStrictOrNull() ?: false,
+                authMode = authMode,
+                allowInsecureTransport = items[16].toBooleanStrictOrNull() ?: false,
+                trustedSshHostKeyFingerprint = items[17].takeIf(String::isNotEmpty),
+            )
+        }
+    },
+)

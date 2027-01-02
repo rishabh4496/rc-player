@@ -162,7 +162,7 @@ class OnlineSubtitleSearchClient(
 
 fun cleanSubtitleQuery(rawTitle: String): String {
     val fileName = rawTitle.trim().substringAfterLast('/').substringAfterLast('\\')
-    val withoutExtension = fileName.replace(Regex("(?i)\\.(mp4|mkv|avi)$"), "")
+    val withoutExtension = fileName.replace(Regex("(?i)\\.(mp4|mkv|webm|mov|avi|ts|m2ts|m4v|3gp|flv|wmv)$"), "")
     val normalized = withoutExtension.replace('.', ' ').replace('_', ' ').replace(Regex("\\s+"), " ").trim()
     val releaseTags = Regex(
         "(?i)(?:^|\\s)(?:2160p|1080p|720p|480p|4k|8k|x265|x264|h\\.?265|h\\.?264|hevc|av1|hdr10(?:\\+)?|hdr|web[- ]?dl|web[- ]?rip|bluray|blu[- ]?ray|brrip|webrip|remux)\\b.*$",

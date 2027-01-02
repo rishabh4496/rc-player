@@ -83,6 +83,20 @@ class FoldPlayerLayoutDecisionTest {
         assertNull(decision.hingeEndPx)
     }
 
+    @Test
+    fun hingeSplitCentersPhysicalHingeAndEnforcesMinimumGap() {
+        // Wide physical hinge (60px > 36px min gap at density 3f) keeps exact start/end bounds.
+        assertEquals(500 to 560, hingeSplit(startPx = 500, endPx = 560, originPx = 0, available = 1_200, density = 3f))
+        // Odd hinge width preserves exact bounds.
+        assertEquals(500 to 561, hingeSplit(startPx = 500, endPx = 561, originPx = 0, available = 1_200, density = 3f))
+        // Window origin offset is subtracted before splitting.
+        assertEquals(400 to 460, hingeSplit(startPx = 500, endPx = 560, originPx = 100, available = 1_200, density = 3f))
+        // Narrow hinge expands symmetrically to the 12dp minimum gap (36px at density 3f).
+        assertEquals(482 to 518, hingeSplit(startPx = 500, endPx = 500, originPx = 0, available = 1_200, density = 3f))
+        // A gap that would start off screen is clipped to the available bounds.
+        assertEquals(0 to 19, hingeSplit(startPx = 0, endPx = 2, originPx = 0, available = 100, density = 3f))
+    }
+
     private class TestFoldingFeature(
         override val bounds: Rect,
         override val orientation: FoldingFeature.Orientation,

@@ -2,7 +2,6 @@ package com.rcplayer.app.ui.player
 
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.only
-import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.shape.CircleShape
@@ -63,12 +62,12 @@ internal fun PanelFrame(
     val p = RcTheme.palette
     val shape = RcTheme.style.corner(24.dp)
     val closeFocus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { closeFocus.requestFocus() }
+    LaunchedEffect(Unit) { runCatching { closeFocus.requestFocus() } }
     Row(
         modifier
             .padding(vertical = 10.dp, horizontal = 8.dp)
             .rcOverlaySurface(shape, backing = 0.84f)
-            .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Vertical + WindowInsetsSides.End))
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Vertical + WindowInsetsSides.End))
             .focusGroup()
             // Keep touches in blank panel space from hitting the video underneath.
             .pointerInput(Unit) {
@@ -99,7 +98,7 @@ internal fun PanelFrame(
             ) {
                 Text(title, Modifier.weight(1f), color = p.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
                 IconButton(onClick = close, modifier = Modifier.focusRequester(closeFocus)) {
-                    Icon(Icons.Rounded.Close, "Close settings", tint = p.textPrimary)
+                    Icon(Icons.Rounded.Close, "Close $title", tint = p.textPrimary)
                 }
             }
             content()

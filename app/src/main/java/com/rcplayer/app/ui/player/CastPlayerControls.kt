@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -42,12 +43,19 @@ import com.rcplayer.app.ui.components.rcOverlaySurface
 import com.rcplayer.app.core.contracts.RcTheme
 
 @Composable
-internal fun CastAction(onClick: () -> Unit) {
+internal fun CastAction(enabled: Boolean = true, onClick: () -> Unit) {
     val palette = RcTheme.palette
-    IconButton(onClick = onClick, modifier = Modifier.size(42.dp)) {
-        Icon(Icons.Default.Cast, contentDescription = "Cast", tint = palette.textPrimary)
+    IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.size(48.dp)) {
+        val tint = if (enabled) palette.textPrimary else palette.textMuted.copy(alpha = .45f)
+        Icon(Icons.Default.Cast, contentDescription = "Cast", tint = tint)
     }
 }
+
+internal fun shouldShowCastErrorBanner(
+    isCasting: Boolean,
+    errorMessage: String?,
+    dismissedError: String?,
+): Boolean = !isCasting && !errorMessage.isNullOrBlank() && errorMessage != dismissedError
 
 @Composable
 internal fun CastControlBar(
@@ -57,8 +65,35 @@ internal fun CastControlBar(
     onStop: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    if (!state.isCasting) return
+    var dismissedError by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(state.isCasting, state.isConnecting, state.errorMessage) {
+        if (state.isCasting || state.isConnecting || state.errorMessage == null) dismissedError = null
+    }
     val palette = RcTheme.palette
+    if (!state.isCasting) {
+        val error = state.errorMessage
+        if (!shouldShowCastErrorBanner(state.isCasting, error, dismissedError)) return
+        Row(
+            modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp)
+                .rcOverlaySurface(RcTheme.style.cardShape).padding(horizontal = 12.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                error.orEmpty(),
+                color = palette.error,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            IconButton(onClick = { dismissedError = error }, modifier = Modifier.size(48.dp)) {
+                Icon(Icons.Default.Close, contentDescription = "Dismiss cast error", tint = palette.textPrimary)
+            }
+        }
+        return
+    }
     val maximum = state.durationMs.coerceAtLeast(1L)
     var seekPosition by remember { mutableFloatStateOf(state.positionMs.coerceIn(0, maximum).toFloat()) }
     var seeking by remember { mutableStateOf(false) }
@@ -71,7 +106,7 @@ internal fun CastControlBar(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        IconButton(onClick = onTogglePlayback, modifier = Modifier.size(38.dp)) {
+        IconButton(onClick = onTogglePlayback, modifier = Modifier.size(48.dp)) {
             Icon(if (state.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
                 contentDescription = if (state.isPlaying) "Pause casting" else "Resume casting", tint = palette.textPrimary)
         }
@@ -92,7 +127,7 @@ internal fun CastControlBar(
                 Text(formatCastTime(state.durationMs), color = palette.textMuted, fontSize = 10.sp)
             }
         }
-        IconButton(onClick = onStop, modifier = Modifier.size(36.dp)) {
+        IconButton(onClick = onStop, modifier = Modifier.size(48.dp)) {
             Icon(Icons.Default.Close, contentDescription = "Stop casting", tint = palette.textPrimary)
         }
     }
@@ -109,7 +144,7 @@ internal fun CastDevicePickerDialog(
     val palette = RcTheme.palette
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Column(
-            Modifier.widthIn(min = 280.dp, max = 420.dp).fillMaxWidth(0.9f)
+            Modifier.safeDrawingPadding().widthIn(min = 280.dp, max = 420.dp).fillMaxWidth(0.9f)
                 .rcOverlaySurface(RcTheme.style.cardShape).padding(20.dp),
         ) {
             Text("Cast to TV", color = palette.textPrimary, fontSize = 20.sp, fontWeight = FontWeight.Bold)

@@ -2,6 +2,7 @@ package com.rcplayer.app.ui.library
 
 import android.net.Uri
 import com.rcplayer.app.core.contracts.*
+import com.rcplayer.app.core.model.NaturalNameOrder
 import com.rcplayer.app.core.model.BrowserPresentation
 import com.rcplayer.app.core.model.BrowserSortField
 import com.rcplayer.app.core.model.BrowserSortOrder
@@ -43,6 +44,9 @@ data class LibraryUiState(
     val resumePositions: Map<String, Long> = emptyMap(),
     val thumbnails: Map<String, ByteArray?> = emptyMap(),
     val isRefreshing: Boolean = false,
+    val refreshErrorMessage: String? = null,
+    // True when the media permission was refused, so the screen offers "Allow access" and app settings.
+    val refreshAccessDenied: Boolean = false,
 )
 
 @OptIn(FlowPreview::class)
@@ -79,18 +83,44 @@ class LibraryViewModel(
         }
         scope.launch {
             settingsStore.settingsFlow
-                .map { it.homeFolderViewEnabled to it.tmdbArtworkEnabled }
+                .map { it.libraryGroupMode to it.libraryViewMode }
                 .distinctUntilChanged()
-                .collect { (enabled, tmdbArtworkEnabled) ->
-                    state.update {
-                        it.copy(
+                .collect { (groupMode, viewMode) ->
+                    state.update { current ->
+                        current.copy(presentation = current.presentation.copy(groupBy = groupMode, viewMode = viewMode))
+                    }
+                    filterOptions.update { it.copy(presentation = state.value.presentation) }
+                }
+        }
+        scope.launch {
+            settingsStore.settingsFlow
+                .map {
+                    Triple(
+                        it.homeFolderViewEnabled,
+                        it.tmdbArtworkEnabled,
+                        it.librarySortField?.let { field -> field to it.librarySortOrder },
+                    )
+                }
+                .distinctUntilChanged()
+                .collect { (enabled, tmdbArtworkEnabled, sorting) ->
+                    state.update { current ->
+                        current.copy(
                             folderViewEnabled = enabled,
                             tmdbArtworkEnabled = tmdbArtworkEnabled,
-                            selectedFolder = if (enabled) it.selectedFolder else null,
+                            selectedFolder = if (enabled) current.selectedFolder else null,
+                            presentation = sorting?.let { (field, order) ->
+                                current.presentation.copy(sortField = field, sortOrder = order)
+                            } ?: current.presentation,
                         )
                     }
-                    filterOptions.update {
-                        it.copy(folderViewEnabled = enabled, selectedFolder = if (enabled) it.selectedFolder else null)
+                    filterOptions.update { options ->
+                        options.copy(
+                            folderViewEnabled = enabled,
+                            selectedFolder = if (enabled) options.selectedFolder else null,
+                            presentation = sorting?.let { (field, order) ->
+                                options.presentation.copy(sortField = field, sortOrder = order)
+                            } ?: options.presentation,
+                        )
                     }
                 }
         }
@@ -103,14 +133,13 @@ class LibraryViewModel(
                 fun VideoItem.withPosition() = positions[id]?.let { copy(lastPositionMs = it) } ?: this
                 Triple(
                     local.map { it.withPosition() },
-                    recent.map { it.withPosition() }.sortedByDescending { it.lastPlayedEpochMs },
+                    dropDeletedVideos(recent, local).map { it.withPosition() }
+                        .sortedByDescending { it.lastPlayedEpochMs },
                     positions,
                 )
             }.flowOn(computationDispatcher).collect { (local, recent, positions) ->
                 allVideos.value = local
-                val resume = recent.firstOrNull {
-                    it.lastPositionMs > 0 && (it.durationMs <= 0 || it.lastPositionMs < it.durationMs)
-                }
+                val resume = continueWatchingCandidate(recent)
                 state.update {
                     it.copy(
                         recentVideos = recent,
@@ -178,10 +207,11 @@ class LibraryViewModel(
     private fun folderComparator(
         presentation: BrowserPresentation,
     ): Comparator<Map.Entry<String, List<VideoItem>>> {
-        val byName = compareBy<Map.Entry<String, List<VideoItem>>> { folderDisplayName(it.key).lowercase() }
+        val byName = compareBy<Map.Entry<String, List<VideoItem>>, String>(NaturalNameOrder) { folderDisplayName(it.key) }
         val field: Comparator<Map.Entry<String, List<VideoItem>>> = when (presentation.sortField) {
             BrowserSortField.SIZE -> compareBy { folder -> folder.value.sumOf { it.sizeBytes } }
             BrowserSortField.DATE_ADDED -> compareBy { folder -> folder.value.maxOf { it.dateAddedEpochMs } }
+            BrowserSortField.DATE_MODIFIED -> compareBy { folder -> folder.value.maxOf { it.dateModifiedEpochMs } }
             BrowserSortField.LAST_PLAYED -> compareBy { folder -> folder.value.maxOf { it.lastPlayedEpochMs } }
             BrowserSortField.DURATION -> compareBy { folder -> folder.value.sumOf { it.durationMs } }
             else -> byName
@@ -196,12 +226,35 @@ class LibraryViewModel(
     private fun folderDisplayName(normalizedPath: String): String =
         normalizedPath.substringAfterLast('/').substringAfterLast('\\').ifBlank { "Root" }
 
+    private var refreshAgain = false
+
     fun refresh() {
-        if (state.value.isRefreshing) return
+        if (state.value.isRefreshing) {
+            // Asked for while a scan is running, as when permission is granted mid-scan.
+            refreshAgain = true
+            return
+        }
         state.update { it.copy(isRefreshing = true) }
         scope.launch {
             try {
-                mediaLibraryRepository.refreshLocalVideos()
+                do {
+                    refreshAgain = false
+                    mediaLibraryRepository.refreshLocalVideos()
+                } while (refreshAgain)
+                state.update { it.copy(refreshErrorMessage = null, refreshAccessDenied = false) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                state.update {
+                    it.copy(
+                        refreshErrorMessage = if (failure is SecurityException) {
+                            "Video access is blocked. Allow access to the videos on this device, or import files to browse them here."
+                        } else {
+                            failure.message ?: "Unable to refresh local videos."
+                        },
+                        refreshAccessDenied = failure is SecurityException,
+                    )
+                }
             } finally {
                 state.update { it.copy(isRefreshing = false) }
             }
@@ -225,8 +278,15 @@ class LibraryViewModel(
     }
 
     fun setPresentation(presentation: BrowserPresentation) {
+        val previous = state.value.presentation
         state.update { it.copy(presentation = presentation) }
         filterOptions.update { it.copy(presentation = presentation) }
+        if (previous.sortField != presentation.sortField || previous.sortOrder != presentation.sortOrder) {
+            scope.launch { settingsStore.setLibrarySorting(presentation.sortField, presentation.sortOrder) }
+        }
+        if (previous.groupBy != presentation.groupBy || previous.viewMode != presentation.viewMode) {
+            scope.launch { settingsStore.setLibraryLayout(presentation.groupBy, presentation.viewMode) }
+        }
     }
 
     fun toggleFolderView() {
@@ -288,4 +348,21 @@ class LibraryViewModel(
             }
         }
     }
+}
+
+/**
+ * The most recent video that was started but not finished, judged by the same rule as the watched badge,
+ * so a video shown as watched is never offered as "Resume".
+ */
+internal fun continueWatchingCandidate(recent: List<VideoItem>): VideoItem? =
+    recent.firstOrNull { it.lastPositionMs > 0L && !EpisodeOrdering.isWatched(it) }
+
+/**
+ * History entries for videos deleted from the device are hidden rather than offered and failing to
+ * play. An empty scan hides nothing: it means not scanned yet, no permission or storage removed.
+ */
+internal fun dropDeletedVideos(recent: List<VideoItem>, scanned: List<VideoItem>): List<VideoItem> {
+    if (scanned.isEmpty()) return recent
+    val present = scanned.mapTo(HashSet()) { it.id }
+    return recent.filter { !it.uri.startsWith("content://media/") || it.id in present }
 }

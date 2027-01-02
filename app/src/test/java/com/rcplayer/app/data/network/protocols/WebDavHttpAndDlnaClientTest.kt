@@ -31,7 +31,8 @@ class WebDavHttpAndDlnaClientTest {
                 else -> it.reply("""<d:multistatus xmlns:d="DAV:">
                     <d:response><d:href>/dav/</d:href><d:collection/></d:response>
                     <d:response><d:href>/dav/TV/</d:href><d:collection /></d:response>
-                    <d:response><d:href>$root/dav/A%20B.MKV</d:href><d:getcontentlength>42</d:getcontentlength></d:response>
+                    <d:response><d:href>$root/dav/A%20B.MKV</d:href><d:getcontentlength>42</d:getcontentlength>
+                        <d:getlastmodified>Tue, 02 Jan 2024 03:04:05 GMT</d:getlastmodified></d:response>
                     <d:response><d:href>/dav/art.png</d:href></d:response></d:multistatus>""", 207)
             }
         }
@@ -42,6 +43,7 @@ class WebDavHttpAndDlnaClientTest {
         assertEquals(listOf("TV", "A B.MKV"), entries.map { it.name })
         assertTrue(entries.first().isDirectory)
         assertEquals(42L, entries.last().sizeBytes)
+        assertEquals(java.time.Instant.parse("2024-01-02T03:04:05Z").toEpochMilli(), entries.last().dateModifiedEpochMs)
         assertEquals("A B.MKV", entries.last().fullPath)
     }
 
@@ -49,12 +51,15 @@ class WebDavHttpAndDlnaClientTest {
         server.createContext("/api/videos") { it.reply("", 404) }
         server.createContext("/films/") {
             it.reply("""<a href="../">up</a><a href='TV shows/'>TV</a><a href="a+b%20c.mp4">play</a>
+                <a href="stream.mp4?token=1">one</a><a href="stream.mp4?token=2">two</a>
                 <a href="notes.txt">notes</a><a href="?sort=date">sort</a>""")
         }
         for (type in listOf(NetworkProtocol.HTTP, NetworkProtocol.RC_SHARE)) {
             val entries = client.listDirectory(profile(type).copy(basePath = "films")).getOrThrow()
-            assertEquals(listOf("TV shows", "a+b c.mp4"), entries.map { it.name })
-            assertEquals("$root/films/a+b%20c.mp4", entries.last().streamUri)
+            assertEquals(listOf("TV shows", "a+b c.mp4", "stream.mp4", "stream.mp4"), entries.map { it.name })
+            assertEquals("$root/films/a+b%20c.mp4", entries[1].streamUri)
+            assertEquals("$root/films/stream.mp4?token=1", entries[2].streamUri)
+            assertEquals("$root/films/stream.mp4?token=2", entries[3].streamUri)
         }
     }
 
@@ -68,13 +73,14 @@ class WebDavHttpAndDlnaClientTest {
 
     @Test fun shareResolvesRelativeStreamsAndJsonEscapes() = runBlocking {
         server.createContext("/api/videos") {
-            it.reply("""{"videos":[{"id":"1","title":"A \"Film\"","streamUrl":"/stream/1","sizeBytes":99,"durationMs":500}]}""")
+            it.reply("""{"videos":[{"id":"1","title":"A \"Film\"","streamUrl":"/stream/1","sizeBytes":99,"durationMs":500,"dateModifiedEpochMs":1700000000000}]}""")
         }
         val entry = client.listDirectory(profile(NetworkProtocol.RC_SHARE)).getOrThrow().single()
         assertEquals("A \"Film\"", entry.name)
         assertEquals("$root/stream/1", entry.streamUri)
         assertEquals(99L, entry.sizeBytes)
         assertEquals(500L, entry.durationMs)
+        assertEquals(1_700_000_000_000L, entry.dateModifiedEpochMs)
     }
 
     @Test fun dlnaDiscoversServiceAndBrowsesEscapedObjects() = runBlocking {
@@ -174,6 +180,8 @@ class JellyfinPlexProtocolClientTest {
         assertTrue("Token=\"jellyfin-secret\"" in providerHeaders(signedIn).getValue("Authorization"))
         assertEquals("${root}/Videos/movie-id/stream?static=true",
             mediaServerStreamUri(signedIn, "movie-id").toASCIIString())
+        assertEquals("${root}/Videos/movie%20id/stream?static=true",
+            mediaServerStreamUri(signedIn, "movie id").toASCIIString())
         val library = client.listDirectory(signedIn).getOrThrow().single()
         assertTrue(library.isDirectory)
         assertEquals("library-1", library.fullPath)
@@ -225,7 +233,7 @@ class JellyfinPlexProtocolClientTest {
         server.createContext("/library/metadata/show-1/children") {
             seenUris += it.requestURI.toString()
             if (it.header("X-Plex-Token") != "plex-secret") return@createContext it.reply("", 401)
-            it.reply("""{"MediaContainer":{"Metadata":[{"ratingKey":"season-1","type":"season","title":"Season 1"}]}}""")
+            it.reply("""{"MediaContainer":{"Metadata":[{"ratingKey":"season-1","type":"season","title":"Season 1","updatedAt":1700000000}]}}""")
         }
         server.createContext("/library/metadata/season-1/children") {
             seenUris += it.requestURI.toString()
@@ -250,6 +258,7 @@ class JellyfinPlexProtocolClientTest {
         assertEquals(120000L, movie.durationMs)
         val season = client.listDirectory(profile, "/library/metadata/show-1/children").getOrThrow().single()
         assertTrue(season.isDirectory)
+        assertEquals(1_700_000_000_000L, season.dateModifiedEpochMs)
         val episode = client.listDirectory(profile, season.fullPath).getOrThrow().single()
         assertFalse(episode.isDirectory)
         assertEquals("/library/parts/part-2/file", episode.fullPath)

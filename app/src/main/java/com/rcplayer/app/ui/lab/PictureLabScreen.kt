@@ -1,5 +1,6 @@
 package com.rcplayer.app.ui.lab
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.geometry.Offset
@@ -50,7 +51,9 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.TouchApp
 import com.rcplayer.app.ui.components.RcButton as Button
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.ui.window.Dialog
@@ -79,6 +82,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
@@ -103,6 +107,8 @@ import com.rcplayer.app.core.model.RcUiStyle
 import com.rcplayer.app.core.model.SubtitleSizePreset
 import com.rcplayer.app.ui.adaptive.DeviceLayoutClassifier
 import com.rcplayer.app.ui.adaptive.rememberDeviceLayoutProfile
+import com.rcplayer.app.ui.theme.interactiveBorderColor
+import com.rcplayer.app.ui.theme.paletteFor
 import com.rcplayer.app.ui.theme.rememberThemePalette
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -140,6 +146,9 @@ fun SettingsPictureLabScreen(
         expandedFamilyKeys = next.joinToString("|")
     }
 
+    // Opened from the player, Back returns to the video instead of leaving the app.
+    BackHandler(enabled = onBack != null) { onBack?.invoke() }
+
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -155,9 +164,10 @@ fun SettingsPictureLabScreen(
                 }
             },
         ) {
-            // Capped so a long model name cannot squeeze the screen title at large font sizes.
+            // Capped so a long model name cannot squeeze the screen title at large font sizes. A wide
+            // screen has room for the whole status.
             Tag(
-                modifier = Modifier.widthIn(max = 180.dp),
+                modifier = Modifier.widthIn(max = if (layout.widthDp >= 600) 360.dp else 180.dp),
                 text = state.aiState.statusBadge,
                 color = if (state.aiState.isProcessingActive) p.success else p.accent,
             )
@@ -192,6 +202,8 @@ fun SettingsPictureLabScreen(
                         item(key = "section_device_adaptation") {
                             DeviceAdaptationCard()
                         }
+                        item(key = "section_tmdb_credits") { TmdbCreditsCard() }
+                        item(key = "section_licences") { LicencesCard() }
                     }
                     LazyColumn(
                         modifier = Modifier
@@ -314,7 +326,6 @@ private fun LazyListScope.pictureAndAiItems(
                     status = status,
                     isSelected = ai.activeModelId == status.spec.id && status.isInstalled && settings.aiAlwaysOn,
                     onSelect = {
-                        if (!settings.aiAlwaysOn) vm.setAiAlwaysOn(true)
                         vm.selectAiModel(status.spec.id)
                     },
                     onDownload = { vm.downloadAiModel(status.spec.id) },
@@ -452,6 +463,7 @@ private fun PictureEnhancementCard(state: SettingsLabUiState, vm: PictureLabView
                 title = "HDR / SDR Output Mode",
                 detail = "${hdr.label} · $hdrDetail · ${state.hdrStatusSummary}",
                 items = state.availableHdrModes,
+                selected = hdr,
                 label = HdrModePreference::label,
                 select = vm::selectHdrPreference,
             )
@@ -520,7 +532,7 @@ private fun PictureEnhancementCard(state: SettingsLabUiState, vm: PictureLabView
                 Slider(
                     value = localSharpness,
                     onValueChange = { localSharpness = it },
-                    onValueChangeFinished = { vm.setSharpnessPercent(localSharpness.roundToInt()) },
+                    onValueChangeFinished = { vm.commitSharpnessPercent(localSharpness.roundToInt()) },
                     enabled = settings.sharpenEnabled,
                     valueRange = 0f..100f,
                 )
@@ -560,7 +572,11 @@ private fun AiCatalogHeader(
         modifier = Modifier.padding(top = 6.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             Text(
                 text = "AI Enhancement Models",
                 modifier = Modifier.weight(1f),
@@ -616,7 +632,7 @@ private fun AiCatalogHeader(
             shape = RcTheme.style.buttonShape,
             colors = OutlinedTextFieldDefaults.colors(
                 focusedBorderColor = p.accent,
-                unfocusedBorderColor = p.border.copy(alpha = 0.7f),
+                unfocusedBorderColor = interactiveBorderColor(p),
                 focusedContainerColor = fill,
                 unfocusedContainerColor = fill,
                 focusedTextColor = p.textPrimary,
@@ -640,7 +656,7 @@ private fun AiStrengthCard(
     val hasSelectedModel = isAiStrengthControlEnabled(ai, aiAlwaysOn)
     SettingsSurfaceCard(modifier = Modifier.padding(top = 4.dp)) {
         Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     text = "Enhancement Strength · ${localStrength.roundToInt()}%",
                     modifier = Modifier.weight(1f),
@@ -688,7 +704,7 @@ private fun GestureModeSettingsCard(
                 change = vm::setGesturesEnabled,
             )
 
-            Column(modifier = Modifier.alpha(if (masterOn) 1f else 0.45f)) {
+            Column {
                 Toggle(
                     title = "Left Brightness Swipe",
                     detail = "Swipe vertically on the left side for brightness",
@@ -798,20 +814,21 @@ private fun <T> SegmentedSelectorRow(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .alpha(if (enabled) 1f else 0.45f)
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
                 text = title,
                 modifier = Modifier.weight(1f),
-                color = p.textPrimary,
+                color = if (enabled) p.textPrimary else p.textMuted,
                 fontSize = 13.5.sp,
                 fontWeight = FontWeight.SemiBold,
             )
             Text(
                 text = valueLabel,
-                color = p.accent,
+                color = if (enabled) p.accent else p.textMuted,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Bold,
                 style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
@@ -836,11 +853,16 @@ private fun <T> SegmentedSelectorRow(
                 ) {
                     Text(
                         text = optionLabel(option),
-                        color = if (isSelected) p.accent else p.textPrimary,
+                        color = when {
+                            !enabled -> p.textMuted
+                            isSelected -> p.accent
+                            else -> p.textPrimary
+                        },
                         fontSize = 11.sp,
                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                         style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
-                        maxLines = 1,
+                        maxLines = 2,
+                        textAlign = TextAlign.Center,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
@@ -852,14 +874,15 @@ private fun <T> SegmentedSelectorRow(
     }
 }
 
-private val swatches = mapOf(
-    RcThemeId.PULSE to listOf(Color(0xFF5AE2D1), Color(0xFF0B1724)),
-    RcThemeId.AURORA to listOf(Color(0xFFA99AFF), Color(0xFF15122B)),
-    RcThemeId.EMBER to listOf(Color(0xFFEFB96B), Color(0xFF21170C)),
-    RcThemeId.OLED_BLACK to listOf(Color(0xFF00E5FF), Color.Black),
-    RcThemeId.GLACIER to listOf(Color(0xFF63B3FF), Color(0xFF111D2E)),
-    RcThemeId.MATERIAL_YOU to listOf(Color(0xFF8BE9FD), Color(0xFFB39DFF)),
-)
+internal fun themeSwatchColors(
+    theme: RcThemeId,
+    dynamicPalette: com.rcplayer.app.core.contracts.RcPalette,
+): List<Color> = if (theme == RcThemeId.MATERIAL_YOU) {
+    listOf(dynamicPalette.accent, dynamicPalette.secondaryAccent)
+} else {
+    val palette = paletteFor(theme)
+    listOf(palette.accent, palette.canvasStart)
+}
 
 @Composable
 private fun StyleAndThemeStudio(state: SettingsLabUiState, vm: PictureLabViewModel) {
@@ -905,14 +928,13 @@ private fun StyleAndThemeStudio(state: SettingsLabUiState, vm: PictureLabViewMod
 
         Text("Accent colour", color = p.textPrimary, style = MaterialTheme.typography.titleSmall)
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            swatches.entries.chunked(3).forEach { rowItems ->
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    rowItems.forEach { (theme, defaultColors) ->
-                        val colors = if (theme == RcThemeId.MATERIAL_YOU) {
-                            listOf(dynamicPalette.accent, dynamicPalette.secondaryAccent)
-                        } else {
-                            defaultColors
-                        }
+            RcThemeId.entries.chunked(3).forEach { rowItems ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    rowItems.forEach { theme ->
+                        val colors = themeSwatchColors(theme, dynamicPalette)
                         val selected = settings.themeId == theme
                         Column(
                             modifier = Modifier
@@ -969,6 +991,7 @@ private fun StyleAndThemeStudio(state: SettingsLabUiState, vm: PictureLabViewMod
                 modifier = Modifier
                     .fillMaxWidth(0.96f)
                     .fillMaxHeight(0.94f)
+                    .background(p.canvasStart, s.cardShape)
                     .rcSurface(s.cardShape, highlighted = true)
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -1189,14 +1212,15 @@ private fun PlaybackAndNetworkCard(
         SettingsSurfaceCard {
             Choice(
                 title = "Orientation Mode",
-                detail = settings.orientationPreference.label,
+                detail = orientationPreferenceDetail(settings.orientationPreference),
                 items = OrientationPreference.entries,
+                selected = settings.orientationPreference,
                 label = OrientationPreference::label,
                 select = vm::selectOrientation,
             )
             Toggle(
-                title = "SMB Next-Video Prefetch",
-                detail = "4 MB read-ahead buffer",
+                title = "Network Next-Video Prefetch",
+                detail = "Reads up to 16 MB ahead of the next video from network sources",
                 checked = settings.smbPrefetchEnabled,
                 change = vm::setSmbPrefetchEnabled,
             )
@@ -1231,10 +1255,11 @@ private fun PlaybackAndNetworkCard(
                     .clickable(onClick = manage)
                     .padding(horizontal = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Labels(
                     title = "Local Network & Sharing",
-                    detail = "${state.savedSharesCount} saved hosts · LAN Scan & Share",
+                    detail = savedHostsDetail(state.savedSharesCount),
                     modifier = Modifier.weight(1f),
                 )
                 Icon(Icons.Default.ChevronRight, null, tint = p.accent)
@@ -1267,7 +1292,12 @@ private fun DeviceAdaptationCard() {
                     style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
                 )
             }
-            Icon(Icons.Default.ExpandMore, null, tint = p.accent)
+            Icon(
+                Icons.Default.ExpandMore,
+                contentDescription = if (expanded) "Collapse device support" else "Expand device support",
+                tint = p.accent,
+                modifier = Modifier.rotate(if (expanded) 180f else 0f),
+            )
         }
         if (expanded) {
             HorizontalDivider(color = p.border.copy(alpha = 0.6f))
@@ -1285,8 +1315,24 @@ private fun DeviceAdaptationCard() {
     }
 }
 
+internal fun orientationPreferenceDetail(preference: OrientationPreference): String = when (preference) {
+    OrientationPreference.AUTO -> "Auto · Follow device rotation"
+    OrientationPreference.PORTRAIT -> "Portrait · Lock player to portrait"
+    OrientationPreference.LANDSCAPE -> "Landscape · Lock player to landscape"
+}
+
+internal fun savedHostsDetail(count: Int): String =
+    "$count saved ${if (count == 1) "host" else "hosts"} · LAN Scan & Share"
+
 @Composable
-private fun <T> Choice(title: String, detail: String, items: List<T>, label: (T) -> String, select: (T) -> Unit) {
+private fun <T> Choice(
+    title: String,
+    detail: String,
+    items: List<T>,
+    selected: T,
+    label: (T) -> String,
+    select: (T) -> Unit,
+) {
     val p = RcTheme.palette
     var expanded by remember { mutableStateOf(false) }
     Box {
@@ -1297,9 +1343,15 @@ private fun <T> Choice(title: String, detail: String, items: List<T>, label: (T)
                 .clickable { expanded = true }
                 .padding(horizontal = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Labels(title, detail, Modifier.weight(1f))
-            Icon(Icons.Default.ExpandMore, null, tint = p.accent)
+            Icon(
+                Icons.Default.ExpandMore,
+                contentDescription = null,
+                tint = p.accent,
+                modifier = Modifier.rotate(if (expanded) 180f else 0f),
+            )
         }
         DropdownMenu(
             expanded = expanded,
@@ -1307,8 +1359,20 @@ private fun <T> Choice(title: String, detail: String, items: List<T>, label: (T)
             containerColor = p.cardElevated,
         ) {
             items.forEach { item ->
+                val isSelected = item == selected
                 DropdownMenuItem(
-                    text = { Text(label(item), color = p.textPrimary) },
+                    text = {
+                        Text(
+                            label(item),
+                            color = if (isSelected) p.accent else p.textPrimary,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                        )
+                    },
+                    trailingIcon = if (isSelected) {
+                        { Icon(Icons.Default.Check, contentDescription = "Selected", tint = p.accent, modifier = Modifier.size(18.dp)) }
+                    } else {
+                        null
+                    },
                     onClick = {
                         expanded = false
                         select(item)
@@ -1331,7 +1395,7 @@ private fun SubtitleSizeRow(selected: SubtitleSizePreset, onSelect: (SubtitleSiz
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
                 text = "Subtitle Size",
                 modifier = Modifier.weight(1f),
@@ -1359,7 +1423,7 @@ private fun SubtitleSizeRow(selected: SubtitleSizePreset, onSelect: (SubtitleSiz
                         .heightIn(min = 48.dp)
                         .rcSurface(pillShape, highlighted = isSelected)
                         .selectable(isSelected, role = Role.RadioButton) { onSelect(preset) }
-                        .padding(vertical = 8.dp),
+                        .padding(horizontal = 4.dp, vertical = 8.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
@@ -1367,7 +1431,8 @@ private fun SubtitleSizeRow(selected: SubtitleSizePreset, onSelect: (SubtitleSiz
                         color = if (isSelected) p.accent else p.textPrimary,
                         fontSize = 12.sp,
                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                        maxLines = 1,
+                        maxLines = 2,
+                        textAlign = TextAlign.Center,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
@@ -1391,9 +1456,11 @@ private fun Toggle(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 56.dp)
+            .alpha(if (enabled) 1f else 0.45f)
             .toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = change)
             .padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Labels(title, detail, Modifier.weight(1f))
         Switch(
@@ -1441,6 +1508,21 @@ private fun AiModelRow(
         String.format(Locale.ROOT, "%.2f MiB · weights + config", spec.totalArtifactBytes / (1024.0 * 1024.0))
     } else {
         String.format(Locale.ROOT, "%.1f KiB · shader source", spec.sizeBytes / 1024.0)
+    }
+    var confirmDelete by remember { mutableStateOf(false) }
+    if (confirmDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text("Delete ${spec.displayName}?") },
+            text = { Text("The downloaded model is removed from this device. You can download it again later.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDelete = false
+                    onDelete()
+                }) { Text("Delete", color = p.warning) }
+            },
+            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } },
+        )
     }
     val rowModifier = Modifier
         .fillMaxWidth()
@@ -1508,7 +1590,7 @@ private fun AiModelRow(
                 AiModelInstallState.INSTALLED -> {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Tag(aiModelRowStatusTag(isSelected), if (isSelected) p.accent else p.textMuted)
-                        IconButton(onClick = onDelete, modifier = Modifier.size(48.dp)) {
+                        IconButton(onClick = { confirmDelete = true }, modifier = Modifier.size(48.dp)) {
                             Icon(Icons.Default.Delete, contentDescription = "Delete ${spec.displayName}", tint = p.textMuted, modifier = Modifier.size(20.dp))
                         }
                     }

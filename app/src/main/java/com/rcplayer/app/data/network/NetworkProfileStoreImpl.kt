@@ -19,6 +19,8 @@ import com.rcplayer.app.data.settings.SmbCredentials
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emptyFlow
@@ -28,6 +30,10 @@ import kotlinx.coroutines.flow.onEmpty
 import kotlinx.coroutines.withContext
 
 interface NetworkProfilePersistence : SettingsPersistence
+
+interface NetworkProfileCredentialRecovery {
+    val credentialReentryProfileIds: StateFlow<Set<String>>
+}
 
 class InMemoryNetworkProfilePersistence :
     NetworkProfilePersistence, SettingsPersistence by InMemorySettingsPersistence()
@@ -97,21 +103,41 @@ class NetworkProfileStoreImpl(
     private val persistence: NetworkProfilePersistence,
     legacySmbSharesFlow: Flow<List<SmbShareConfig>> = emptyFlow(),
     private val onDeleteLegacyShare: (suspend (String) -> Unit)? = null,
-) : NetworkProfileStore {
+    legacyCredentialReentryIdsFlow: Flow<Set<String>> = emptyFlow(),
+) : NetworkProfileStore, NetworkProfileCredentialRecovery {
     constructor(
         context: Context,
         legacySmbSharesFlow: Flow<List<SmbShareConfig>> = emptyFlow(),
         onDeleteLegacyShare: (suspend (String) -> Unit)? = null,
-    ) : this(DataStoreNetworkProfilePersistence(context), legacySmbSharesFlow, onDeleteLegacyShare)
+        legacyCredentialReentryIdsFlow: Flow<Set<String>> = emptyFlow(),
+    ) : this(
+        DataStoreNetworkProfilePersistence(context),
+        legacySmbSharesFlow,
+        onDeleteLegacyShare,
+        legacyCredentialReentryIdsFlow,
+    )
+
+    private val recoveryIds = MutableStateFlow<Set<String>>(emptySet())
+    override val credentialReentryProfileIds: StateFlow<Set<String>> = recoveryIds
+    @Volatile
+    private var latestLegacyUnavailable: Set<String> = emptySet()
+
+    private data class SavedProfilesSnapshot(
+        val profiles: List<NetworkHostProfile>,
+        val unavailableIds: Set<String>,
+    )
 
     private val saved = persistence.data.map { prefs ->
-        prefs.orders().entries.sortedBy { it.value }.mapNotNull { (id, _) ->
+        val unavailable = linkedSetOf<String>()
+        val profiles = prefs.orders().entries.sortedBy { it.value }.mapNotNull { (id, _) ->
             val keys = Keys(id)
-            val credentials = prefs[keys.token]?.let { token ->
-                runCatching { persistence.credentials(token) }.getOrNull()
-            } ?: return@mapNotNull null
             val protocol = NetworkProtocol.entries.find { it.name == prefs[keys.protocol] }
                 ?: return@mapNotNull null
+            val token = prefs[keys.token]
+            val credentials = token?.let { stored ->
+                runCatching { persistence.credentials(stored) }.getOrNull()
+            }
+            if (protocol.supportsCredentials && (token == null || credentials == null)) unavailable += id
             NetworkHostProfile(
                 id = id,
                 displayName = prefs[keys.display].orEmpty(),
@@ -120,9 +146,9 @@ class NetworkProfileStoreImpl(
                 port = prefs[keys.port] ?: protocol.defaultPort,
                 shareName = prefs[keys.share].orEmpty(),
                 basePath = prefs[keys.path].orEmpty(),
-                username = credentials.username,
-                password = credentials.password,
-                domain = credentials.domain,
+                username = credentials?.username.orEmpty(),
+                password = credentials?.password.orEmpty(),
+                domain = credentials?.domain.orEmpty(),
                 useHttps = prefs[keys.https] ?: false,
                 controlUrl = prefs[keys.control],
                 knownHosts = prefs[keys.knownHosts]?.let { stored ->
@@ -140,6 +166,7 @@ class NetworkProfileStoreImpl(
                 trustedSshHostKeyFingerprint = prefs[keys.trustedSshHostKeyFingerprint],
             )
         }
+        SavedProfilesSnapshot(profiles, unavailable)
     }
 
     override val favoriteFoldersFlow = persistence.data.map { prefs ->
@@ -158,27 +185,40 @@ class NetworkProfileStoreImpl(
     override val profilesFlow = combine(
         saved,
         legacySmbSharesFlow.onEmpty { emit(emptyList()) },
+        legacyCredentialReentryIdsFlow.onEmpty { emit(emptySet()) },
         persistence.data,
-    ) { profiles, shares, prefs ->
+    ) { snapshot, shares, legacyUnavailable, prefs ->
+        latestLegacyUnavailable = legacyUnavailable
+        val savedIds = snapshot.profiles.mapTo(mutableSetOf()) { it.id }
+        recoveryIds.value = snapshot.unavailableIds + (legacyUnavailable - savedIds)
         val legacy = shares.map { share ->
             NetworkHostProfile.fromSmbShareConfig(share).copy(
                 isFavorite = prefs[booleanPreferencesKey(FAVORITE + share.id)] ?: false,
             )
         }
-        (profiles + legacy).distinctBy { it.id }
+        (snapshot.profiles + legacy).distinctBy { it.id }
     }.distinctUntilChanged().flowOn(Dispatchers.IO)
 
     override suspend fun saveProfile(profile: NetworkHostProfile) = withContext(Dispatchers.IO) {
         val keys = Keys(profile.id)
         val token = "network:${UUID.randomUUID()}"
+        val blankCredentials = profile.username.isBlank() && profile.password.isBlank() && profile.domain.isBlank()
         var previous: String? = null
+        var retired: String? = null
         persistence.edit { prefs ->
             previous = prefs[keys.token]
-            persistence.putCredentials(token, SmbCredentials(profile.username, profile.password, profile.domain))
+            val preserveUnreadable = profile.protocol.supportsCredentials && blankCredentials && (
+                (previous != null && runCatching { persistence.credentials(previous!!) }.getOrNull() == null) ||
+                    (previous == null && profile.id in latestLegacyUnavailable)
+                )
+            if (!preserveUnreadable) {
+                persistence.putCredentials(token, SmbCredentials(profile.username, profile.password, profile.domain))
+                prefs[keys.token] = token
+                retired = previous
+            }
             if (prefs[keys.order] == null) {
                 prefs[keys.order] = (prefs.orders().values.maxOrNull() ?: 0L) + 1
             }
-            prefs[keys.token] = token
             prefs[keys.favorite] = profile.isFavorite
             prefs[keys.authMode] = profile.authMode.name
             prefs[keys.allowInsecureTransport] = profile.allowInsecureTransport
@@ -203,7 +243,7 @@ class NetworkProfileStoreImpl(
             else prefs[keys.trustedSshHostKeyFingerprint] = profile.trustedSshHostKeyFingerprint.trim()
         }
         // Only retire the old secret after committing its replacement.
-        previous?.let { persistence.putCredentials(it, null) }
+        retired?.let { persistence.putCredentials(it, null) }
         Unit
     }
 

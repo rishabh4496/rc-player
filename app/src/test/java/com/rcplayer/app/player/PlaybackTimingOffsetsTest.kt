@@ -6,10 +6,43 @@ import androidx.media3.common.C
 import androidx.media3.common.text.Cue
 import androidx.media3.extractor.text.CuesWithTiming
 import androidx.media3.extractor.text.SubtitleParser
+import java.nio.charset.Charset
+import java.nio.charset.StandardCharsets
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class PlaybackTimingOffsetsTest {
+    @Test
+    fun legacySubtitleTextIsConvertedToUtf8WithoutChangingUtf8OrBomText() {
+        val legacy = "café".toByteArray(Charset.forName("windows-1252"))
+        val padded = "ignore".toByteArray(StandardCharsets.UTF_8) + legacy + "tail".toByteArray()
+        val converted = normalizeSubtitleTextSample(padded, 6, legacy.size) { "windows-1252" }
+        assertEquals("café", String(converted, StandardCharsets.UTF_8))
+
+        val repeatedLegacySubtitle = (
+            "1\n00:00:01,000 --> 00:00:02,000\ncafé señor déjà vu\n\n".repeat(8)
+            ).toByteArray(Charset.forName("windows-1252"))
+        val detected = normalizeSubtitleTextSample(
+            repeatedLegacySubtitle,
+            0,
+            repeatedLegacySubtitle.size,
+            ::detectSubtitleCharset,
+        )
+        assertEquals(String(repeatedLegacySubtitle, Charset.forName("windows-1252")), String(detected, StandardCharsets.UTF_8))
+
+        val utf8 = "café".toByteArray(StandardCharsets.UTF_8)
+        var detectionRequested = false
+        assertArrayEquals(utf8, normalizeSubtitleTextSample(utf8, 0, utf8.size) {
+            detectionRequested = true
+            "windows-1252"
+        })
+        assertEquals(false, detectionRequested)
+
+        val utf16 = byteArrayOf(0xFF.toByte(), 0xFE.toByte(), 'x'.code.toByte(), 0)
+        assertArrayEquals(utf16, normalizeSubtitleTextSample(utf16, 0, utf16.size) { "windows-1252" })
+    }
+
     @Test
     fun audioClockOffsetMovesMediaTimeInBothDirections() {
         assertEquals(1_250_000L, shiftMediaTimeUs(1_000_000L, 250))

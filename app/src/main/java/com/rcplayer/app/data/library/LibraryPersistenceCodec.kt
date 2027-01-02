@@ -36,11 +36,12 @@ internal object LibraryPersistenceCodec {
         item.lastPlayedEpochMs.toString(),
         item.dateAddedEpochMs.toString(),
         item.subtitleUri.encodeNullableString(),
+        item.dateModifiedEpochMs.toString(),
     ).joinToString("|")
 
     private fun decodeVideoItem(value: String): VideoItem {
         val fields = value.split('|')
-        require(fields.size in 12..14)
+        require(fields.size in 12..15)
         return VideoItem(
             id = decodeString(fields[0]),
             title = decodeString(fields[1]),
@@ -56,6 +57,7 @@ internal object LibraryPersistenceCodec {
             lastPlayedEpochMs = fields[11].toLong(),
             dateAddedEpochMs = fields.getOrNull(12)?.toLongOrNull() ?: 0L,
             subtitleUri = fields.getOrNull(13)?.decodeNullableString(),
+            dateModifiedEpochMs = fields.getOrNull(14)?.toLongOrNull() ?: 0L,
         )
     }
 

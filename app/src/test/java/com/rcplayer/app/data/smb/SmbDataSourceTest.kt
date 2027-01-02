@@ -171,6 +171,23 @@ class SmbDataSourceTest {
         oldRead.join(1_000)
     }
 
+    @Test fun producerClosesHandleAfterReachingEof() {
+        val smallHandle = FakeHandle(10)
+        val localStream = SmbStream({ config }, FakeAdapter().apply { open = { smallHandle } }, null)
+        localStream.open(uri, 0, -1)
+        val out = ByteArray(10)
+        var read = 0
+        while (read < out.size) {
+            val n = localStream.read(out, read, out.size - read)
+            if (n < 0) break
+            read += n
+        }
+        awaitCondition { smallHandle.closes == 1 }
+        assertEquals(1, smallHandle.closes)
+        localStream.close()
+        assertEquals(1, smallHandle.closes)
+    }
+
     private fun awaitCondition(timeoutMs: Long = 2_000, condition: () -> Boolean) {
         val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
         while (!condition() && System.nanoTime() < deadline) Thread.sleep(5)

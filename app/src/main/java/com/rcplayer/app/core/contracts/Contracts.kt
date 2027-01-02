@@ -3,6 +3,10 @@ package com.rcplayer.app.core.contracts
 import android.net.Uri
 import com.rcplayer.app.core.model.AiModelSpec
 import com.rcplayer.app.core.model.AiModelStatus
+import com.rcplayer.app.core.model.BrowserGroupMode
+import com.rcplayer.app.core.model.BrowserSortField
+import com.rcplayer.app.core.model.BrowserSortOrder
+import com.rcplayer.app.core.model.BrowserViewMode
 import com.rcplayer.app.core.model.ComparisonMode
 import com.rcplayer.app.core.model.DecoderMode
 import com.rcplayer.app.core.model.DeviceHdrCapabilities
@@ -65,6 +69,14 @@ interface SettingsStore {
         verticalOffsetFraction: Float,
     ) {}
     suspend fun setHomeFolderViewEnabled(enabled: Boolean) {}
+    suspend fun setBrowserSorting(field: BrowserSortField, order: BrowserSortOrder) {}
+    suspend fun setLibrarySorting(field: BrowserSortField, order: BrowserSortOrder) {
+        setBrowserSorting(field, order)
+    }
+    suspend fun setNetworkSorting(field: BrowserSortField, order: BrowserSortOrder) {
+        setBrowserSorting(field, order)
+    }
+    suspend fun setLibraryLayout(groupMode: BrowserGroupMode, viewMode: BrowserViewMode) {}
     suspend fun setAudioBoostDb(db: Int) {}
     suspend fun setGesturesEnabled(enabled: Boolean) {}
     suspend fun setBrightnessGestureEnabled(enabled: Boolean) {}
@@ -98,6 +110,8 @@ interface MediaLibraryRepository {
 
     suspend fun refreshLocalVideos()
     suspend fun importLocalUris(uris: List<Uri>): List<VideoItem>
+    suspend fun findLocalSubtitleSidecar(item: VideoItem): String? = null
+    suspend fun grantLocalSubtitleFolder(uri: Uri, item: VideoItem): String? = null
     fun isImportedUri(uri: String): Boolean = false
     suspend fun removeImportedUri(uri: String): Boolean = false
     suspend fun recordPlayback(item: VideoItem, positionMs: Long)
@@ -125,6 +139,8 @@ interface PlaybackEngine {
     fun livePositionMs(itemId: String): Long? = positionMsFlow.value
 
     fun loadQueue(items: List<VideoItem>, startIndex: Int, startPositionMs: Long = 0L)
+    /** Applies an added or removed entry without restarting playback; false if it cannot. */
+    fun updateQueue(items: List<VideoItem>): Boolean = false
     fun playPause()
     fun seekTo(positionMs: Long)
     fun seekBy(deltaMs: Long)

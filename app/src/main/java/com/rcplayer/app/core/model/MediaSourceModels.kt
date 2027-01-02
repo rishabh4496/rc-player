@@ -21,6 +21,7 @@ data class VideoItem(
     val lastPlayedEpochMs: Long = 0L,
     val dateAddedEpochMs: Long = 0L,
     val subtitleUri: String? = null,
+    val dateModifiedEpochMs: Long = 0L,
 )
 
 data class SmbShareConfig(
@@ -69,6 +70,7 @@ data class SmbEntry(
     val sizeBytes: Long = 0L,
     val itemCountHint: Int? = null,
     val sidecarPath: String? = null,
+    val dateModifiedEpochMs: Long = 0L,
 )
 
 data class PlaybackQueue(
@@ -132,6 +134,7 @@ data class TrackOption(
     val label: String,
     val language: String? = null,
     val selected: Boolean = false,
+    val isBitmapSubtitle: Boolean = false,
 )
 
 enum class RepeatMode(val label: String) {

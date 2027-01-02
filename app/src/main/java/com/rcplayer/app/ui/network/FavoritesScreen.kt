@@ -9,6 +9,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -28,6 +30,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.NetworkCheck
@@ -107,7 +110,14 @@ fun FavoritesScreen(
     }
 
     var showAddDialog by rememberSaveable { mutableStateOf(false) }
-    var deleteCandidate by remember { mutableStateOf<NetworkHostProfile?>(null) }
+    var editingProfileId by rememberSaveable { mutableStateOf<String?>(null) }
+    val editingProfile = remember(state.savedProfiles, editingProfileId) {
+        editingProfileId?.let { id -> state.savedProfiles.find { it.id == id } }
+    }
+    var deleteCandidateId by rememberSaveable { mutableStateOf<String?>(null) }
+    val deleteCandidate = remember(state.savedProfiles, deleteCandidateId) {
+        deleteCandidateId?.let { id -> state.savedProfiles.find { it.id == id } }
+    }
 
     MediaGrid(modifier) {
         fullRow {
@@ -141,7 +151,16 @@ fun FavoritesScreen(
         state.errorMessage?.let { errorText ->
             fullRow {
                 MediaCard {
-                    Text(errorText, color = p.error, fontSize = 13.sp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(errorText, modifier = Modifier.weight(1f), color = p.error, fontSize = 13.sp)
+                        IconButton(onClick = viewModel::dismissError, modifier = Modifier.size(48.dp)) {
+                            Icon(Icons.Default.Close, contentDescription = "Dismiss error", tint = p.textMuted, modifier = Modifier.size(18.dp))
+                        }
+                    }
                 }
             }
         }
@@ -192,7 +211,9 @@ fun FavoritesScreen(
                 FavoriteDeviceCard(
                     profile = profile,
                     openTab = profileTab,
+                    statusNotice = profileTab?.statusNotice ?: state.hostStatusNotices[profile.id],
                     starred = true,
+                    needsReentry = profile.id in state.credentialReentryProfileIds,
                     onOpen = {
                         viewModel.selectProfile(profile)
                         onOpenHostInNetwork()
@@ -205,11 +226,16 @@ fun FavoritesScreen(
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                         viewModel.probeAndSwitchActiveIp(profile.id)
                     },
+                    onDismissNotice = {
+                        if (profileTab != null) viewModel.dismissTabStatusNotice(profileTab.tabId)
+                        else viewModel.dismissHostStatusNotice(profile.id)
+                    },
+                    onEdit = { editingProfileId = profile.id },
                     onNewTab = {
                         viewModel.openProfileInNewTab(profile)
                         onOpenHostInNetwork()
                     },
-                    onDelete = { deleteCandidate = profile },
+                    onDelete = { deleteCandidateId = profile.id },
                 )
             }
         }
@@ -228,7 +254,9 @@ fun FavoritesScreen(
                 FavoriteDeviceCard(
                     profile = profile,
                     openTab = profileTab,
+                    statusNotice = profileTab?.statusNotice ?: state.hostStatusNotices[profile.id],
                     starred = false,
+                    needsReentry = profile.id in state.credentialReentryProfileIds,
                     onOpen = {
                         viewModel.selectProfile(profile)
                         onOpenHostInNetwork()
@@ -241,11 +269,16 @@ fun FavoritesScreen(
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                         viewModel.probeAndSwitchActiveIp(profile.id)
                     },
+                    onDismissNotice = {
+                        if (profileTab != null) viewModel.dismissTabStatusNotice(profileTab.tabId)
+                        else viewModel.dismissHostStatusNotice(profile.id)
+                    },
+                    onEdit = { editingProfileId = profile.id },
                     onNewTab = {
                         viewModel.openProfileInNewTab(profile)
                         onOpenHostInNetwork()
                     },
-                    onDelete = { deleteCandidate = profile },
+                    onDelete = { deleteCandidateId = profile.id },
                 )
             }
         }
@@ -253,7 +286,7 @@ fun FavoritesScreen(
 
     deleteCandidate?.let { profile ->
         AlertDialog(
-            onDismissRequest = { deleteCandidate = null },
+            onDismissRequest = { deleteCandidateId = null },
             containerColor = p.card,
             title = { Text("Delete ${profile.displayName}?", color = p.textPrimary) },
             text = {
@@ -269,17 +302,41 @@ fun FavoritesScreen(
                     modifier = Modifier.heightIn(min = 48.dp),
                     onClick = {
                         viewModel.deleteProfile(profile.id)
-                        deleteCandidate = null
+                        deleteCandidateId = null
                     },
                 ) { Text("Delete", color = p.error, fontWeight = FontWeight.Bold) }
             },
             dismissButton = {
                 TextButton(
                     modifier = Modifier.heightIn(min = 48.dp),
-                    onClick = { deleteCandidate = null },
+                    onClick = { deleteCandidateId = null },
                 ) {
                     Text("Cancel", color = p.accent)
                 }
+            },
+        )
+    }
+
+    editingProfile?.let { profile ->
+        HostEditor(
+            id = profile.id,
+            initial = profile,
+            editing = true,
+            loginOnly = profile.id in state.credentialReentryProfileIds,
+            savedProfiles = state.savedProfiles,
+            dismiss = { editingProfileId = null },
+            onMergeWith = { secondaryId ->
+                editingProfileId = null
+                viewModel.mergeSavedProfiles(profile.id, secondaryId)
+            },
+            onDelete = {
+                editingProfileId = null
+                viewModel.deleteProfile(profile.id)
+            },
+            save = { updated ->
+                editingProfileId = null
+                viewModel.saveAndConnectProfile(updated)
+                onOpenHostInNetwork()
             },
         )
     }
@@ -361,14 +418,19 @@ private fun FavoriteMergeNoticeBanner(notice: String, onDismiss: () -> Unit) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun FavoriteDeviceCard(
     profile: NetworkHostProfile,
     openTab: NetworkTabState?,
+    statusNotice: String?,
     starred: Boolean,
+    needsReentry: Boolean,
     onOpen: () -> Unit,
     onToggleFavorite: () -> Unit,
     onCheckIp: () -> Unit,
+    onDismissNotice: () -> Unit,
+    onEdit: () -> Unit,
     onNewTab: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -385,14 +447,11 @@ private fun FavoriteDeviceCard(
     }
     var menuExpanded by remember { mutableStateOf(false) }
     val shape = s.cardShape
-    val fill = p.card
-    val borderColor = if (starred) p.accent.copy(alpha = 0.38f) else p.border.copy(alpha = 0.65f)
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .rcSurface(shape)
-            .clickable(onClick = onOpen)
+            .rcSurface(shape, interaction = Modifier.clickable(onClick = onOpen))
             .padding(start = 14.dp, end = 2.dp, top = 8.dp, bottom = 8.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
@@ -413,9 +472,10 @@ private fun FavoriteDeviceCard(
                 verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
                 VideoTitle(profile.displayName)
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
+                FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
                         text = "$activeIp:${profile.port}",
@@ -424,9 +484,11 @@ private fun FavoriteDeviceCard(
                         style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
                     )
                     FavoriteStatusBadge(profile.protocol.badge, p.accent)
+                    if (needsReentry) {
+                        FavoriteStatusBadge("Sign in again", p.error)
+                    }
                     if (ipCount > 1) {
                         FavoriteStatusBadge("$ipCount IPs", p.secondaryAccent)
                     }
@@ -468,6 +530,14 @@ private fun FavoriteDeviceCard(
                         },
                     )
                     DropdownMenuItem(
+                        text = { Text("Edit Host", color = p.textPrimary) },
+                        leadingIcon = { Icon(Icons.Default.Edit, null, tint = p.accent) },
+                        onClick = {
+                            menuExpanded = false
+                            onEdit()
+                        },
+                    )
+                    DropdownMenuItem(
                         text = { Text("Check IP", color = p.textPrimary) },
                         leadingIcon = { Icon(Icons.Default.NetworkCheck, null, tint = p.secondaryAccent) },
                         onClick = {
@@ -486,15 +556,29 @@ private fun FavoriteDeviceCard(
                 }
             }
         }
-        openTab?.statusNotice?.let { notice ->
-            Text(
-                text = notice,
-                color = p.accent,
-                fontSize = 11.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(end = 12.dp, bottom = 4.dp),
-            )
+        statusNotice?.let { notice ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = notice,
+                    modifier = Modifier.weight(1f),
+                    color = p.accent,
+                    fontSize = 11.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                IconButton(onClick = onDismissNotice, modifier = Modifier.size(48.dp)) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Dismiss status",
+                        tint = p.textMuted,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
         }
     }
 }
@@ -515,8 +599,7 @@ private fun PinnedFolderChip(
         modifier = Modifier
             .widthIn(min = 160.dp, max = 260.dp)
             .heightIn(min = 56.dp)
-            .rcSurface(shape)
-            .clickable(onClick = onOpen)
+            .rcSurface(shape, interaction = Modifier.clickable(onClick = onOpen))
             .padding(start = 12.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -582,6 +665,7 @@ private fun PinnedFolderChip(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun EmptyFavoritesCard(
     onScanWifi: () -> Unit,
@@ -610,13 +694,24 @@ private fun EmptyFavoritesCard(
                 fontSize = 15.sp,
                 fontWeight = FontWeight.SemiBold,
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 OutlinedButton(
                     onClick = onScanWifi,
                     modifier = Modifier.heightIn(min = 48.dp),
                 ) {
                     Icon(Icons.Default.WifiFind, contentDescription = null, tint = p.accent, modifier = Modifier.size(18.dp))
-                    Text("  Scan Wi-Fi", color = p.accent, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    Text(
+                        "  Scan Wi-Fi",
+                        color = p.accent,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
                 Button(
                     onClick = onAddHost,
@@ -627,7 +722,13 @@ private fun EmptyFavoritesCard(
                     ),
                 ) {
                     Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Text("  Add Host", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    Text(
+                        "  Add Host",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
         }
@@ -789,5 +890,6 @@ private fun FavoriteStatusBadge(text: String, tint: Color) {
         fontWeight = FontWeight.Bold,
         style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
         maxLines = 1,
+        softWrap = false,
     )
 }

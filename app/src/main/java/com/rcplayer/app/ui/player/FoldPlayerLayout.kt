@@ -118,7 +118,7 @@ internal fun FoldPlayerLayout(
     }
 }
 
-private fun hingeSplit(
+internal fun hingeSplit(
     startPx: Int,
     endPx: Int,
     originPx: Int,
@@ -130,7 +130,7 @@ private fun hingeSplit(
     val minimumGap = (12.dp.value * density).toInt()
     val gap = max(end - start, minimumGap)
     val center = start + (end - start) / 2
-    val padding = (gap - (end - start)) / 2
-    return (center - padding).coerceIn(0, available) to
-        (center + (gap - padding)).coerceIn(0, available)
+    val halfGap = gap / 2
+    return (center - halfGap).coerceIn(0, available) to
+        (center + (gap - halfGap)).coerceIn(0, available)
 }

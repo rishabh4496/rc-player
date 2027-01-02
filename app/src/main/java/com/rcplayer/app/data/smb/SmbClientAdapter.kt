@@ -388,6 +388,7 @@ class SmbjClientAdapter(
                         fullPath = if (parent.isEmpty()) file.fileName else "$parent/" + file.fileName,
                         isDirectory = file.fileAttributes and FileAttributes.FILE_ATTRIBUTE_DIRECTORY.value != 0L,
                         sizeBytes = file.endOfFile,
+                        dateModifiedEpochMs = file.lastWriteTime.toEpochMillis(),
                     )
                 }
             }
@@ -401,7 +402,8 @@ class SmbjClientAdapter(
         try {
             val (share, inner) = splitSharePath(config.shareName, relativePath.replace('\\', '/').trim('/'))
             val (file, fileLive, fileLease) = signedIn(config) { session ->
-                val lease = checkNotNull(session.acquire())
+                val lease = session.acquire()
+                    ?: throw SmbOperationException(SmbError.Disconnected("SMB session retired"))
                 try {
                     session.session.disk(share).openFile(
                         inner.replace('/', '\\'), setOf(AccessMask.GENERIC_READ), null,

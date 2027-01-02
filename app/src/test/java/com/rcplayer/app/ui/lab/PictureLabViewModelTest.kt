@@ -2,6 +2,7 @@ package com.rcplayer.app.ui.lab
 
 import com.rcplayer.app.core.contracts.*
 import com.rcplayer.app.core.model.*
+import com.rcplayer.app.ui.theme.paletteFor
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.*
@@ -60,6 +61,55 @@ internal class MemorySettings : SettingsStore {
     override suspend fun setAiStrengthPercent(percent: Int) {
         settingsFlow.value = settingsFlow.value.copy(aiStrengthPercent = percent.coerceIn(0, 100))
     }
+    override suspend fun setSubtitleSize(preset: SubtitleSizePreset) {
+        settingsFlow.value = settingsFlow.value.copy(subtitleSize = preset)
+    }
+    override suspend fun setBackgroundAudioEnabled(enabled: Boolean) {
+        settingsFlow.value = settingsFlow.value.copy(backgroundAudioEnabled = enabled)
+    }
+    override suspend fun setMatchRefreshRate(enabled: Boolean) {
+        settingsFlow.value = settingsFlow.value.copy(matchRefreshRate = enabled)
+    }
+    override suspend fun setGesturesEnabled(enabled: Boolean) {
+        settingsFlow.value = settingsFlow.value.copy(gesturesEnabled = enabled)
+    }
+    override suspend fun setBrightnessGestureEnabled(enabled: Boolean) {
+        settingsFlow.value = settingsFlow.value.copy(brightnessGestureEnabled = enabled)
+    }
+    override suspend fun setVolumeGestureEnabled(enabled: Boolean) {
+        settingsFlow.value = settingsFlow.value.copy(volumeGestureEnabled = enabled)
+    }
+    override suspend fun setVolumeBoostGestureEnabled(enabled: Boolean) {
+        settingsFlow.value = settingsFlow.value.copy(volumeBoostGestureEnabled = enabled)
+    }
+    override suspend fun setSeekGestureEnabled(enabled: Boolean) {
+        settingsFlow.value = settingsFlow.value.copy(seekGestureEnabled = enabled)
+    }
+    override suspend fun setDoubleTapSeekEnabled(enabled: Boolean) {
+        settingsFlow.value = settingsFlow.value.copy(doubleTapSeekEnabled = enabled)
+    }
+    override suspend fun setPinchZoomEnabled(enabled: Boolean) {
+        settingsFlow.value = settingsFlow.value.copy(pinchZoomEnabled = enabled)
+    }
+    override suspend fun setLongPressSpeedEnabled(enabled: Boolean) {
+        settingsFlow.value = settingsFlow.value.copy(longPressSpeedEnabled = enabled)
+    }
+    override suspend fun setDoubleTapSeekSeconds(seconds: Int) {
+        settingsFlow.value = settingsFlow.value.copy(doubleTapSeekSeconds = seconds.coerceIn(1, 120))
+    }
+    override suspend fun setLongPressSpeed(speed: Float) {
+        settingsFlow.value = settingsFlow.value.copy(longPressSpeed = speed.coerceIn(1f, 4f))
+    }
+    override suspend fun setSeekSensitivity(sensitivity: GestureSensitivity) {
+        settingsFlow.value = settingsFlow.value.copy(seekSensitivity = sensitivity)
+    }
+    private var tmdbKey: String? = null
+    override fun getTmdbApiKey(): String? = tmdbKey
+    override suspend fun setTmdbApiKey(apiKey: String?) {
+        val cleaned = apiKey?.trim()?.takeIf(String::isNotEmpty)
+        tmdbKey = cleaned
+        settingsFlow.value = settingsFlow.value.copy(tmdbArtworkEnabled = cleaned != null)
+    }
     override suspend fun saveSmbShare(config: SmbShareConfig) = error("unused")
     override suspend fun deleteSmbShare(shareId: String) = error("unused")
     override suspend fun saveResumePosition(videoId: String, positionMs: Long) = error("unused")
@@ -96,7 +146,9 @@ internal class FakeAiModelManager : AiModelManager {
 class PictureLabViewModelTest {
     private val store = MemorySettings()
     private val aiManager = FakeAiModelManager()
-    private fun TestScope.lab(device: DeviceHdrCapabilities = DeviceHdrCapabilities()) =
+    private fun TestScope.lab(
+        device: DeviceHdrCapabilities = DeviceHdrCapabilities(),
+    ) =
         PictureLabViewModel(
             settingsStore = store,
             hdrCapabilityChecker = object : HdrCapabilityChecker {
@@ -325,5 +377,203 @@ class PictureLabViewModelTest {
         assertFalse(disabledAi.isProcessingActive)
         assertFalse(isAiStrengthControlEnabled(disabledAi, vm.uiState.value.settings.aiAlwaysOn))
         assertEquals("AI ALWAYS OFF", aiStrengthSelectionTag(disabledAi, vm.uiState.value.settings.aiAlwaysOn))
+    }
+
+    @Test fun commitSharpnessPercentPersistsImmediatelyAndClamps() = runTest {
+        val vm = lab()
+        vm.commitSharpnessPercent(135)
+        runCurrent()
+        assertEquals(100, store.settingsFlow.value.sharpnessPercent)
+
+        vm.commitSharpnessPercent(-5)
+        runCurrent()
+        assertEquals(0, store.settingsFlow.value.sharpnessPercent)
+    }
+
+    @Test fun savedHostsCountFlowDrivesSavedSharesCount() = runTest {
+        val hostCount = MutableStateFlow(3)
+        val vm = PictureLabViewModel(
+            settingsStore = store,
+            hdrCapabilityChecker = object : HdrCapabilityChecker {
+                override fun inspectDeviceCapabilities() = DeviceHdrCapabilities()
+            },
+            scope = backgroundScope,
+            aiModelManager = aiManager,
+            savedHostsCountFlow = hostCount,
+        )
+        runCurrent()
+        assertEquals(3, vm.uiState.value.savedSharesCount)
+
+        hostCount.value = 5
+        runCurrent()
+        assertEquals(5, vm.uiState.value.savedSharesCount)
+    }
+
+    @Test fun persistsGestureAndPlaybackAndTmdbSettings() = runTest {
+        val vm = lab()
+        vm.setGesturesEnabled(false)
+        vm.setBrightnessGestureEnabled(false)
+        vm.setVolumeGestureEnabled(false)
+        vm.setVolumeBoostGestureEnabled(false)
+        vm.setSeekGestureEnabled(false)
+        vm.setDoubleTapSeekEnabled(false)
+        vm.setPinchZoomEnabled(false)
+        vm.setLongPressSpeedEnabled(false)
+        vm.setDoubleTapSeekSeconds(500)
+        vm.setLongPressSpeed(9f)
+        vm.setSeekSensitivity(GestureSensitivity.HIGH)
+        vm.selectSubtitleSize(SubtitleSizePreset.EXTRA_LARGE)
+        vm.setMatchRefreshRate(true)
+        vm.setBackgroundAudioEnabled(true)
+        vm.setTmdbApiKey("  abc123  ")
+        runCurrent()
+
+        val saved = store.settingsFlow.value
+        assertFalse(saved.gesturesEnabled)
+        assertFalse(saved.brightnessGestureEnabled)
+        assertFalse(saved.volumeGestureEnabled)
+        assertFalse(saved.volumeBoostGestureEnabled)
+        assertFalse(saved.seekGestureEnabled)
+        assertFalse(saved.doubleTapSeekEnabled)
+        assertFalse(saved.pinchZoomEnabled)
+        assertFalse(saved.longPressSpeedEnabled)
+        assertEquals(120, saved.doubleTapSeekSeconds)
+        assertEquals(4f, saved.longPressSpeed)
+        assertEquals(GestureSensitivity.HIGH, saved.seekSensitivity)
+        assertEquals(SubtitleSizePreset.EXTRA_LARGE, saved.subtitleSize)
+        assertTrue(saved.matchRefreshRate)
+        assertTrue(saved.backgroundAudioEnabled)
+        assertTrue(vm.uiState.value.tmdbArtworkEnabled)
+        assertEquals("abc123", store.getTmdbApiKey())
+
+        vm.setTmdbApiKey(null)
+        runCurrent()
+        assertFalse(vm.uiState.value.tmdbArtworkEnabled)
+        assertNull(store.getTmdbApiKey())
+    }
+
+    @Test fun failedDownloadDoesNotAutoActivateAndRetryAutoActivates() = runTest {
+        val targetId = AiModelCatalog.models.first().id
+        var failDownload = true
+        val manager = object : AiModelManager {
+            override val modelsFlow = MutableStateFlow(AiModelCatalog.models.map { AiModelStatus(it) })
+            override fun refreshInstalled() = Unit
+            override fun downloadModel(modelId: String) {
+                modelsFlow.value = modelsFlow.value.map { status ->
+                    if (status.spec.id == modelId) {
+                        if (failDownload) {
+                            status.copy(installState = AiModelInstallState.FAILED, errorMessage = "HTTP 503")
+                        } else {
+                            status.copy(
+                                installState = AiModelInstallState.INSTALLED,
+                                downloadProgress = 1f,
+                                localFilePath = "/tmp/${status.spec.fileName}",
+                                errorMessage = null,
+                            )
+                        }
+                    } else {
+                        status
+                    }
+                }
+            }
+            override fun cancelDownload(modelId: String) {
+                modelsFlow.value = modelsFlow.value.map {
+                    if (it.spec.id == modelId) AiModelStatus(it.spec) else it
+                }
+            }
+            override fun deleteModel(modelId: String) = Unit
+            override fun getInstalledFile(modelId: String): File? = null
+            override fun readInstalledShader(modelId: String): String? = null
+        }
+        val vm = PictureLabViewModel(
+            settingsStore = store,
+            hdrCapabilityChecker = object : HdrCapabilityChecker {
+                override fun inspectDeviceCapabilities() = DeviceHdrCapabilities()
+            },
+            scope = backgroundScope,
+            aiModelManager = manager,
+        )
+
+        vm.downloadAiModel(targetId)
+        runCurrent()
+        assertNull(store.settingsFlow.value.activeAiModelId)
+        assertEquals(AiModelInstallState.FAILED, vm.uiState.value.aiState.models.first { it.spec.id == targetId }.installState)
+
+        failDownload = false
+        vm.downloadAiModel(targetId)
+        runCurrent()
+        assertEquals(targetId, store.settingsFlow.value.activeAiModelId)
+    }
+
+    @Test fun cancelDownloadClearsAutoActivationAndSelectingNullKeepsAlwaysOn() = runTest {
+        val targetId = AiModelCatalog.models.first().id
+        val manager = object : AiModelManager {
+            override val modelsFlow = MutableStateFlow(AiModelCatalog.models.map { AiModelStatus(it) })
+            override fun refreshInstalled() = Unit
+            override fun downloadModel(modelId: String) {
+                modelsFlow.value = modelsFlow.value.map {
+                    if (it.spec.id == modelId) it.copy(installState = AiModelInstallState.DOWNLOADING, downloadProgress = 0.5f) else it
+                }
+            }
+            override fun cancelDownload(modelId: String) {
+                modelsFlow.value = modelsFlow.value.map {
+                    if (it.spec.id == modelId) AiModelStatus(it.spec) else it
+                }
+            }
+            override fun deleteModel(modelId: String) = Unit
+            override fun getInstalledFile(modelId: String): File? = null
+            override fun readInstalledShader(modelId: String): String? = null
+        }
+        val vm = PictureLabViewModel(
+            settingsStore = store,
+            hdrCapabilityChecker = object : HdrCapabilityChecker {
+                override fun inspectDeviceCapabilities() = DeviceHdrCapabilities()
+            },
+            scope = backgroundScope,
+            aiModelManager = manager,
+        )
+
+        vm.downloadAiModel(targetId)
+        runCurrent()
+        vm.cancelAiDownload(targetId)
+        runCurrent()
+        assertEquals(AiModelInstallState.NOT_INSTALLED, vm.uiState.value.aiState.models.first { it.spec.id == targetId }.installState)
+        assertNull(store.settingsFlow.value.activeAiModelId)
+
+        // If an external event installs it later, it should not auto-activate because download was cancelled here
+        manager.modelsFlow.value = manager.modelsFlow.value.map {
+            if (it.spec.id == targetId) it.copy(installState = AiModelInstallState.INSTALLED, downloadProgress = 1f, localFilePath = "/tmp/x") else it
+        }
+        runCurrent()
+        assertNull(store.settingsFlow.value.activeAiModelId)
+
+        vm.selectAiModel(targetId)
+        runCurrent()
+        assertEquals(targetId, store.settingsFlow.value.activeAiModelId)
+        vm.selectAiModel(null)
+        runCurrent()
+        assertNull(store.settingsFlow.value.activeAiModelId)
+        assertTrue(store.settingsFlow.value.aiAlwaysOn)
+    }
+
+    @Test fun themeSwatchesAndSettingsLabelsMatchActualPalettesAndCounts() {
+        val dynamic = paletteFor(RcThemeId.MATERIAL_YOU)
+        RcThemeId.entries.forEach { theme ->
+            val colors = themeSwatchColors(theme, dynamic)
+            if (theme == RcThemeId.MATERIAL_YOU) {
+                assertEquals(listOf(dynamic.accent, dynamic.secondaryAccent), colors)
+            } else {
+                val palette = paletteFor(theme)
+                assertEquals(listOf(palette.accent, palette.canvasStart), colors)
+            }
+        }
+        assertEquals("0 saved hosts · LAN Scan & Share", savedHostsDetail(0))
+        assertEquals("1 saved host · LAN Scan & Share", savedHostsDetail(1))
+        assertEquals("3 saved hosts · LAN Scan & Share", savedHostsDetail(3))
+        assertTrue(orientationPreferenceDetail(OrientationPreference.LANDSCAPE).contains("player", ignoreCase = true))
+        // The lock only applies while the player is on screen (PlayerWindowPolicy), so the label must say so.
+        assertTrue(orientationPreferenceDetail(OrientationPreference.PORTRAIT).contains("player", ignoreCase = true))
+        assertTrue(orientationPreferenceDetail(OrientationPreference.PORTRAIT).contains("portrait", ignoreCase = true))
+        assertTrue(orientationPreferenceDetail(OrientationPreference.AUTO).contains("Auto"))
     }
 }

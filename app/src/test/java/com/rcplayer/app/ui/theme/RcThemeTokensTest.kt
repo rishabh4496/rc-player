@@ -81,6 +81,19 @@ class RcThemeTokensTest {
         }
     }
 
+    /** Error text is drawn on raised cards and selected rows too, so it must clear AA on every surface. */
+    @Test fun errorTextStaysReadableOnEverySurfaceOfEveryStyle() {
+        RcThemeId.entries.forEach { id ->
+            RcUiStyle.entries.forEach { style ->
+                val p = paletteFor(id).adaptedTo(styleTokensFor(style)).withReadableErrorText()
+                val name = "${id.name} / ${style.name}"
+                listOf(p.canvasStart, p.canvasEnd, p.card, p.cardElevated).forEach { surface ->
+                    assertTrue("$name error", contrastRatio(p.error, surface) >= 4.5f)
+                }
+            }
+        }
+    }
+
     /** Glass styles draw see-through cards over coloured glows, which solid palette checks miss. */
     @Test fun mutedTextStaysReadableOnGlassOverItsGlows() {
         val failures = mutableListOf<String>()

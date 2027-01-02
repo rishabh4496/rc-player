@@ -6,6 +6,9 @@ import java.net.HttpURLConnection
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.URI
+import java.time.Instant
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
 import java.util.Base64
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
@@ -20,8 +23,9 @@ class WebDavHttpProtocolClient {
                 val xml = propfind(directory, auth)
                 xml.elements("response").toList().mapNotNull {
                     link(profile, directory, it.value.tag("href"), it.value.hasTag("collection"),
-                        it.value.tag("getcontentlength").toLongOrNull() ?: 0)
-                }
+                        it.value.tag("getcontentlength").toLongOrNull() ?: 0,
+                        it.value.tag("getlastmodified").toEpochMillis())
+                }.distinctBy { it.streamUri ?: it.fullPath }
             }
             NetworkProtocol.RC_SHARE -> {
                 val videos = if (path.isEmpty()) try {
@@ -43,9 +47,16 @@ class WebDavHttpProtocolClient {
         Regex("""<a\s+[^>]*?\bhref\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
             .findAll(request(directory, auth)).mapNotNull {
                 link(profile, directory, it.groupValues[1].unescapeXml(), false, 0)
-            }.distinctBy { it.fullPath }.toList()
+            }.distinctBy { it.streamUri ?: it.fullPath }.toList()
 
-    private fun link(profile: NetworkHostProfile, directory: URI, href: String, collection: Boolean, size: Long): NetworkEntry? {
+    private fun link(
+        profile: NetworkHostProfile,
+        directory: URI,
+        href: String,
+        collection: Boolean,
+        size: Long,
+        dateModifiedEpochMs: Long = 0L,
+    ): NetworkEntry? {
         if (href.isBlank() || href.startsWith('?') || href.startsWith('#')) return null
         val url = directory.webLink(href) ?: return null
         if (url.host != directory.host || url.scheme != directory.scheme ||
@@ -56,7 +67,10 @@ class WebDavHttpProtocolClient {
         val folder = collection || url.path.endsWith('/')
         if (name.isEmpty() || name == "." || name == ".." || '/' in name || (!folder && !name.isVideo() && !isSubtitleFile(name))) return null
         val path = url.path.removePrefix(profile.httpUri("").path.trimEnd('/') + "/").trimEnd('/')
-        return NetworkEntry("${profile.id}/$path", name, path, folder, size, if (folder) null else url.toASCIIString())
+        return NetworkEntry(
+            "${profile.id}/$path", name, path, folder, size,
+            if (folder) null else url.toASCIIString(), dateModifiedEpochMs = dateModifiedEpochMs,
+        )
     }
 
     private fun shareVideos(directory: URI, body: String): List<NetworkEntry>? {
@@ -71,9 +85,18 @@ class WebDavHttpProtocolClient {
             val name = video["title"] ?: video["name"] ?: uri.path.substringAfterLast('/')
             NetworkEntry(id ?: uri.toString(), name.toString(), uri.path, false,
                 video["sizeBytes"].toString().toLongOrNull() ?: 0, uri.toASCIIString(),
-                video["durationMs"].toString().toLongOrNull() ?: 0, video["mimeType"] as? String)
+                video["durationMs"].toString().toLongOrNull() ?: 0, video["mimeType"] as? String,
+                dateModifiedEpochMs = video["dateModifiedEpochMs"].toString().toLongOrNull()
+                    ?: video["dateModifiedEpochMs"].toString().toEpochMillis())
         }
     }
+}
+
+private fun String?.toEpochMillis(): Long {
+    if (isNullOrBlank()) return 0L
+    return runCatching { ZonedDateTime.parse(this, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli() }
+        .recoverCatching { Instant.parse(this).toEpochMilli() }
+        .getOrDefault(0L)
 }
 
 internal fun NetworkHostProfile.requireSecureOrOptedIn() {
@@ -93,8 +116,10 @@ private val CLEAR_HTTP_PROFILE_PROTOCOLS = setOf(
     NetworkProtocol.PLEX,
 )
 
-internal fun NetworkHostProfile.httpUri(path: String) =
-    URI(if (useHttps) "https" else "http", null, host, port, remotePath(path), null, null)
+internal fun NetworkHostProfile.httpUri(path: String, rawQuery: String? = null): URI {
+    val base = URI(if (useHttps) "https" else "http", null, host, port, remotePath(path), null, null)
+    return if (rawQuery.isNullOrEmpty()) base else URI("${base.toASCIIString()}?$rawQuery")
+}
 
 internal fun NetworkHostProfile.authorization(): String? = if (username.isBlank()) null else
     "Basic " + Base64.getEncoder().encodeToString("$username:$password".toByteArray())
@@ -215,12 +240,18 @@ private fun propfind(uri: URI, auth: String?): String = Socket().use { tcp ->
         }
         when {
             fields["transfer-encoding"].equals("chunked", true) -> while (true) {
-                val size = input.headerLine().substringBefore(';').trim().toLong(16)
+                val sizeToken = input.headerLine().substringBefore(';').trim()
+                val size = sizeToken.toLongOrNull(16)?.takeIf { it >= 0L }
+                    ?: throw IOException("Invalid WebDAV chunk size")
                 if (size == 0L) break
                 readBlock(size)
                 input.headerLine()
             }
-            "content-length" in fields -> readBlock(fields.getValue("content-length").toLong())
+            "content-length" in fields -> {
+                val contentLength = fields.getValue("content-length").toLongOrNull()?.takeIf { it >= 0L }
+                    ?: throw IOException("Invalid WebDAV Content-Length")
+                readBlock(contentLength)
+            }
             else -> {
                 val buffer = ByteArray(8192)
                 var total = 0

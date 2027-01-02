@@ -215,8 +215,8 @@ class DlnaCastController(
         val shouldPlay = !mutableState.value.isPlaying
         scope.launch {
             runCatching { if (shouldPlay) soap.play(renderer) else soap.pause(renderer) }
-                .onSuccess { mutableState.update { it.copy(isPlaying = shouldPlay, errorMessage = null) } }
-                .onFailure { error -> mutableState.update { it.copy(errorMessage = error.message ?: "TV playback control failed") } }
+                .onSuccess { updateIfStillOn(renderer) { copy(isPlaying = shouldPlay, errorMessage = null) } }
+                .onFailure { error -> updateIfStillOn(renderer) { copy(errorMessage = error.message ?: "TV playback control failed") } }
         }
     }
 
@@ -226,8 +226,13 @@ class DlnaCastController(
         mutableState.update { it.copy(positionMs = target) }
         scope.launch {
             runCatching { soap.seek(renderer, target) }
-                .onFailure { error -> mutableState.update { it.copy(errorMessage = error.message ?: "TV seek failed") } }
+                .onFailure { error -> updateIfStillOn(renderer) { copy(errorMessage = error.message ?: "TV seek failed") } }
         }
+    }
+
+    // A TV can answer long after casting to it ended; that answer must not change what is on screen.
+    private fun updateIfStillOn(renderer: DlnaRenderer, change: DlnaCastState.() -> DlnaCastState) {
+        mutableState.update { if (it.renderer == renderer) it.change() else it }
     }
 
     @Synchronized fun stop() {
@@ -236,11 +241,10 @@ class DlnaCastController(
             // Even if another cast follows at once, this TV still has to be told.
             withContext(NonCancellable) {
                 if (renderer != null) runCatching { soap.stop(renderer) }
-                // A cast that was connecting may have started the server after it was stopped below.
+                // Stop the HTTP server on the IO scope so callers on the main thread never block.
                 mediaServer.stop()
             }
         }
-        mediaServer.stop()
         mutableState.value = DlnaCastState()
     }
 

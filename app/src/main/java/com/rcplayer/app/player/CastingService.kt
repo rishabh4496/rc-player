@@ -37,6 +37,7 @@ class CastingService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        RcMediaSessionService.ensureRunning(this)
         getSystemService(NotificationManager::class.java)
             .createNotificationChannel(NotificationChannel(CHANNEL_ID, "Casting", NotificationManager.IMPORTANCE_LOW))
         showNotification(cast.state.value.renderer?.name)
@@ -75,8 +76,12 @@ class CastingService : Service() {
     }
 
     private fun showNotification(tvName: String?) {
+        val openPlayerIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(RcMediaSessionService.EXTRA_OPEN_PLAYER, true)
+        }
         val open = PendingIntent.getActivity(
-            this, 0, Intent(this, MainActivity::class.java),
+            this, 0, openPlayerIntent,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val stop = PendingIntent.getService(

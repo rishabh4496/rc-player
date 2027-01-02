@@ -136,4 +136,28 @@ class UnifiedNetworkRoutingTest {
         assertTrue(factory.sourceFor("rchttp") is AuthHttpDataSource)
         for (scheme in listOf("http", "https", "content", "file")) assertSame(default, factory.sourceFor(scheme))
     }
+
+    @Test fun httpProfilePreservesQueryParametersEndToEndAndOtherSchemesRejectThem() {
+        val host = NetworkHostProfile(
+            "http-host", "HTTP", NetworkProtocol.HTTP, "media.local", 8080,
+            basePath = "/films", allowInsecureTransport = true,
+        )
+        val queryEntry = NetworkEntry(
+            "q1", "movie.mp4", "movie.mp4", false, 42L,
+            streamUri = "http://media.local:8080/films/movie.mp4?token=abc%201&v=2",
+        )
+        val item = repository.toVideoItem(host, queryEntry)
+        assertEquals("rchttp://http-host/movie.mp4?token=abc%201&v=2", item.uri)
+
+        val parts = requireNotNull(parseProfileUriWithQuery(item.uri))
+        assertEquals(ProfileUriParts("rchttp", "http-host", "movie.mp4", "token=abc%201&v=2"), parts)
+        assertEquals(
+            "http://media.local:8080/films/movie.mp4?token=abc%201&v=2",
+            mediaServerStreamUri(host, parts.path, parts.rawQuery).toASCIIString(),
+        )
+
+        assertNull(parseProfileUriWithQuery("smb://id/movie.mp4?token=abc"))
+        assertNull(parseProfileUriWithQuery("rcftp://id/movie.mp4?token=abc"))
+        assertNull(parseProfileUriWithQuery("rcsftp://id/movie.mp4?token=abc"))
+    }
 }

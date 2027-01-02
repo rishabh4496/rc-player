@@ -32,6 +32,13 @@ class OnlineSubtitleSearchClientTest {
     }
 
     @Test
+    fun cleanSubtitleQueryDropsEveryVideoExtensionTheAppPlays() {
+        assertEquals("Dune Part Two 2024", cleanSubtitleQuery("Dune.Part.Two.2024.webm"))
+        assertEquals("Dune Part Two 2024", cleanSubtitleQuery("Dune.Part.Two.2024.MOV"))
+        assertEquals("Dune Part Two 2024", cleanSubtitleQuery("Dune.Part.Two.2024.m2ts"))
+    }
+
+    @Test
     fun searchAndDownloadAcceptPlainAndGzippedSubtitlesFromLoopback() = runBlocking {
         val plain = "1\n00:00:01,000 --> 00:00:02,000\nHello\n".toByteArray()
         val gzipped = gzip("1\n00:00:03,000 --> 00:00:04,000\nBonjour\n".toByteArray())

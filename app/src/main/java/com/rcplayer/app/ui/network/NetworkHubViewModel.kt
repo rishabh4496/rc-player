@@ -2,14 +2,20 @@
 
 import com.rcplayer.app.core.contracts.*
 import com.rcplayer.app.core.model.*
+import com.rcplayer.app.data.preview.isPreviewableVideoName
 import java.util.UUID
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 
 data class NetworkHubUiState(
     val savedProfiles: List<NetworkHostProfile> = emptyList(),
+    val credentialReentryProfileIds: Set<String> = emptySet(),
     val profilesLoaded: Boolean = false,
     val favoriteFolders: List<FavoriteFolderBookmark> = emptyList(),
     val isActiveFolderFavorited: Boolean = false,
@@ -19,6 +25,7 @@ data class NetworkHubUiState(
     val tabs: List<NetworkTabState> = emptyList(),
     val activeTabId: String? = null,
     val lastAutoMergeNotice: String? = null,
+    val hostStatusNotices: Map<String, String> = emptyMap(),
     val activeProfile: NetworkHostProfile? = null,
     val currentPath: String = "",
     val breadcrumbs: List<String> = emptyList(),
@@ -44,6 +51,10 @@ class NetworkHubViewModel(
     private val scope: CoroutineScope,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val endpointResolver: HostEndpointResolver? = null,
+    private val settingsStore: SettingsStore? = null,
+    private val thumbnailProvider: ThumbnailProvider? = null,
+    private val credentialReentryProfileIdsFlow: Flow<Set<String>>? = null,
+    private val isMeteredNetwork: () -> Boolean = { false },
 ) {
     private val state = MutableStateFlow(NetworkHubUiState())
     val uiState = state.asStateFlow()
@@ -53,8 +64,17 @@ class NetworkHubViewModel(
     private val tabJobs = mutableMapOf<String, Job>()
     private val lastAutoMergedByProfile = mutableMapOf<String, NetworkHostProfile>()
     private var reconciling = false
+    private var savedSortField: BrowserSortField? = null
+    private var savedSortOrder: BrowserSortOrder = BrowserSortOrder.ASCENDING
 
     init {
+        credentialReentryProfileIdsFlow?.let { recoveryIds ->
+            scope.launch {
+                recoveryIds.collect { ids ->
+                    state.update { it.copy(credentialReentryProfileIds = ids) }
+                }
+            }
+        }
         scope.launch {
             profileStore.profilesFlow.collect { profiles ->
                 state.update { current ->
@@ -98,6 +118,26 @@ class NetworkHubViewModel(
         scope.launch { discoveryService.isScanningFlow.collect { scanning -> state.update { it.copy(isScanning = scanning) } } }
         scope.launch { localShareServer.stateFlow.collect { share -> state.update { it.copy(localShareState = share) } } }
         scope.launch { playlistController.queueFlow.collect { queue -> state.update { it.copy(queueCount = queue.items.size) } } }
+        settingsStore?.let { store ->
+            scope.launch {
+                store.settingsFlow
+                    .map { settings -> settings.networkSortField?.let { it to settings.networkSortOrder } }
+                    .distinctUntilChanged()
+                    .collect { sorting ->
+                        if (sorting == null) return@collect
+                        val (sortField, sortOrder) = sorting
+                        savedSortField = sortField
+                        savedSortOrder = sortOrder
+                        state.update { current ->
+                            val updatedTabs = current.tabs.map { tab ->
+                                tab.copy(presentation = tab.presentation.copy(sortField = sortField, sortOrder = sortOrder))
+                            }
+                            val updated = current.withTabs(updatedTabs, current.activeTabId)
+                            updated.copy(presentation = updated.presentation.copy(sortField = sortField, sortOrder = sortOrder))
+                        }
+                    }
+            }
+        }
     }
 
     fun toggleScan() {
@@ -149,6 +189,10 @@ class NetworkHubViewModel(
             tabId = tabId,
             profile = profile,
             activeEndpointHost = profile.host,
+            presentation = BrowserPresentation(
+                sortField = state.value.presentation.sortField,
+                sortOrder = state.value.presentation.sortOrder,
+            ),
         )
         tabTrails[tabId] = emptyList()
         state.update { current -> current.withTabs(current.tabs + newTab, tabId) }
@@ -291,7 +335,9 @@ class NetworkHubViewModel(
                     } else {
                         current.activeTabId
                     }
-                    current.withTabs(remaining, nextActive)
+                    current
+                        .copy(hostStatusNotices = current.hostStatusNotices - profileId)
+                        .withTabs(remaining, nextActive)
                 }
                 directoryCache.invalidateHost(profileId)
             } catch (e: CancellationException) {
@@ -331,6 +377,15 @@ class NetworkHubViewModel(
                     .filter { it.profile.id == secondaryId }
                     .forEach { tabJobs.remove(it.tabId)?.cancel() }
                 profileStore.saveProfile(merged)
+                // Pinned folders belong to a host; move them to the kept host before the other one is deleted.
+                profileStore.favoriteFoldersFlow.first()
+                    .filter { it.hostId == secondaryId }
+                    .forEach {
+                        // The bookmark id is "<host>:<path>", so it is rebuilt for the kept host.
+                        profileStore.saveFavoriteFolder(
+                            it.copy(id = "$primaryId:${it.fullPath}", hostId = primaryId, hostDisplayName = merged.displayName),
+                        )
+                    }
                 profileStore.deleteProfile(secondaryId)
                 directoryCache.invalidateHost(secondaryId)
                 state.update { current ->
@@ -419,42 +474,48 @@ class NetworkHubViewModel(
     fun probeAndSwitchActiveIp(profileId: String) {
         val profile = findProfile(profileId) ?: return
         val resolver = endpointResolver ?: run {
-            updateTabsForProfile(profileId) { it.copy(statusNotice = "IP check unavailable") }
+            setHostStatusNotice(profileId, "IP check unavailable")
             return
         }
         val candidates = profile.allCandidateHosts()
         scope.launch {
             try {
-                updateTabsForProfile(profileId) { it.copy(statusNotice = "Checking ${candidates.size} IPs...") }
+                setHostStatusNotice(profileId, "Checking ${candidates.size} IPs...")
                 val activeIp = resolver.resolveActiveEndpoint(profile)
                 ensureActive()
+                // Read again: the host may have been edited while the probe was running.
+                val fresh = findProfile(profileId) ?: return@launch
                 if (!activeIp.isNullOrBlank()) {
-                    val changed = !activeIp.equals(profile.host, ignoreCase = true) ||
-                        profile.lastActiveHost?.equals(activeIp, ignoreCase = true) != true
-                    val updated = profile.withActiveHost(activeIp)
+                    val changed = !activeIp.equals(fresh.host, ignoreCase = true) ||
+                        fresh.lastActiveHost?.equals(activeIp, ignoreCase = true) != true
+                    val updated = fresh.withActiveEndpointHost(activeIp)
                     if (changed) {
                         profileStore.saveProfile(updated)
                     }
-                    updateTabsForProfile(profileId) {
-                        it.copy(
-                            profile = updated,
-                            activeEndpointHost = activeIp,
-                            statusNotice = if (changed) "Switched to active IP $activeIp"
-                            else "Active IP confirmed: $activeIp",
-                        )
+                    val notice = if (changed) "Switched to active IP $activeIp"
+                        else "Active IP confirmed: $activeIp"
+                    state.update { current ->
+                        val updatedTabs = current.tabs.map { tab ->
+                            if (tab.profile.id == profileId) {
+                                tab.copy(
+                                    profile = updated,
+                                    activeEndpointHost = activeIp,
+                                    statusNotice = notice,
+                                )
+                            } else tab
+                        }
+                        current
+                            .copy(hostStatusNotices = current.hostStatusNotices + (profileId to notice))
+                            .withTabs(updatedTabs, current.activeTabId)
                     }
                 } else {
-                    updateTabsForProfile(profileId) {
-                        it.copy(statusNotice = "No reachable IP (${candidates.size} checked)")
-                    }
+                    setHostStatusNotice(profileId, "No reachable IP (${candidates.size} checked)")
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 ensureActive()
-                updateTabsForProfile(profileId) {
-                    it.copy(statusNotice = "IP check failed: ${e.message ?: "unreachable"}")
-                }
+                setHostStatusNotice(profileId, "IP check failed: ${e.message ?: "unreachable"}")
             }
         }
     }
@@ -463,16 +524,65 @@ class NetworkHubViewModel(
         state.update { it.copy(lastAutoMergeNotice = null) }
     }
 
+    fun dismissError() {
+        val activeId = state.value.activeTabId
+        state.update { current ->
+            if (activeId == null) {
+                current.copy(errorMessage = null)
+            } else {
+                val updatedTabs = current.tabs.map { tab ->
+                    if (tab.tabId == activeId) tab.copy(errorMessage = null) else tab
+                }
+                current.withTabs(updatedTabs, activeId).copy(errorMessage = null)
+            }
+        }
+    }
+
     fun dismissTabStatusNotice(tabId: String) {
-        updateTab(tabId) { it.copy(statusNotice = null) }
+        val profileId = state.value.tabs.firstOrNull { it.tabId == tabId }?.profile?.id
+        state.update { current ->
+            val updatedTabs = current.tabs.map { tab ->
+                if (tab.tabId == tabId) tab.copy(statusNotice = null) else tab
+            }
+            val notices = if (profileId != null) current.hostStatusNotices - profileId else current.hostStatusNotices
+            current.copy(hostStatusNotices = notices).withTabs(updatedTabs, current.activeTabId)
+        }
+    }
+
+    fun dismissHostStatusNotice(profileId: String) {
+        state.update { current ->
+            val updatedTabs = current.tabs.map { tab ->
+                if (tab.profile.id == profileId) tab.copy(statusNotice = null) else tab
+            }
+            current
+                .copy(hostStatusNotices = current.hostStatusNotices - profileId)
+                .withTabs(updatedTabs, current.activeTabId)
+        }
+    }
+
+    private fun setHostStatusNotice(profileId: String, notice: String) {
+        state.update { current ->
+            val updatedTabs = current.tabs.map { tab ->
+                if (tab.profile.id == profileId) tab.copy(statusNotice = notice) else tab
+            }
+            current
+                .copy(hostStatusNotices = current.hostStatusNotices + (profileId to notice))
+                .withTabs(updatedTabs, current.activeTabId)
+        }
     }
 
     fun toggleFavoriteHost(profileId: String) {
         val current = findProfile(profileId) ?: return
         val previousFavorite = current.isFavorite
         val toggled = !previousFavorite
-        updateTabsForProfile(profileId) { tab ->
-            tab.copy(profile = tab.profile.copy(isFavorite = toggled))
+        state.update { ui ->
+            val updatedProfiles = ui.savedProfiles.map { profile ->
+                if (profile.id == profileId) profile.copy(isFavorite = toggled) else profile
+            }
+            val updatedTabs = ui.tabs.map { tab ->
+                if (tab.profile.id == profileId) tab.copy(profile = tab.profile.copy(isFavorite = toggled)) else tab
+            }
+            ui.copy(savedProfiles = updatedProfiles).withTabs(updatedTabs, ui.activeTabId)
         }
         scope.launch {
             try {
@@ -481,10 +591,18 @@ class NetworkHubViewModel(
                 throw e
             } catch (e: Exception) {
                 ensureActive()
-                updateTabsForProfile(profileId) { tab ->
-                    tab.copy(profile = tab.profile.copy(isFavorite = previousFavorite))
+                state.update { ui ->
+                    val revertedProfiles = ui.savedProfiles.map { profile ->
+                        if (profile.id == profileId) profile.copy(isFavorite = previousFavorite) else profile
+                    }
+                    val revertedTabs = ui.tabs.map { tab ->
+                        if (tab.profile.id == profileId) {
+                            tab.copy(profile = tab.profile.copy(isFavorite = previousFavorite))
+                        } else tab
+                    }
+                    ui.copy(savedProfiles = revertedProfiles)
+                        .withTabs(revertedTabs, ui.activeTabId, fallbackError = "Could not update favorite: ${e.message}")
                 }
-                state.update { it.copy(errorMessage = "Could not update favorite: ${e.message}") }
             }
         }
     }
@@ -543,7 +661,7 @@ class NetworkHubViewModel(
             ?: return
         val trail = if (bookmark.fullPath.isBlank()) {
             emptyList()
-        } else {
+        } else if (profile.protocol == NetworkProtocol.DLNA) {
             listOf(
                 NetworkEntry(
                     id = "fav-${bookmark.id}",
@@ -552,6 +670,19 @@ class NetworkHubViewModel(
                     isDirectory = true,
                 )
             )
+        } else {
+            val segments = bookmark.fullPath.replace('\\', '/').trim('/').split('/').filter(String::isNotBlank)
+            if (segments.isEmpty()) emptyList()
+            else segments.indices.map { idx ->
+                val path = segments.take(idx + 1).joinToString("/")
+                val label = if (idx == segments.lastIndex) bookmark.folderName.ifBlank { segments[idx] } else segments[idx]
+                NetworkEntry(
+                    id = "fav-${profile.id}:$path",
+                    name = label,
+                    fullPath = path,
+                    isDirectory = true,
+                )
+            }
         }
         val existing = state.value.tabs.firstOrNull { it.profile.id == profile.id }
         val tabId = if (existing != null) {
@@ -563,6 +694,10 @@ class NetworkHubViewModel(
                 tabId = newTabId,
                 profile = profile,
                 activeEndpointHost = profile.host,
+                presentation = BrowserPresentation(
+                    sortField = state.value.presentation.sortField,
+                    sortOrder = state.value.presentation.sortOrder,
+                ),
             )
             tabTrails[newTabId] = trail
             state.update { current -> current.withTabs(current.tabs + newTab, newTabId) }
@@ -654,7 +789,7 @@ class NetworkHubViewModel(
                             // Re-read fresh profile from savedProfiles so failover never overwrites edited passwords
                             // or resurrects a deleted profile.
                             val fresh = state.value.savedProfiles.find { it.id == activeProfile.id }
-                            val switched = (fresh ?: activeProfile).withActiveHost(activeIp)
+                            val switched = (fresh ?: activeProfile).withActiveEndpointHost(activeIp)
                             activeProfile = switched
                             if (fresh != null) {
                                 profileStore.saveProfile(switched)
@@ -713,8 +848,32 @@ class NetworkHubViewModel(
 
     fun setPresentation(presentation: BrowserPresentation) {
         val tab = activeTab() ?: return
+        val sortChanged = tab.presentation.sortField != presentation.sortField ||
+            tab.presentation.sortOrder != presentation.sortOrder
+        if (sortChanged) {
+            savedSortField = presentation.sortField
+            savedSortOrder = presentation.sortOrder
+        }
         updateTab(tab.tabId) { it.copy(presentation = presentation) }
+        if (sortChanged) {
+            scope.launch { settingsStore?.setNetworkSorting(presentation.sortField, presentation.sortOrder) }
+        }
     }
+
+    fun previewItem(tabId: String?, entry: NetworkEntry): VideoItem? {
+        if (tabId == null || entry.isDirectory) return null
+        val tab = state.value.tabs.firstOrNull { it.tabId == tabId } ?: return null
+        val mediaServerVideo = tab.profile.protocol in setOf(NetworkProtocol.JELLYFIN, NetworkProtocol.PLEX) &&
+            entry.durationMs > 0L
+        val videoEntry = isPreviewableVideoName(entry.name) ||
+            entry.mimeType?.startsWith("video/", ignoreCase = true) == true || mediaServerVideo
+        if (!videoEntry) return null
+        return networkRepository.toVideoItem(tab.profile, entry)
+    }
+
+    suspend fun getThumbnail(item: VideoItem): ByteArray? =
+        if (item.sourceType != MediaSourceType.LOCAL && isMeteredNetwork()) null
+        else thumbnailProvider?.getThumbnail(item)
 
     fun playEntry(entry: NetworkEntry) {
         val tab = activeTab() ?: return
@@ -868,6 +1027,28 @@ class NetworkHubViewModel(
     private fun replaceRootBreadcrumb(breadcrumbs: List<String>, newRoot: String): List<String> =
         if (breadcrumbs.isEmpty()) listOf(newRoot) else listOf(newRoot) + breadcrumbs.drop(1)
 
+    private fun NetworkHostProfile.withActiveEndpointHost(activeIp: String): NetworkHostProfile =
+        withActiveHost(activeIp).let { active ->
+            if (active.protocol != NetworkProtocol.DLNA || active.controlUrl.isNullOrBlank()) active
+            else rewriteUrlHost(active.controlUrl, activeIp)?.let { active.copy(controlUrl = it) } ?: active
+        }
+
+    private fun rewriteUrlHost(value: String, host: String): String? = runCatching {
+        val uri = java.net.URI(value)
+        val rawAuthority = uri.rawAuthority ?: return null
+        val userInfo = uri.rawUserInfo?.let { "$it@" }.orEmpty()
+        val port = uri.port.takeIf { it >= 0 }?.let { ":$it" }.orEmpty()
+        val replacementHost = host.trim().removePrefix("[").removeSuffix("]")
+            .let { if (':' in it) "[$it]" else it }
+        val newAuthority = userInfo + replacementHost + port
+        val prefix = "${uri.scheme}://$rawAuthority"
+        if (value.startsWith(prefix, ignoreCase = true)) {
+            "${uri.scheme}://$newAuthority${value.substring(prefix.length)}"
+        } else {
+            java.net.URI(uri.scheme, newAuthority, uri.path, uri.query, uri.fragment).toASCIIString()
+        }
+    }.getOrNull()
+
     private fun normalizeMac(raw: String?): String? =
         raw?.trim()?.uppercase()?.replace('-', ':')?.takeIf { it.isNotEmpty() }
 
@@ -892,6 +1073,10 @@ class NetworkHubViewModel(
         val resolvedActiveId = activeTabId?.takeIf { id -> tabs.any { it.tabId == id } }
             ?: tabs.lastOrNull()?.tabId
         val active = resolvedActiveId?.let { id -> tabs.find { it.tabId == id } }
+        // A hub-wide failure (saving or removing a host) stays until dismissed; a tab's own error follows its tab.
+        val hubError = errorMessage?.takeIf { shown ->
+            shown != this.tabs.find { it.tabId == this.activeTabId }?.errorMessage
+        }
         return copy(
             tabs = tabs,
             activeTabId = resolvedActiveId,
@@ -902,11 +1087,14 @@ class NetworkHubViewModel(
             isFromCache = active?.isFromCache ?: false,
             lastUpdatedEpochMs = active?.lastUpdatedEpochMs,
             searchQuery = active?.searchQuery.orEmpty(),
-            presentation = active?.presentation ?: BrowserPresentation(),
+            presentation = active?.presentation ?: BrowserPresentation(
+                sortField = savedSortField ?: BrowserSortField.NAME,
+                sortOrder = savedSortOrder,
+            ),
             isLoading = active?.isLoading ?: false,
             isConnected = active?.isConnected ?: false,
             isActiveFolderFavorited = isFolderFavorited(active?.profile, active?.currentPath.orEmpty(), favoriteFolders),
-            errorMessage = active?.errorMessage ?: fallbackError,
+            errorMessage = active?.errorMessage ?: fallbackError ?: hubError,
         )
     }
 }
