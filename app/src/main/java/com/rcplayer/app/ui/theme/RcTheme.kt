@@ -8,6 +8,7 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -22,8 +23,14 @@ import com.rcplayer.app.core.model.RcUiStyle
 @Composable
 fun rememberThemePalette(themeId: RcThemeId): RcPalette {
     val context = LocalContext.current
-    val uiMode = LocalConfiguration.current.uiMode
-    return remember(themeId, context, uiMode) {
+    val configuration = LocalConfiguration.current
+    val uiMode = configuration.uiMode
+    val dynamicAccentSeed = if (themeId == RcThemeId.MATERIAL_YOU && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        runCatching { context.getColor(android.R.color.system_accent1_200) }.getOrDefault(0)
+    } else {
+        0
+    }
+    return remember(themeId, context, uiMode, dynamicAccentSeed) {
         if (themeId == RcThemeId.MATERIAL_YOU && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             paletteFromDynamicScheme(dynamicDarkColorScheme(context))
         } else {
@@ -40,9 +47,16 @@ fun RcPlayerTheme(
 ) {
     val styleTokens = remember(uiStyle) { styleTokensFor(uiStyle) }
     val basePalette = rememberThemePalette(themeId)
-    val palette = remember(basePalette, styleTokens) { basePalette.adaptedTo(styleTokens) }
+    val palette = remember(basePalette, styleTokens) {
+        basePalette.adaptedTo(styleTokens).withReadableErrorText()
+    }
     val colors = remember(palette) {
         val controlOutline = interactiveBorderColor(palette)
+        val onErrorColor = if (contrastRatio(Color.Black, palette.error) >= contrastRatio(Color.White, palette.error)) {
+            Color.Black
+        } else {
+            Color.White
+        }
         with(palette) {
             darkColorScheme(
                 primary = accent, onPrimary = onAccent,
@@ -56,7 +70,7 @@ fun RcPlayerTheme(
                 surfaceContainerLowest = canvasEnd, surfaceContainerLow = canvasStart,
                 surfaceContainerHighest = cardElevated,
                 outline = controlOutline, outlineVariant = border,
-                error = error, onError = onAccent,
+                error = error, onError = onErrorColor,
             )
         }
     }

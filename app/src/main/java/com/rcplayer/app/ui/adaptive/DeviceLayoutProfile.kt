@@ -140,8 +140,9 @@ object DeviceLayoutClassifier {
                 DeviceFormFactor.FOLDABLE_UNFOLDED -> 330.dp
                 else -> 310.dp
             },
-            useSideBySidePlayerInPortrait = formFactor == DeviceFormFactor.FOLDABLE_UNFOLDED ||
-                formFactor == DeviceFormFactor.TABLET_MEDIUM || formFactor == DeviceFormFactor.TABLET_LARGE,
+            // A tablet held upright is tall enough to give the video its full width. Splitting it
+            // into two panes left the video small and the lower half of the screen empty.
+            useSideBySidePlayerInPortrait = formFactor == DeviceFormFactor.FOLDABLE_UNFOLDED,
         )
     }
 }

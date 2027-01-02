@@ -91,6 +91,7 @@ class JellyfinProtocolClient {
             sizeBytes = mediaSource?.long("Size") ?: 0L,
             durationMs = ticks / 10_000L,
             mimeType = jellyfinMimeType(item.string("Container")),
+            dateModifiedEpochMs = item.string("DateModified").toEpochMillisOrZero(),
         )
     }
 
@@ -142,7 +143,10 @@ class PlexProtocolClient {
             key.takeIf { it.startsWith("/library/") }
                 ?: "/library/metadata/${urlPart(row.string("ratingKey") ?: key)}/children"
         } else key
-        return NetworkEntry(row.string("ratingKey") ?: key, name, path, true)
+        return NetworkEntry(
+            row.string("ratingKey") ?: key, name, path, true,
+            dateModifiedEpochMs = (row.long("updatedAt") ?: 0L) * 1_000L,
+        )
     }
 
     private fun plexMetadata(value: Any?): NetworkEntry? {
@@ -154,7 +158,13 @@ class PlexProtocolClient {
             val path = row.string("childrenKey")
                 ?: row.string("key")?.takeIf { it.startsWith("/library/") }
                 ?: "/library/metadata/${urlPart(key)}/children"
-            return NetworkEntry(key, name, path, true)
+            return NetworkEntry(
+                id = key,
+                name = name,
+                fullPath = path,
+                isDirectory = true,
+                dateModifiedEpochMs = (row.long("updatedAt") ?: 0L) * 1_000L,
+            )
         }
         if (type !in setOf("movie", "episode")) return null
         val media = row.array("Media").firstOrNull() as? Map<*, *>
@@ -168,6 +178,7 @@ class PlexProtocolClient {
             sizeBytes = part?.long("size") ?: 0L,
             durationMs = row.long("duration") ?: 0L,
             mimeType = media?.string("container")?.let { "video/$it" },
+            dateModifiedEpochMs = (row.long("updatedAt") ?: 0L) * 1_000L,
         )
     }
 }
@@ -206,6 +217,9 @@ private fun Map<*, *>.objectValue(key: String) = this[key] as? Map<*, *>
 private fun Map<*, *>.array(key: String) = this[key] as? List<*> ?: emptyList<Any?>()
 private fun Map<*, *>.string(key: String) = this[key]?.toString()?.takeUnless { it == "null" }
 private fun Map<*, *>.long(key: String) = this[key]?.toString()?.toLongOrNull()
+
+private fun String?.toEpochMillisOrZero(): Long =
+    this?.let { runCatching { java.time.Instant.parse(it).toEpochMilli() }.getOrDefault(0L) } ?: 0L
 
 private fun jsonString(value: String) = "\"" + value.replace("\\", "\\\\")
     .replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r") + "\""

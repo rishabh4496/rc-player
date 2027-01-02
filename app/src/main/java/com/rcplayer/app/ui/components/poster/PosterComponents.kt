@@ -44,6 +44,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -125,6 +126,10 @@ fun PosterCard(
     val clampedProgress = progress?.coerceIn(0f, 1f)
     val density = LocalDensity.current.density
     var removeMenuExpanded by remember { mutableStateOf(false) }
+    val hasMenu = onRemoveFromLibrary != null || onDetails != null
+    // Measured inside the thumbnail. Tiles too narrow for the menu button open the menu by long press.
+    var narrowTile by remember { mutableStateOf(false) }
+    val longPressOpensMenu = narrowTile && hasMenu
     val interactionSource = remember { MutableInteractionSource() }
     val motion = modifier
         .rcTilt3d(interactionSource, maxDegrees = style.pressTiltDegrees.coerceAtLeast(6f))
@@ -141,9 +146,9 @@ fun PosterCard(
             indication = null,
             role = Role.Button,
             onClickLabel = "Play $title",
-            onLongClickLabel = "Add $title to queue",
+            onLongClickLabel = if (longPressOpensMenu) "More options for $title" else "Add $title to queue",
             onClick = onPlay,
-            onLongClick = onQueue,
+            onLongClick = if (longPressOpensMenu) { { removeMenuExpanded = true } } else onQueue,
         )
     val frame = if (posterLayout == PosterLayout.BARE) {
         motion.then(press)
@@ -165,8 +170,9 @@ fun PosterCard(
                     shape = thumbShape,
                 ),
         ) {
-            // Dense grids leave no room for overlay controls: long press still queues.
+            // Dense grids leave no room for overlay controls: long press queues or opens the menu.
             val tiny = maxWidth < 140.dp
+            SideEffect { narrowTile = tiny }
             if (thumbnail != null) {
                 thumbnail()
             } else {
@@ -189,7 +195,7 @@ fun PosterCard(
                         Brush.verticalGradient(
                             listOf(
                                 Color.Transparent,
-                                Color.Black.copy(alpha = if (posterLayout == PosterLayout.OVERLAY) 0.84f else 0.62f),
+                                Color.Black.copy(alpha = if (posterLayout == PosterLayout.OVERLAY) 0.88f else 0.62f),
                             ),
                         ),
                     ),
@@ -203,24 +209,21 @@ fun PosterCard(
                 if (!duration.isNullOrBlank() && !tiny) {
                     PosterBadge(text = duration, color = Color.White, tabular = true)
                 }
-            }
-
-            if (watched && !tiny) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(top = 11.dp, end = 50.dp)
-                        .size(24.dp)
-                        .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.68f)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.CheckCircle,
-                        contentDescription = "Watched",
-                        tint = palette.success,
-                        modifier = Modifier.size(18.dp),
-                    )
+                if (watched && !tiny) {
+                    Box(
+                        modifier = Modifier
+                            .size(22.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.68f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.CheckCircle,
+                            contentDescription = "Watched",
+                            tint = palette.success,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
                 }
             }
 
@@ -259,11 +262,15 @@ fun PosterCard(
                 if (hdr) PosterBadge("HDR", palette.secondaryAccent)
             }
 
-            if (onRemoveFromLibrary != null || onDetails != null) {
+            if (hasMenu) {
                 Box(
-                    modifier = Modifier.align(Alignment.BottomEnd).padding(end = 4.dp, bottom = 3.dp),
+                    modifier = if (tiny) {
+                        Modifier.align(Alignment.Center).size(1.dp)
+                    } else {
+                        Modifier.align(Alignment.BottomEnd).padding(end = 4.dp, bottom = 3.dp)
+                    },
                 ) {
-                    IconButton(
+                    if (!tiny) IconButton(
                         onClick = { removeMenuExpanded = true },
                         modifier = Modifier.size(48.dp),
                     ) {
@@ -287,6 +294,15 @@ fun PosterCard(
                         expanded = removeMenuExpanded,
                         onDismissRequest = { removeMenuExpanded = false },
                     ) {
+                        if (tiny) {
+                            DropdownMenuItem(
+                                text = { Text("Add to queue") },
+                                onClick = {
+                                    removeMenuExpanded = false
+                                    onQueue()
+                                },
+                            )
+                        }
                         if (onDetails != null) {
                             DropdownMenuItem(
                                 text = { Text("View details") },
@@ -316,8 +332,9 @@ fun PosterCard(
                     // Muted text disappears over bright frames, so the overlay keeps full strength.
                     subtitleIsMetadata = false,
                     details = details,
+                    overImage = true,
                     modifier = Modifier.align(Alignment.BottomStart)
-                        .padding(end = if (onRemoveFromLibrary != null || onDetails != null) 36.dp else 0.dp),
+                        .padding(end = if (!tiny && (onRemoveFromLibrary != null || onDetails != null)) 56.dp else 0.dp),
                 )
             }
 
@@ -356,16 +373,19 @@ private fun PosterCaption(
     subtitle: String?,
     subtitleIsMetadata: Boolean,
     details: String? = null,
+    overImage: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val palette = RcTheme.palette
+    val titleColor = if (overImage) Color.White else palette.textPrimary
+    val secondaryColor = if (overImage) Color.White.copy(alpha = 0.88f) else palette.textMuted
     Column(
         modifier = modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 9.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         Text(
             text = title,
-            color = palette.textPrimary,
+            color = titleColor,
             style = MaterialTheme.typography.titleSmall,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
@@ -374,7 +394,7 @@ private fun PosterCaption(
         if (!subtitle.isNullOrBlank()) {
             Text(
                 text = subtitle,
-                color = palette.textMuted,
+                color = secondaryColor,
                 style = MaterialTheme.typography.bodySmall.tabular(),
                 fontSize = if (subtitleIsMetadata) 11.sp else maxOf(11f, MaterialTheme.typography.bodySmall.fontSize.value).sp,
                 maxLines = 1,
@@ -384,7 +404,7 @@ private fun PosterCaption(
         if (!details.isNullOrBlank()) {
             Text(
                 text = details,
-                color = palette.textMuted,
+                color = secondaryColor,
                 style = MaterialTheme.typography.bodySmall.tabular(),
                 fontSize = 11.sp,
                 maxLines = 1,

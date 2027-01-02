@@ -1,5 +1,6 @@
 package com.rcplayer.app.ui.components
 
+import androidx.compose.ui.input.pointer.pointerInput
 import android.app.ActivityManager
 import android.os.SystemClock
 import androidx.compose.animation.core.Animatable
@@ -154,5 +155,16 @@ fun RcRevealScrim(durationMillis: Int = 340) {
     val cover = remember { Animatable(1f) }
     LaunchedEffect(Unit) { cover.animateTo(0f, tween(durationMillis, easing = FastOutSlowInEasing)) }
     val visible by remember { derivedStateOf { cover.value > 0.01f } }
-    if (visible) Box(Modifier.fillMaxSize().drawBehind { drawRect(Color.Black, alpha = cover.value) })
+    if (visible) {
+        Box(
+            Modifier.fillMaxSize()
+                .drawBehind { drawRect(Color.Black, alpha = cover.value) }
+                // Controls that cannot be seen yet must not take taps.
+                .pointerInput(Unit) {
+                    awaitPointerEventScope {
+                        while (true) awaitPointerEvent().changes.forEach { it.consume() }
+                    }
+                },
+        )
+    }
 }

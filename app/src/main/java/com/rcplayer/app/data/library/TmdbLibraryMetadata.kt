@@ -38,7 +38,10 @@ data class TmdbMetadata(
 )
 
 object TmdbTitleParser {
-    private val extension = Regex("""\.[a-zA-Z0-9]{2,5}$""")
+    private val extension = Regex(
+        """\.(?:mkv|mp4|avi|mov|wmv|flv|webm|m4v|mpg|mpeg|ts|m2ts|mts|3gp|ogv|divx|vob|iso)$""",
+        RegexOption.IGNORE_CASE,
+    )
     private val yearPattern = Regex("""\b(?:19|20)\d{2}\b""")
     private val qualityStart = Regex(
         """(?i)(?:[ ._\-(\[]+)(?:2160p|1080p|720p|480p|4k|8k|bluray|blu-ray|web[- .]?dl|webrip|hdtv|dvdrip|x264|x265|h\.?264|h\.?265|hevc|av1|proper|repack)(?:\b|[ ._\-\])].*)$""",
@@ -51,9 +54,11 @@ object TmdbTitleParser {
 
         val episode = EpisodeOrdering.parseEpisodeKey(baseName)
         // The release year is the last plausible one after the title starts, so that "1917 (2019)"
-        // and "Blade Runner 2049 (2017)" keep their numbers.
+        // and "Blade Runner 2049 (2017)" keep their numbers. For TV episodes, ignore years that
+        // appear after the episode marker in the episode title.
         val latestRelease = Year.now().value + 1
-        val release = yearPattern.findAll(baseName)
+        val yearSource = episode?.showKey ?: baseName
+        val release = yearPattern.findAll(yearSource)
             .lastOrNull { it.range.first > 0 && it.value.toInt() <= latestRelease }
         val year = release?.value?.toInt()
         val uncleanTitle = when {
@@ -126,23 +131,57 @@ object TmdbResponseParser {
 class TmdbDiskCache(private val directory: File) {
     internal data class CacheEntry(val metadata: TmdbMetadata?)
 
+    private companion object {
+        const val HIDDEN_KEY = "hidden"
+    }
+
     @Synchronized
     internal fun read(title: TmdbSearchTitle): CacheEntry? {
         val file = cacheFile(title)
         if (!file.isFile) return null
         return runCatching {
             val json = JSONObject(file.readText())
-            if (json.optBoolean("miss")) CacheEntry(null) else CacheEntry(json.toMetadata())
+            if (json.optBoolean("miss") || json.optBoolean(HIDDEN_KEY)) CacheEntry(null) else CacheEntry(json.toMetadata())
         }.getOrNull()
     }
 
+    /** Hides the artwork for [title] until [restoreHiddenMatches] removes the hide. */
     @Synchronized
-    fun clearMatch(title: TmdbSearchTitle) = write(title, null)
+    fun clearMatch(title: TmdbSearchTitle) = writeJson(title, JSONObject().put(HIDDEN_KEY, true))
 
     @Synchronized
-    internal fun write(title: TmdbSearchTitle, metadata: TmdbMetadata?) {
+    internal fun write(title: TmdbSearchTitle, metadata: TmdbMetadata?) =
+        writeJson(title, metadata?.toJson() ?: JSONObject().put("miss", true))
+
+    /** Writes [metadata] unless the user hid artwork for [title] while a lookup was in flight. */
+    @Synchronized
+    internal fun writeIfNotHidden(title: TmdbSearchTitle, metadata: TmdbMetadata?): Boolean {
+        val file = cacheFile(title)
+        if (file.isFile && runCatching { JSONObject(file.readText()).optBoolean(HIDDEN_KEY) }.getOrDefault(false)) {
+            return false
+        }
+        writeJson(title, metadata?.toJson() ?: JSONObject().put("miss", true))
+        return true
+    }
+
+    /** Number of titles whose artwork the user hid. */
+    @Synchronized
+    fun hiddenMatchCount(): Int = hiddenEntries().size
+
+    /** Removes the user's hides so those titles are looked up again. Plain no-match results stay cached. */
+    @Synchronized
+    fun restoreHiddenMatches(): Int {
+        val hidden = hiddenEntries()
+        hidden.forEach(File::delete)
+        return hidden.size
+    }
+
+    private fun hiddenEntries(): List<File> = directory.listFiles { file -> file.isFile && file.name.endsWith(".json") }
+        .orEmpty()
+        .filter { file -> runCatching { JSONObject(file.readText()).optBoolean(HIDDEN_KEY) }.getOrDefault(false) }
+
+    private fun writeJson(title: TmdbSearchTitle, json: JSONObject) {
         directory.mkdirs()
-        val json = metadata?.toJson() ?: JSONObject().put("miss", true)
         val target = cacheFile(title)
         val temporary = File(directory, "${target.name}.tmp")
         temporary.writeText(json.toString())
@@ -194,24 +233,31 @@ class TmdbApiClient(
 
     private val requestMutex = Mutex()
     private var lastRequestAtMs = 0L
+    @Volatile private var rejectedApiKey: String? = null
+    @Volatile private var backoffUntilMs = 0L
 
     suspend fun lookup(title: TmdbSearchTitle): TmdbMetadata? = withContext(Dispatchers.IO) {
         val apiKey = runCatching { apiKeyProvider()?.trim()?.takeIf(String::isNotEmpty) }.getOrNull()
             ?: return@withContext null
         cache.read(title)?.let { return@withContext it.metadata }
+        if (apiKey == rejectedApiKey || System.currentTimeMillis() < backoffUntilMs) return@withContext null
 
         requestMutex.withLock {
-            cache.read(title)?.let { return@withLock it.metadata }
+            cache.read(title)?.let { return@withContext it.metadata }
+            if (apiKey == rejectedApiKey || System.currentTimeMillis() < backoffUntilMs) return@withContext null
             val waitFor = minimumRequestIntervalMillis - (System.currentTimeMillis() - lastRequestAtMs)
             if (lastRequestAtMs > 0L && waitFor > 0L) delay(waitFor)
             lastRequestAtMs = System.currentTimeMillis()
-            val response = request(title, apiKey) ?: return@withLock null
-            cache.write(title, response.metadata)
-            response.metadata
         }
+        val response = request(title, apiKey) ?: return@withContext null
+        if (!cache.writeIfNotHidden(title, response.metadata)) null else response.metadata
     }
 
     fun clearMatch(title: TmdbSearchTitle) = cache.clearMatch(title)
+
+    fun hiddenMatchCount(): Int = cache.hiddenMatchCount()
+
+    fun restoreHiddenMatches(): Int = cache.restoreHiddenMatches()
 
     private fun request(title: TmdbSearchTitle, apiKey: String): NetworkLookup? = runCatching {
         val endpoint = if (title.mediaType == TmdbMediaType.MOVIE) "movie" else "tv"
@@ -224,7 +270,18 @@ class TmdbApiClient(
         connection.requestMethod = "GET"
         connection.setRequestProperty("Accept", "application/json")
         try {
-            if (connection.responseCode !in 200..299) return null
+            val code = connection.responseCode
+            if (code == 401 || code == 403) {
+                rejectedApiKey = apiKey
+                return null
+            }
+            if (code == 429) {
+                val retryAfterSec = connection.getHeaderField("Retry-After")?.trim()?.toLongOrNull()
+                    ?.coerceIn(1L, 120L) ?: 10L
+                backoffUntilMs = System.currentTimeMillis() + retryAfterSec * 1_000L
+                return null
+            }
+            if (code !in 200..299) return null
             val response = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
             NetworkLookup(TmdbResponseParser.parseSearchResponse(response, title.mediaType, title.year))
         } finally {
@@ -246,4 +303,10 @@ class TmdbLibraryService(private val client: TmdbApiClient) {
         if (video.sourceType != MediaSourceType.LOCAL) return
         TmdbTitleParser.parse(video.title)?.let(client::clearMatch)
     }
+
+    /** Reads the cache directory, so call it off the main thread. Counts the whole cache, not one library. */
+    fun hiddenArtworkCount(): Int = client.hiddenMatchCount()
+
+    /** Undoes every "Hide artwork". Returns how many titles were restored. */
+    fun restoreHiddenArtwork(): Int = client.restoreHiddenMatches()
 }

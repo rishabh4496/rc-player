@@ -23,6 +23,7 @@ class LibraryPersistenceCodecTest {
             lastPlayedEpochMs = 1_700_000_000_000L,
             dateAddedEpochMs = 1_650_000_000_000L,
             subtitleUri = "smb://share-1/Movies/A%20video.srt",
+            dateModifiedEpochMs = 1_700_000_000_000L,
         )
         val encoded = LibraryPersistenceCodec.encodeVideoItems(listOf(video)) + "\ninvalid"
 

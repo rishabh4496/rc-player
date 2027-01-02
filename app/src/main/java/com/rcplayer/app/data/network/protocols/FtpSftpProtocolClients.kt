@@ -26,7 +26,9 @@ class FtpProtocolClient {
             }
             val files = ftp.listFiles()
             if (ftp.replyCode >= 400) throw IOException("FTP listing failed: ${ftp.replyString}")
-            files.mapNotNull { fileEntry(profile, path, it.name, it.isDirectory, it.size) }
+            files.mapNotNull {
+                fileEntry(profile, path, it.name, it.isDirectory, it.size, it.timestamp?.timeInMillis ?: 0L)
+            }
         }
     }
 }
@@ -36,16 +38,26 @@ class SftpProtocolClient {
         SftpConnection(profile).use { connection ->
             val channel = connection.connect(profile)
             channel.ls(sftpLiteral(profile.remotePath(path))).mapNotNull {
-                fileEntry(profile, path, it.filename, it.attrs.isDir, it.attrs.size)
+                fileEntry(profile, path, it.filename, it.attrs.isDir, it.attrs.size, it.attrs.mTime.toLong() * 1_000L)
             }
         }
     }
 }
 
-private fun fileEntry(profile: NetworkHostProfile, parent: String, name: String, directory: Boolean, size: Long): NetworkEntry? {
+private fun fileEntry(
+    profile: NetworkHostProfile,
+    parent: String,
+    name: String,
+    directory: Boolean,
+    size: Long,
+    dateModifiedEpochMs: Long,
+): NetworkEntry? {
     if (name == "." || name == ".." || (!directory && !name.isVideo() && !isSubtitleFile(name))) return null
     val path = listOf(parent.trim('/'), name).filter(String::isNotEmpty).joinToString("/")
-    return NetworkEntry("${profile.id}/$path", name, path, directory, if (directory) 0 else size)
+    return NetworkEntry(
+        "${profile.id}/$path", name, path, directory, if (directory) 0 else size,
+        dateModifiedEpochMs = dateModifiedEpochMs,
+    )
 }
 
 internal class FtpConnection : Closeable {

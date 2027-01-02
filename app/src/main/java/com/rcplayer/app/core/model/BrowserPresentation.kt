@@ -5,6 +5,7 @@ enum class BrowserSortField(val label: String) {
     TYPE("Type"),
     SIZE("Size"),
     DATE_ADDED("Date added"),
+    DATE_MODIFIED("Date modified"),
     LAST_PLAYED("Last played"),
     DURATION("Duration"),
     RESOLUTION("Resolution"),
@@ -50,6 +51,7 @@ object BrowserPresentationOrdering {
         BrowserSortField.TYPE,
         BrowserSortField.SIZE,
         BrowserSortField.DATE_ADDED,
+        BrowserSortField.DATE_MODIFIED,
         BrowserSortField.LAST_PLAYED,
         BrowserSortField.DURATION,
         BrowserSortField.RESOLUTION,
@@ -59,6 +61,7 @@ object BrowserPresentationOrdering {
         BrowserSortField.NAME,
         BrowserSortField.TYPE,
         BrowserSortField.SIZE,
+        BrowserSortField.DATE_MODIFIED,
         BrowserSortField.DURATION,
     )
 
@@ -66,6 +69,7 @@ object BrowserPresentationOrdering {
         BrowserSortField.NAME,
         BrowserSortField.TYPE,
         BrowserSortField.SIZE,
+        BrowserSortField.DATE_MODIFIED,
     )
 
     val localGroupModes = listOf(
@@ -105,8 +109,12 @@ object BrowserPresentationOrdering {
                 -fieldComparison
             }
             if (directed != 0) directed
-            else if (presentation.sortField == BrowserSortField.DATE_ADDED || presentation.sortField == BrowserSortField.LAST_PLAYED) 0
-            else left.title.compareTo(right.title, ignoreCase = true)
+            else if (
+                presentation.sortField == BrowserSortField.DATE_ADDED ||
+                presentation.sortField == BrowserSortField.DATE_MODIFIED ||
+                presentation.sortField == BrowserSortField.LAST_PLAYED
+            ) 0
+            else NaturalNameOrder.compare(left.title, right.title)
         }
 
     fun sortNetworkEntries(items: List<NetworkEntry>, presentation: BrowserPresentation): List<NetworkEntry> =
@@ -115,7 +123,7 @@ object BrowserPresentationOrdering {
             if (folderOrder != 0) return@sortedWith folderOrder
             val fieldComparison = compareNetwork(left, right, presentation.sortField)
             val directed = if (presentation.sortOrder == BrowserSortOrder.ASCENDING) fieldComparison else -fieldComparison
-            if (directed != 0) directed else left.name.compareTo(right.name, ignoreCase = true)
+            if (directed != 0) directed else NaturalNameOrder.compare(left.name, right.name)
         }
 
     fun sortSmbEntries(items: List<SmbEntry>, presentation: BrowserPresentation): List<SmbEntry> =
@@ -124,7 +132,7 @@ object BrowserPresentationOrdering {
             if (folderOrder != 0) return@sortedWith folderOrder
             val fieldComparison = compareSmb(left, right, presentation.sortField)
             val directed = if (presentation.sortOrder == BrowserSortOrder.ASCENDING) fieldComparison else -fieldComparison
-            if (directed != 0) directed else left.name.compareTo(right.name, ignoreCase = true)
+            if (directed != 0) directed else NaturalNameOrder.compare(left.name, right.name)
         }
 
     fun groupVideos(
@@ -175,10 +183,11 @@ object BrowserPresentationOrdering {
         .takeIf(String::isNotBlank) ?: "Other"
 
     private fun compareVideos(left: VideoItem, right: VideoItem, field: BrowserSortField): Int = when (field) {
-        BrowserSortField.NAME -> left.title.compareTo(right.title, ignoreCase = true)
+        BrowserSortField.NAME -> NaturalNameOrder.compare(left.title, right.title)
         BrowserSortField.TYPE -> fileType(left.title).compareTo(fileType(right.title), ignoreCase = true)
         BrowserSortField.SIZE -> compareValues(left.sizeBytes, right.sizeBytes)
         BrowserSortField.DATE_ADDED -> compareValues(left.dateAddedEpochMs, right.dateAddedEpochMs)
+        BrowserSortField.DATE_MODIFIED -> compareValues(left.dateModifiedEpochMs, right.dateModifiedEpochMs)
         BrowserSortField.LAST_PLAYED -> compareValues(left.lastPlayedEpochMs, right.lastPlayedEpochMs)
         BrowserSortField.DURATION -> compareValues(left.durationMs, right.durationMs)
         BrowserSortField.RESOLUTION -> compareValues(resolutionScore(left.resolutionLabel), resolutionScore(right.resolutionLabel))
@@ -188,15 +197,17 @@ object BrowserPresentationOrdering {
         // Folders have no file type; a dot in a folder name is not an extension.
         BrowserSortField.TYPE -> if (left.isDirectory) 0 else fileType(left.name).compareTo(fileType(right.name), ignoreCase = true)
         BrowserSortField.SIZE -> compareValues(left.sizeBytes, right.sizeBytes)
+        BrowserSortField.DATE_MODIFIED -> compareValues(left.dateModifiedEpochMs, right.dateModifiedEpochMs)
         BrowserSortField.DURATION -> compareValues(left.durationMs, right.durationMs)
-        else -> left.name.compareTo(right.name, ignoreCase = true)
+        else -> NaturalNameOrder.compare(left.name, right.name)
     }
 
     private fun compareSmb(left: SmbEntry, right: SmbEntry, field: BrowserSortField): Int = when (field) {
         // Folders have no file type; a dot in a folder name is not an extension.
         BrowserSortField.TYPE -> if (left.isDirectory) 0 else fileType(left.name).compareTo(fileType(right.name), ignoreCase = true)
         BrowserSortField.SIZE -> compareValues(left.sizeBytes, right.sizeBytes)
-        else -> left.name.compareTo(right.name, ignoreCase = true)
+        BrowserSortField.DATE_MODIFIED -> compareValues(left.dateModifiedEpochMs, right.dateModifiedEpochMs)
+        else -> NaturalNameOrder.compare(left.name, right.name)
     }
 
     private fun resolutionScore(label: String?): Long {
@@ -231,7 +242,14 @@ object BrowserPresentationOrdering {
         if (items.isEmpty()) return emptyList()
         if (mode == BrowserGroupMode.NONE) return listOf(BrowserSection(null, items))
         // Time and length buckets read in their natural order, not alphabetically.
-        val rank = { title: String -> if (mode == BrowserGroupMode.FOLDER) 0 else BUCKET_ORDER.indexOf(title) }
+        // Titles outside the list, such as file types, follow the listed ones ("Folders" stays first).
+        val rank = { title: String ->
+            if (mode == BrowserGroupMode.FOLDER) {
+                0
+            } else {
+                BUCKET_ORDER.indexOf(title).takeIf { it >= 0 } ?: BUCKET_ORDER.size
+            }
+        }
         val grouped = items.groupBy(keyOf)
         val labels = if (mode == BrowserGroupMode.FOLDER) folderLabels(grouped.keys) else emptyMap()
         // Sort a list, not a map: keys that differ only in case must both survive.
@@ -239,7 +257,7 @@ object BrowserPresentationOrdering {
             .map { (key, entries) -> BrowserSection(labels[key] ?: key, entries) }
             .sortedWith(
                 compareBy<BrowserSection<T>> { rank(it.title.orEmpty()) }
-                    .thenBy(String.CASE_INSENSITIVE_ORDER) { it.title.orEmpty() },
+                    .thenBy(NaturalNameOrder) { it.title.orEmpty() },
             )
     }
 

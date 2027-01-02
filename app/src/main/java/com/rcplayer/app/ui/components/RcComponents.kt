@@ -161,7 +161,11 @@ fun RcNavRail(
     val p = RcTheme.palette
     val s = RcTheme.style
     val floating = s.nav in setOf(RcNavStyle.FLOATING_DOCK, RcNavStyle.FLOATING_CAPSULE, RcNavStyle.NEU_DOCK, RcNavStyle.SOFT_DOCK)
-    val width = if (s.nav == RcNavStyle.TEXT_TABS || s.nav == RcNavStyle.HUD_SEGMENTS) 88.dp else 76.dp
+    val width = when (s.nav) {
+        RcNavStyle.HUD_SEGMENTS -> 96.dp
+        RcNavStyle.TEXT_TABS -> 88.dp
+        else -> 76.dp
+    }
     val chrome = when (s.nav) {
         RcNavStyle.PILL_INDICATOR -> p.cardElevated
         RcNavStyle.TAB_BAR -> p.card
@@ -186,7 +190,7 @@ fun RcNavRail(
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             RcDestination.entries.forEach { item ->
-                RcNavItem(item, selected == item, onSelect, Modifier.fillMaxWidth())
+                RcNavItem(item, selected == item, onSelect, Modifier.fillMaxWidth(), inRail = true)
             }
         }
     }
@@ -260,6 +264,7 @@ private fun RcNavItem(
     selected: Boolean,
     onSelect: (RcDestination) -> Unit,
     modifier: Modifier,
+    inRail: Boolean = false,
 ) {
     val p = RcTheme.palette
     val s = RcTheme.style
@@ -305,23 +310,36 @@ private fun RcNavItem(
 
         RcNavStyle.FLOATING_CAPSULE -> {
             val shape = s.corner(26.dp)
-            // Four full-size capsules need about 280dp; narrower split-screen windows drop the label.
-            val narrow = LocalConfiguration.current.screenWidthDp < 300
-            Row(
-                modifier = modifier
-                    .clip(shape)
-                    .then(tab)
-                    .background(Color.White.copy(alpha = 0.17f * glow), shape)
-                    .heightIn(min = 48.dp)
-                    .widthIn(min = if (narrow) 48.dp else 56.dp)
-                    .animateContentSize()
-                    .padding(horizontal = if (narrow) 0.dp else 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-            ) {
-                val showLabel = selected && !narrow
-                NavIcon(item, selected, if (selected) Color.White else p.textMuted, label = if (showLabel) null else item.label)
-                if (showLabel) NavLabel(item.label, Color.White, true, 13.sp)
+            if (inRail) {
+                Stacked(
+                    modifier
+                        .clip(shape)
+                        .then(tab)
+                        .background(Color.White.copy(alpha = 0.17f * glow), shape),
+                    height = 50.dp,
+                ) {
+                    NavIcon(item, selected, if (selected) Color.White else p.textMuted)
+                    NavLabel(item.label, if (selected) Color.White else p.textMuted, selected)
+                }
+            } else {
+                // Four full-size capsules need about 280dp; narrower split-screen windows drop the label.
+                val narrow = LocalConfiguration.current.screenWidthDp < 300
+                Row(
+                    modifier = modifier
+                        .clip(shape)
+                        .then(tab)
+                        .background(Color.White.copy(alpha = 0.17f * glow), shape)
+                        .heightIn(min = 48.dp)
+                        .widthIn(min = if (narrow) 48.dp else 56.dp)
+                        .animateContentSize()
+                        .padding(horizontal = if (narrow) 0.dp else 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                ) {
+                    val showLabel = selected && !narrow
+                    NavIcon(item, selected, if (selected) Color.White else p.textMuted, label = if (showLabel) null else item.label)
+                    if (showLabel) NavLabel(item.label, Color.White, true, 13.sp)
+                }
             }
         }
 
@@ -389,7 +407,8 @@ fun Modifier.rcFocusableRing(
 ): Modifier = composed {
     var isFocused by remember { mutableStateOf(false) }
     val p = RcTheme.palette
-    val shape = RoundedCornerShape(cornerRadius)
+    // Follows the style's corners, so the ring matches cut-corner cards too.
+    val shape = RcTheme.style.corner(cornerRadius)
     this
         .onFocusChanged { isFocused = it.isFocused || it.hasFocus }
         .then(if (addFocusable) Modifier.focusable() else Modifier)

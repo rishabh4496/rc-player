@@ -17,6 +17,10 @@ import androidx.datastore.preferences.preferencesDataStore
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import com.rcplayer.app.core.contracts.SettingsStore
+import com.rcplayer.app.core.model.BrowserGroupMode
+import com.rcplayer.app.core.model.BrowserSortField
+import com.rcplayer.app.core.model.BrowserSortOrder
+import com.rcplayer.app.core.model.BrowserViewMode
 import com.rcplayer.app.core.model.DecoderMode
 import com.rcplayer.app.core.model.EqPreset
 import com.rcplayer.app.core.model.GestureSensitivity
@@ -32,6 +36,8 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
@@ -204,6 +210,14 @@ private val subtitleBgOpacityKey = floatPreferencesKey("subtitle_bg_opacity")
 private val subtitleEdgeOutlineKey = booleanPreferencesKey("subtitle_edge_outline")
 private val subtitleVerticalOffsetKey = floatPreferencesKey("subtitle_vertical_offset_fraction")
 private val homeFolderViewKey = booleanPreferencesKey("home_folder_view_enabled")
+private val browserSortFieldKey = stringPreferencesKey("browser_sort_field")
+private val browserSortOrderKey = stringPreferencesKey("browser_sort_order")
+private val librarySortFieldKey = stringPreferencesKey("library_sort_field")
+private val librarySortOrderKey = stringPreferencesKey("library_sort_order")
+private val networkSortFieldKey = stringPreferencesKey("network_sort_field")
+private val networkSortOrderKey = stringPreferencesKey("network_sort_order")
+private val libraryGroupModeKey = stringPreferencesKey("library_group_mode")
+private val libraryViewModeKey = stringPreferencesKey("library_view_mode")
 private val audioBoostDbKey = intPreferencesKey("audio_boost_db")
 private val gesturesEnabledKey = booleanPreferencesKey("gestures_enabled")
 private val brightnessGestureEnabledKey = booleanPreferencesKey("brightness_gesture_enabled")
@@ -235,8 +249,13 @@ private fun Preferences.longs(prefix: String) = asMap().entries
 class SettingsStoreImpl(private val persistence: SettingsPersistence) : SettingsStore {
     constructor(context: Context) : this(DataStoreSettingsPersistence(context))
 
+    private val tmdbKeyMutex = Mutex()
+
     override val settingsFlow = persistence.data.map { prefs ->
         val defaults = PlayerSettings()
+        val resolvedEqPreset = prefs[eqPresetKey].enumOr(defaults.eqPreset)
+        val tmdbEnabled = (prefs[tmdbArtworkEnabledKey] ?: defaults.tmdbArtworkEnabled) &&
+            runCatching { !persistence.secret("tmdb_api_key").isNullOrBlank() }.getOrDefault(false)
         PlayerSettings(
             themeId = prefs[theme].enumOr(defaults.themeId),
             uiStyle = RcUiStyle.fromStored(prefs[uiStyleKey], defaults.uiStyle),
@@ -258,8 +277,8 @@ class SettingsStoreImpl(private val persistence: SettingsPersistence) : Settings
             backgroundAudioEnabled = prefs[backgroundAudioEnabled] ?: defaults.backgroundAudioEnabled,
             matchRefreshRate = prefs[matchRefreshRateKey] ?: defaults.matchRefreshRate,
             decoderMode = prefs[decoderModeKey].enumOr(defaults.decoderMode),
-            eqPreset = prefs[eqPresetKey].enumOr(defaults.eqPreset),
-            eqBandLevelsMb = prefs[eqBandLevelsKey].intListOr(defaults.eqBandLevelsMb),
+            eqPreset = resolvedEqPreset,
+            eqBandLevelsMb = prefs[eqBandLevelsKey].intListOr(resolvedEqPreset.bandLevelsMb),
             audioDelayMs = (prefs[audioDelayKey] ?: defaults.audioDelayMs).toSettingsDelayMs(),
             subtitleDelayMs = (prefs[subtitleDelayKey] ?: defaults.subtitleDelayMs).toSettingsDelayMs(),
             subtitleTextColorArgb = prefs[subtitleTextColorKey] ?: defaults.subtitleTextColorArgb,
@@ -268,6 +287,18 @@ class SettingsStoreImpl(private val persistence: SettingsPersistence) : Settings
             subtitleVerticalOffsetFraction = (prefs[subtitleVerticalOffsetKey] ?: defaults.subtitleVerticalOffsetFraction)
                 .coerceIn(0f, 1f),
             homeFolderViewEnabled = prefs[homeFolderViewKey] ?: defaults.homeFolderViewEnabled,
+            browserSortField = prefs[browserSortFieldKey]?.let { it.enumOr(BrowserSortField.NAME) },
+            browserSortOrder = prefs[browserSortOrderKey].enumOr(defaults.browserSortOrder),
+            librarySortField = (prefs[librarySortFieldKey] ?: prefs[browserSortFieldKey])
+                ?.let { it.enumOr(BrowserSortField.NAME) },
+            librarySortOrder = (prefs[librarySortOrderKey] ?: prefs[browserSortOrderKey])
+                .enumOr(defaults.librarySortOrder),
+            networkSortField = (prefs[networkSortFieldKey] ?: prefs[browserSortFieldKey])
+                ?.let { it.enumOr(BrowserSortField.NAME) },
+            networkSortOrder = (prefs[networkSortOrderKey] ?: prefs[browserSortOrderKey])
+                .enumOr(defaults.networkSortOrder),
+            libraryGroupMode = prefs[libraryGroupModeKey].enumOr(defaults.libraryGroupMode),
+            libraryViewMode = prefs[libraryViewModeKey].enumOr(defaults.libraryViewMode),
             audioBoostDb = (prefs[audioBoostDbKey] ?: defaults.audioBoostDb).coerceIn(0, 15),
             gesturesEnabled = prefs[gesturesEnabledKey] ?: defaults.gesturesEnabled,
             brightnessGestureEnabled = prefs[brightnessGestureEnabledKey] ?: defaults.brightnessGestureEnabled,
@@ -280,9 +311,9 @@ class SettingsStoreImpl(private val persistence: SettingsPersistence) : Settings
             doubleTapSeekSeconds = (prefs[doubleTapSeekSecondsKey] ?: defaults.doubleTapSeekSeconds).coerceIn(1, 120),
             longPressSpeed = (prefs[longPressSpeedKey] ?: defaults.longPressSpeed).coerceIn(1f, 4f),
             seekSensitivity = prefs[seekSensitivityKey].enumOr(defaults.seekSensitivity),
-            tmdbArtworkEnabled = prefs[tmdbArtworkEnabledKey] ?: defaults.tmdbArtworkEnabled,
+            tmdbArtworkEnabled = tmdbEnabled,
         )
-    }.distinctUntilChanged()
+    }.distinctUntilChanged().flowOn(Dispatchers.IO)
 
     override suspend fun setTheme(themeId: RcThemeId) = persistence.edit { it[theme] = themeId.name }
     override suspend fun setUiStyle(uiStyle: RcUiStyle) = persistence.edit { it[uiStyleKey] = uiStyle.name }
@@ -339,6 +370,25 @@ class SettingsStoreImpl(private val persistence: SettingsPersistence) : Settings
     }
     override suspend fun setHomeFolderViewEnabled(enabled: Boolean) =
         persistence.edit { it[homeFolderViewKey] = enabled }
+    override suspend fun setBrowserSorting(field: BrowserSortField, order: BrowserSortOrder) = persistence.edit {
+        it[browserSortFieldKey] = field.name
+        it[browserSortOrderKey] = order.name
+    }
+
+    override suspend fun setLibrarySorting(field: BrowserSortField, order: BrowserSortOrder) = persistence.edit {
+        it[librarySortFieldKey] = field.name
+        it[librarySortOrderKey] = order.name
+    }
+
+    override suspend fun setNetworkSorting(field: BrowserSortField, order: BrowserSortOrder) = persistence.edit {
+        it[networkSortFieldKey] = field.name
+        it[networkSortOrderKey] = order.name
+    }
+
+    override suspend fun setLibraryLayout(groupMode: BrowserGroupMode, viewMode: BrowserViewMode) = persistence.edit {
+        it[libraryGroupModeKey] = groupMode.name
+        it[libraryViewModeKey] = viewMode.name
+    }
     override suspend fun setAudioBoostDb(db: Int) =
         persistence.edit { it[audioBoostDbKey] = db.coerceIn(0, 15) }
     override suspend fun setGesturesEnabled(enabled: Boolean) =
@@ -367,13 +417,15 @@ class SettingsStoreImpl(private val persistence: SettingsPersistence) : Settings
     override fun getTmdbApiKey(): String? = persistence.secret("tmdb_api_key")?.takeIf { it.isNotBlank() }
 
     override suspend fun setTmdbApiKey(apiKey: String?) = withContext(Dispatchers.IO) {
-        val cleanKey = apiKey?.trim()?.takeIf(String::isNotEmpty)
-        if (cleanKey == null) {
-            persistence.edit { it[tmdbArtworkEnabledKey] = false }
-            persistence.putSecret("tmdb_api_key", null)
-        } else {
-            persistence.putSecret("tmdb_api_key", cleanKey)
-            persistence.edit { it[tmdbArtworkEnabledKey] = true }
+        tmdbKeyMutex.withLock {
+            val cleanKey = apiKey?.trim()?.takeIf(String::isNotEmpty)
+            if (cleanKey == null) {
+                persistence.edit { it[tmdbArtworkEnabledKey] = false }
+                persistence.putSecret("tmdb_api_key", null)
+            } else {
+                persistence.putSecret("tmdb_api_key", cleanKey)
+                persistence.edit { it[tmdbArtworkEnabledKey] = true }
+            }
         }
         Unit
     }
@@ -385,42 +437,59 @@ class SettingsStoreImpl(private val persistence: SettingsPersistence) : Settings
     override suspend fun getResumePosition(videoId: String) =
         persistence.data.first()[longPreferencesKey(POSITION + videoId)] ?: 0L
 
+    private val recoveryShareIds = MutableStateFlow<Set<String>>(emptySet())
+    val credentialReentryShareIds: StateFlow<Set<String>> = recoveryShareIds.asStateFlow()
+
     override val savedSharesFlow = persistence.data.map { prefs ->
-        prefs.longs(ORDER).entries.sortedBy { it.value }.mapNotNull { (id, _) ->
-            val token = prefs[stringPreferencesKey("token:$id")] ?: return@mapNotNull null
-            val credentials = persistence.credentials(token) ?: return@mapNotNull null
+        val unavailable = linkedSetOf<String>()
+        val shares = prefs.longs(ORDER).entries.sortedBy { it.value }.mapNotNull { (id, _) ->
+            val token = prefs[stringPreferencesKey("token:$id")]
+            val credentials = token?.let { stored ->
+                runCatching { persistence.credentials(stored) }.getOrNull()
+            }
+            if (token == null || credentials == null) unavailable += id
             SmbShareConfig(
                 id = id,
                 displayName = prefs[stringPreferencesKey("display:$id")].orEmpty(),
                 host = prefs[stringPreferencesKey("host:$id")].orEmpty(),
                 shareName = prefs[stringPreferencesKey("share:$id")].orEmpty(),
                 port = prefs[intPreferencesKey("port:$id")] ?: 445,
-                username = credentials.username,
-                password = credentials.password,
-                domain = credentials.domain,
+                username = credentials?.username.orEmpty(),
+                password = credentials?.password.orEmpty(),
+                domain = credentials?.domain.orEmpty(),
             )
         }
+        recoveryShareIds.value = unavailable
+        shares
     }.distinctUntilChanged().flowOn(Dispatchers.IO)
 
     // Publish a fresh token even for password-only edits. Retire the previous secret
-    // only after DataStore has committed the new reference.
+    // only after DataStore has committed the new reference. Never overwrite unreadable
+    // credentials with blanks during metadata-only saves.
     override suspend fun saveSmbShare(config: SmbShareConfig) = withContext(Dispatchers.IO) {
         val token = UUID.randomUUID().toString()
+        val blankCredentials = config.username.isBlank() && config.password.isBlank() && config.domain.isBlank()
         var previous: String? = null
+        var retired: String? = null
         persistence.edit { prefs ->
             val id = config.id
             previous = prefs[stringPreferencesKey("token:$id")]
-            persistence.putCredentials(token, SmbCredentials(config.username, config.password, config.domain))
+            val preserveUnreadable = previous != null && blankCredentials &&
+                runCatching { persistence.credentials(previous!!) }.getOrNull() == null
+            if (!preserveUnreadable) {
+                persistence.putCredentials(token, SmbCredentials(config.username, config.password, config.domain))
+                prefs[stringPreferencesKey("token:$id")] = token
+                retired = previous
+            }
             if (previous == null) {
                 prefs[longPreferencesKey(ORDER + id)] = (prefs.longs(ORDER).values.maxOrNull() ?: 0L) + 1
             }
-            prefs[stringPreferencesKey("token:$id")] = token
             prefs[stringPreferencesKey("display:$id")] = config.displayName
             prefs[stringPreferencesKey("host:$id")] = config.host
             prefs[stringPreferencesKey("share:$id")] = config.shareName
             prefs[intPreferencesKey("port:$id")] = config.port
         }
-        previous?.let { persistence.putCredentials(it, null) }
+        retired?.let { persistence.putCredentials(it, null) }
         Unit
     }
 

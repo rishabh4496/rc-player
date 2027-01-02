@@ -48,6 +48,7 @@ class SmbRepositoryImpl(
             sourceType = MediaSourceType.SMB,
             smbShareId = config.id,
             sizeBytes = entry.sizeBytes,
+            dateModifiedEpochMs = entry.dateModifiedEpochMs,
             folderPath = path.substringBeforeLast('/', ""),
             subtitleUri = entry.sidecarPath?.let { buildSmbUri(config.id, it) },
             isHdrCandidate = hdr.containsMatchIn(name),

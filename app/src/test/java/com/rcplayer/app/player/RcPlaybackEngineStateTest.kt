@@ -5,6 +5,8 @@ import androidx.media3.common.Format
 import androidx.media3.common.Metadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.C
+import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.common.Player
 import androidx.media3.common.VideoFrameProcessingException
 import androidx.media3.common.util.UnstableApi
@@ -128,7 +130,21 @@ class RcPlaybackEngineStateTest {
         assertEquals(MimeTypes.TEXT_VTT, inferSubtitleMimeType("https://host/movie.VTT?download=1"))
         assertEquals(MimeTypes.TEXT_SSA, inferSubtitleMimeType("file:///movie.ass"))
         assertEquals(MimeTypes.TEXT_SSA, inferSubtitleMimeType("file:///movie.ssa"))
+        assertEquals(MimeTypes.APPLICATION_PGS, inferSubtitleMimeType("content://subtitles/movie.sup"))
+        assertEquals(MimeTypes.TEXT_VTT, inferSubtitleMimeType("content://provider/document/opaque-id", "text/vtt"))
+        assertEquals(MimeTypes.TEXT_SSA, inferSubtitleMimeType("content://provider/document/opaque-id", "text/x-ssa"))
+        assertEquals(MimeTypes.APPLICATION_PGS, inferSubtitleMimeType("content://provider/document/opaque-id", "application/x-pgs"))
         assertEquals(MimeTypes.APPLICATION_SUBRIP, inferSubtitleMimeType("file:///movie.txt"))
+    }
+
+    @Test fun resettingSubtitleSelectionClearsOffStateForTheNextVideo() {
+        val disabled = TrackSelectionParameters.DEFAULT.buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+            .build()
+
+        val reset = resetSubtitleTrackSelection(disabled)
+
+        assertFalse(C.TRACK_TYPE_TEXT in reset.disabledTrackTypes)
     }
 
     @Test fun repeatModeMapsToMedia3PlayerModes() {
@@ -405,7 +421,6 @@ class RcPlaybackEngineStateTest {
             aiStrengthProvider = { 0.8f },
             sharpnessProvider = { 0f },
             vividProvider = { 0f },
-            splitProvider = { 0f },
             remasterProvider = { 0f },
             onAiRuntimeError = { aiErrors++ },
             onEnhanceRuntimeError = { enhanceErrors++ },
@@ -420,7 +435,6 @@ class RcPlaybackEngineStateTest {
             aiStrengthProvider = { 0.8f },
             sharpnessProvider = { 0f },
             vividProvider = { 0f },
-            splitProvider = { 0f },
             remasterProvider = { 0f },
             onAiRuntimeError = { aiErrors++ },
             onEnhanceRuntimeError = { enhanceErrors++ },
@@ -439,7 +453,6 @@ class RcPlaybackEngineStateTest {
             aiStrengthProvider = { 0.8f },
             sharpnessProvider = { 0f },
             vividProvider = { 0f },
-            splitProvider = { 0f },
             remasterProvider = { 0.75f },
             onAiRuntimeError = { aiErrors++ },
             onEnhanceRuntimeError = { enhanceErrors++ },
@@ -458,7 +471,6 @@ class RcPlaybackEngineStateTest {
             aiStrengthProvider = { 0.8f },
             sharpnessProvider = { 0f },
             vividProvider = { 0f },
-            splitProvider = { 0f },
             remasterProvider = { 0.75f },
             onAiRuntimeError = { aiErrors++ },
             onEnhanceRuntimeError = { enhanceErrors++ },
@@ -480,7 +492,6 @@ class RcPlaybackEngineStateTest {
             aiStrengthProvider = { 0.8f },
             sharpnessProvider = { 0f },
             vividProvider = { 0f },
-            splitProvider = { 0f },
             remasterProvider = { 0.75f },
             onAiRuntimeError = { aiErrors++ },
             onEnhanceRuntimeError = { enhanceErrors++ },
@@ -648,5 +659,64 @@ class RcPlaybackEngineStateTest {
         assertEquals("Blade Runner 2049", metadata.displayTitle?.toString())
         assertEquals("4K · LOCAL", metadata.artist?.toString())
         assertEquals("LOCAL", metadata.subtitle?.toString())
+    }
+
+    @Test fun perItemPlaybackStateResetsOnItemChangeOrSeekButSurvivesSameItemReload() {
+        assertFalse(
+            shouldResetPerItemPlaybackState("v-1", "v-1", Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED),
+        )
+        assertFalse(
+            shouldResetPerItemPlaybackState("v-1", "v-1", Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT),
+        )
+        assertTrue(
+            shouldResetPerItemPlaybackState("v-1", "v-2", Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED),
+        )
+        assertTrue(
+            shouldResetPerItemPlaybackState("v-1", "v-1", Player.MEDIA_ITEM_TRANSITION_REASON_AUTO),
+        )
+        assertTrue(
+            shouldResetPerItemPlaybackState("v-1", "v-1", Player.MEDIA_ITEM_TRANSITION_REASON_SEEK),
+        )
+    }
+
+    @Test fun backgroundSubtitleResetClearsOverridesWhileKeepingTextDisabled() {
+        val group = androidx.media3.common.TrackGroup(
+            "text",
+            Format.Builder().setId("s1").setSampleMimeType(MimeTypes.APPLICATION_SUBRIP).build(),
+        )
+        val withOverride = TrackSelectionParameters.DEFAULT.buildUpon()
+            .setOverrideForType(androidx.media3.common.TrackSelectionOverride(group, 0))
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+            .build()
+
+        val reset = resetSubtitleSelectionWhileBackgrounded(withOverride)
+
+        assertTrue(C.TRACK_TYPE_TEXT in reset.disabledTrackTypes)
+        assertTrue(reset.overrides.isEmpty())
+    }
+
+    @Test fun subtitleDelayRestartsForExternalOrMediaItemSidecars() {
+        assertTrue(shouldRestartPlaybackForSubtitleDelay("content://sub.srt", hasMediaItemSubtitles = false))
+        assertTrue(shouldRestartPlaybackForSubtitleDelay(null, hasMediaItemSubtitles = true))
+        assertFalse(shouldRestartPlaybackForSubtitleDelay(null, hasMediaItemSubtitles = false))
+    }
+
+    @Test fun clampSeekPositionDoesNotClampToZeroWhenDurationIsZeroOrUnset() {
+        assertEquals(42_000L, clampSeekPosition(42_000L, 0L))
+        assertEquals(42_000L, clampSeekPosition(42_000L, C.TIME_UNSET))
+        assertEquals(60_000L, clampSeekPosition(90_000L, 60_000L))
+        assertEquals(0L, clampSeekPosition(-5_000L, 60_000L))
+    }
+
+    @Test fun exactSeekSettlementHandlesLongGopDriftAndPlaybackAdvance() {
+        assertFalse(shouldSettleExactSeek(null, 0L))
+        // Snapped back to 0:00 keyframe on a +10s seek -> must settle exact.
+        assertTrue(shouldSettleExactSeek(10_000L, 0L, thresholdMs = 1_000L))
+        // Landed cleanly near 10s -> no redundant seek.
+        assertFalse(shouldSettleExactSeek(10_000L, 10_400L, thresholdMs = 1_000L))
+        // Playing at 2x speed for 700ms after landing cleanly at 10s -> expected ~11.4s, no backward jump.
+        assertFalse(shouldSettleExactSeek(10_000L, 11_400L, thresholdMs = 1_000L, expectedAdvanceMs = 1_400L))
+        // Playing at 2x speed, snapped back to 0s and advanced to 1.4s -> still far from expected 11.4s.
+        assertTrue(shouldSettleExactSeek(10_000L, 1_400L, thresholdMs = 1_000L, expectedAdvanceMs = 1_400L))
     }
 }

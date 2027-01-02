@@ -134,11 +134,13 @@ internal class AuthHttpDataSource(
     private val http: DataSource,
 ) : DataSource by http {
     override fun open(dataSpec: DataSpec): Long {
-        val (profile, path) = profileResolver.resolve(dataSpec.uri,
-            NetworkProtocol.WEBDAV, NetworkProtocol.HTTP, NetworkProtocol.RC_SHARE,
-            NetworkProtocol.JELLYFIN, NetworkProtocol.PLEX)
+        val parts = parseProfileUriWithQuery(dataSpec.uri.toString())
+            ?: throw IOException("Invalid network media URI")
+        val profile = profileResolver(parts.profileId)
+            ?: throw IOException("Network profile missing. Reconnect to the host.")
+        if (profile.protocol !in HTTP_PROTOCOLS) throw IOException("Network profile protocol has changed.")
         profile.requireSecureOrOptedIn()
-        val target = mediaServerStreamUri(profile, path)
+        val target = mediaServerStreamUri(profile, parts.path, parts.rawQuery)
         val headers = when (profile.protocol) {
             NetworkProtocol.JELLYFIN, NetworkProtocol.PLEX -> providerHeaders(profile)
             else -> profile.authorization()?.let { mapOf("Authorization" to it) }.orEmpty()
@@ -147,11 +149,18 @@ internal class AuthHttpDataSource(
         if (headers.isNotEmpty()) spec.setHttpRequestHeaders(dataSpec.httpRequestHeaders + headers)
         return http.open(spec.build())
     }
+
+    private companion object {
+        val HTTP_PROTOCOLS = setOf(
+            NetworkProtocol.WEBDAV, NetworkProtocol.HTTP, NetworkProtocol.RC_SHARE,
+            NetworkProtocol.JELLYFIN, NetworkProtocol.PLEX,
+        )
+    }
 }
 
-internal fun mediaServerStreamUri(profile: NetworkHostProfile, path: String): URI = when (profile.protocol) {
-    NetworkProtocol.JELLYFIN -> URI(profile.httpUri("/Videos/${encodePath(path)}/stream").toASCIIString() + "?static=true")
-    else -> profile.httpUri(path)
+internal fun mediaServerStreamUri(profile: NetworkHostProfile, path: String, rawQuery: String? = null): URI = when (profile.protocol) {
+    NetworkProtocol.JELLYFIN -> URI(profile.httpUri("/Videos/${path.trimStart('/')}/stream").toASCIIString() + "?static=true")
+    else -> profile.httpUri(path, rawQuery)
 }
 
 @UnstableApi

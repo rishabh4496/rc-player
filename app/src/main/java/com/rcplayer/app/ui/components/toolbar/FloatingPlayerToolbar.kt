@@ -137,6 +137,7 @@ fun FloatingPlayerToolbar(
                             DropdownMenu(
                                 expanded = overflowExpanded,
                                 onDismissRequest = { onOverflowExpandedChange(false) },
+                                containerColor = palette.cardElevated,
                             ) {
                                 overflowTools.forEach { overflowTool ->
                                     DropdownMenuItem(

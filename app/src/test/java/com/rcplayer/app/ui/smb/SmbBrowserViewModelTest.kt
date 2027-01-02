@@ -69,6 +69,13 @@ class SmbBrowserViewModelTest {
         assertEquals(0, playlist.queueFlow.value.currentIndex)
     }
 
+    @Test fun onlySupportedVideoEntriesProducePreviewItems() = runTest {
+        val vm = browser()
+        assertNotNull(vm.previewItem(share, files.first()))
+        assertNull(vm.previewItem(share, SmbEntry("poster.jpg", "poster.jpg", false)))
+        assertNull(vm.previewItem(null, files.first()))
+    }
+
     @Test fun searchDoesNotRemoveNextVideoFromQueue() = runTest {
         val vm = browser()
         vm.selectShare(share)
@@ -86,6 +93,38 @@ class SmbBrowserViewModelTest {
 
     @Test fun authenticationFailureCanRetry() = checkRetry(SmbError.AuthFailed, "password")
     @Test fun unreachableHostCanRetry() = checkRetry(SmbError.HostUnreachable, "IP")
+
+    @Test fun retryPreservesSearchQuery() = runTest {
+        val vm = browser()
+        vm.selectShare(share)
+        testScheduler.runCurrent()
+        vm.updateSearchQuery("Two")
+        repository.failure = SmbError.HostUnreachable
+        vm.retry()
+        testScheduler.runCurrent()
+        assertEquals("Two", vm.uiState.value.searchQuery)
+        repository.failure = null
+        vm.retry()
+        testScheduler.runCurrent()
+        assertEquals("Two", vm.uiState.value.searchQuery)
+        assertEquals(listOf(files[1]), vm.uiState.value.entries)
+    }
+
+    @Test fun getThumbnailSkipsSmbItemsOnMeteredNetwork() = runTest {
+        var calls = 0
+        val thumbnails = object : com.rcplayer.app.core.contracts.ThumbnailProvider {
+            override suspend fun getThumbnail(item: VideoItem): ByteArray? {
+                calls++
+                return byteArrayOf(1)
+            }
+            override suspend fun getScrubFrame(item: VideoItem, positionMs: Long): ByteArray? = null
+            override fun clear() = Unit
+        }
+        val vm = SmbBrowserViewModel(repository, settings, playlist, backgroundScope, thumbnails) { true }
+        val smbItem = VideoItem("s", "a.mp4", "smb://s/a.mp4", MediaSourceType.SMB)
+        assertNull(vm.getThumbnail(smbItem))
+        assertEquals(0, calls)
+    }
 
     private fun checkRetry(error: SmbError, advice: String) = runTest {
         val vm = browser()

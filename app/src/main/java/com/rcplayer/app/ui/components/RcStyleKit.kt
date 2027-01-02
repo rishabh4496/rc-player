@@ -83,6 +83,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.rcplayer.app.core.contracts.RcHeaderStyle
 import com.rcplayer.app.core.contracts.RcPalette
+import com.rcplayer.app.ui.theme.interactiveBorderColor
 import com.rcplayer.app.core.contracts.RcSeekStyle
 import com.rcplayer.app.core.contracts.RcStyleTokens
 import com.rcplayer.app.core.contracts.RcSurfaceKind
@@ -462,7 +463,8 @@ fun RcOutlinedButton(
             BorderStroke(1.dp, Brush.linearGradient(listOf(Color.White.copy(alpha = 0.55f), p.accent.copy(alpha = 0.3f))))
         RcSurfaceKind.HUD -> BorderStroke(1.dp, p.accent.copy(alpha = 0.65f))
         RcSurfaceKind.CINEMA -> BorderStroke(1.dp, p.textPrimary.copy(alpha = 0.45f))
-        RcSurfaceKind.FLAT, RcSurfaceKind.NEUMORPHIC -> null
+        RcSurfaceKind.FLAT -> BorderStroke(1.dp, interactiveBorderColor(p))
+        RcSurfaceKind.NEUMORPHIC -> null
         RcSurfaceKind.TONAL -> ButtonDefaults.outlinedButtonBorder(enabled)
         RcSurfaceKind.ONE_UI, RcSurfaceKind.SOFT, RcSurfaceKind.GROUPED -> null
     }

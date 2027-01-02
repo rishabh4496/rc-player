@@ -1,6 +1,8 @@
 ﻿package com.rcplayer.app.ui.components.cinema
 
 import com.rcplayer.app.ui.components.rcTrackThickness
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.draw.alpha
 import com.rcplayer.app.ui.components.drawRcTrack
 import com.rcplayer.app.ui.components.drawRcThumb
 import androidx.compose.foundation.layout.widthIn
@@ -22,6 +24,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -72,6 +75,12 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
+/** Vertical wobble a tap on the bar is allowed. */
+private val TAP_SLOP = 24.dp
+/** Fine scrubbing starts only once the finger is deliberately lifted well above the bar. */
+private val FINE_SCRUB_START = 48.dp
+private val FINE_SCRUB_RANGE = 120.dp
+
 /**
  * Playback seek control for the cinema player surface.
  *
@@ -102,6 +111,7 @@ fun CinemaSeekBar(
     val haptics = LocalHapticFeedback.current
     val isRtl = androidx.compose.ui.platform.LocalLayoutDirection.current == LayoutDirection.Rtl
     val currentPosition = positionMs.coerceIn(0L, durationMs.coerceAtLeast(0L))
+    val durationState by rememberUpdatedState(durationMs)
     val onSeekState by rememberUpdatedState(onSeek)
     val onPreviewState by rememberUpdatedState(onSeekPreview)
     val onCancelState by rememberUpdatedState(onSeekCancel)
@@ -130,8 +140,15 @@ fun CinemaSeekBar(
     val heldCommit = committedSeekMs?.takeIf {
         nowUptime < committedSeekUntilMs && kotlin.math.abs(currentPosition - it) > 450L
     }
-    if (committedSeekMs != null && heldCommit == null) {
-        committedSeekMs = null
+    LaunchedEffect(committedSeekMs, committedSeekUntilMs, currentPosition) {
+        val target = committedSeekMs ?: return@LaunchedEffect
+        if (kotlin.math.abs(currentPosition - target) <= 450L) {
+            committedSeekMs = null
+            return@LaunchedEffect
+        }
+        val remaining = committedSeekUntilMs - android.os.SystemClock.elapsedRealtime()
+        if (remaining > 0L) kotlinx.coroutines.delay(remaining)
+        if (committedSeekMs == target) committedSeekMs = null
     }
     val displayedPosition = when {
         isDragging -> dragPositionMs
@@ -147,13 +164,22 @@ fun CinemaSeekBar(
     )
 
     val elapsed: @Composable (Modifier) -> Unit = { labelModifier ->
-        Text(
-            text = formatCinemaTime(shownPosition),
-            modifier = labelModifier,
-            color = palette.textPrimary,
-            style = timeStyle,
-            maxLines = 1,
-        )
+        // The label always takes the width of the longest time it can show. The bar gets what is
+        // left beside it, so a label growing mid-drag would move the bar under the finger.
+        Box(labelModifier) {
+            Text(
+                text = formatCinemaTime(durationMs),
+                modifier = Modifier.alpha(0f).clearAndSetSemantics {},
+                style = timeStyle,
+                maxLines = 1,
+            )
+            Text(
+                text = formatCinemaTime(shownPosition),
+                color = palette.textPrimary,
+                style = timeStyle,
+                maxLines = 1,
+            )
+        }
     }
     val total: @Composable () -> Unit = {
         Box(
@@ -169,8 +195,15 @@ fun CinemaSeekBar(
             contentAlignment = Alignment.CenterEnd,
         ) {
             Text(
+                text = "−${formatCinemaTime(durationMs)}",
+                modifier = Modifier.alpha(0f).clearAndSetSemantics {},
+                style = timeStyle,
+                maxLines = 1,
+            )
+            Text(
                 text = if (showRemaining) "−${formatCinemaTime(remainingMs)}" else formatCinemaTime(durationMs),
-                color = palette.textMuted,
+                // Same strength as the elapsed time: muted text disappears over bright video.
+                color = palette.textPrimary,
                 style = timeStyle,
                 maxLines = 1,
             )
@@ -182,6 +215,9 @@ fun CinemaSeekBar(
             val trackWidth = maxWidth
             val trackWidthPx = with(density) { trackWidth.toPx() }
             val trackInsetPx = with(density) { 12.dp.toPx() }
+            val tapSlopPx = with(density) { TAP_SLOP.toPx() }
+            val fineScrubStartPx = with(density) { FINE_SCRUB_START.toPx() }
+            val fineScrubRangePx = with(density) { FINE_SCRUB_RANGE.toPx() }
             if (isDragging && durationMs > 0L) {
                 val thumbX = cinemaXForPosition(
                     shownPosition, durationMs, isRtl, trackInsetPx, trackWidthPx - trackInsetPx,
@@ -244,14 +280,16 @@ fun CinemaSeekBar(
                             }
                         }
                     }
-                    .pointerInput(durationMs, trackWidthPx, trackInsetPx, isRtl) {
-                        if (durationMs <= 0L) return@pointerInput
+                    // Not keyed on the track width or duration: a restart here cancels the drag in progress.
+                    .pointerInput(trackInsetPx, isRtl) {
                         try {
                             awaitEachGesture {
                                 val down = awaitFirstDown(
                                     requireUnconsumed = false,
                                     pass = PointerEventPass.Initial,
                                 )
+                                val activeDurationMs = durationState
+                                if (activeDurationMs <= 0L) return@awaitEachGesture
                                 var totalMovement = Offset.Zero
                                 var isDrag = false
                                 var finishedNormally = false
@@ -261,21 +299,25 @@ fun CinemaSeekBar(
                                     val change = event.changes.firstOrNull { it.id == down.id } ?: break
                                     if (change.isConsumed && !isDrag) break
 
+                                    val currentDurationMs = durationState
+                                    if (currentDurationMs <= 0L) break
+
                                     val delta = change.positionChange()
                                     var startedNow = false
                                     if (delta.x != 0f || delta.y != 0f) {
                                         totalMovement += delta
-                                        if (!isDrag && totalMovement.getDistance() > viewConfiguration.touchSlop) {
-                                            if (kotlin.math.abs(totalMovement.y) > kotlin.math.abs(totalMovement.x)) {
-                                                // Let vertical scroll containers handle vertical swipes.
-                                                break
-                                            }
+                                        val sideways = kotlin.math.abs(totalMovement.x)
+                                        val vertical = kotlin.math.abs(totalMovement.y)
+                                        // A finger rolls a little as it presses. Only a clear swipe up or
+                                        // down gives the touch away; a wobble still counts as a tap.
+                                        if (!isDrag && vertical > tapSlopPx && vertical > sideways) break
+                                        if (!isDrag && sideways > viewConfiguration.touchSlop && sideways >= vertical) {
                                             isDrag = true
                                             startedNow = true
                                             dragPositionMs = cinemaPositionFromX(
                                                 xPx = down.position.x,
-                                                widthPx = trackWidthPx,
-                                                durationMs = durationMs,
+                                                widthPx = size.width.toFloat(),
+                                                durationMs = currentDurationMs,
                                                 isRtl = isRtl,
                                                 insetPx = trackInsetPx,
                                             )
@@ -288,11 +330,12 @@ fun CinemaSeekBar(
                                             dragPositionMs = cinemaPositionAfterDrag(
                                                 currentPositionMs = dragPositionMs,
                                                 deltaXPx = if (startedNow) totalMovement.x else delta.x,
-                                                widthPx = trackWidthPx,
-                                                durationMs = durationMs,
-                                                upwardDragPx = (-totalMovement.y).coerceAtLeast(0f),
+                                                widthPx = size.width.toFloat(),
+                                                durationMs = currentDurationMs,
+                                                upwardDragPx = (-totalMovement.y - fineScrubStartPx).coerceAtLeast(0f),
                                                 isRtl = isRtl,
                                                 insetPx = trackInsetPx,
+                                                fineScrubRangePx = fineScrubRangePx,
                                             )
                                             if (chapters.isNotEmpty()) {
                                                 val chapterIdx = chapters.indexOfLast { it.startMs <= dragPositionMs }
@@ -320,8 +363,8 @@ fun CinemaSeekBar(
                                         } else if (!change.isConsumed) {
                                             val target = cinemaPositionFromX(
                                                 xPx = change.position.x,
-                                                widthPx = trackWidthPx,
-                                                durationMs = durationMs,
+                                                widthPx = size.width.toFloat(),
+                                                durationMs = currentDurationMs,
                                                 isRtl = isRtl,
                                                 insetPx = trackInsetPx,
                                             )
@@ -468,11 +511,12 @@ internal fun cinemaPositionAfterDrag(
     upwardDragPx: Float,
     isRtl: Boolean,
     insetPx: Float = 0f,
+    fineScrubRangePx: Float = 120f,
 ): Long {
     if (durationMs <= 0L) return 0L
     val availableWidth = widthPx - 2f * insetPx
     if (availableWidth <= 0f) return currentPositionMs.coerceIn(0L, durationMs)
-    val fineScrubAmount = (upwardDragPx.coerceAtLeast(0f) / 120f).coerceIn(0f, 1f)
+    val fineScrubAmount = (upwardDragPx.coerceAtLeast(0f) / fineScrubRangePx.coerceAtLeast(1f)).coerceIn(0f, 1f)
     val sensitivity = 1f - 0.9f * fineScrubAmount
     val logicalDelta = if (isRtl) -deltaXPx else deltaXPx
     val deltaMs = durationMs.toDouble() * logicalDelta.toDouble() * sensitivity.toDouble() / availableWidth.toDouble()

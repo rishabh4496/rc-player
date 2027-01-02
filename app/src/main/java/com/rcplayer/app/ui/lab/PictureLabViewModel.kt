@@ -17,11 +17,13 @@ import com.rcplayer.app.core.model.SubtitleSizePreset
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -54,6 +56,7 @@ class PictureLabViewModel(
     private val hdrCapabilityChecker: HdrCapabilityChecker,
     private val scope: CoroutineScope,
     private val aiModelManager: AiModelManager = EmptyAiModelManager,
+    private val savedHostsCountFlow: Flow<Int> = settingsStore.savedSharesFlow.map { it.size },
 ) {
     private val downloadsStartedHere = mutableSetOf<String>()
     private val activeAiModelMutation = Mutex()
@@ -76,9 +79,9 @@ class PictureLabViewModel(
 
     val uiState = combine(
         settingsStore.settingsFlow,
-        settingsStore.savedSharesFlow,
+        savedHostsCountFlow,
         aiModelManager.modelsFlow,
-    ) { settings, shares, models ->
+    ) { settings, savedHostsCount, models ->
         val selectedInstalled = if (settings.aiAlwaysOn) {
             settings.activeAiModelId?.let { id ->
                 models.firstOrNull { it.spec.id == id && it.isInstalled }
@@ -94,7 +97,7 @@ class PictureLabViewModel(
         }
         initial.copy(
             settings = settings,
-            savedSharesCount = shares.size,
+            savedSharesCount = savedHostsCount,
             tmdbArtworkEnabled = settings.tmdbArtworkEnabled,
             aiState = AiEnhancementUiState(
                 models = models,

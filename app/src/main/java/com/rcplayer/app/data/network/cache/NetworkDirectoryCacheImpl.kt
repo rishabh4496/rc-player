@@ -136,6 +136,7 @@ private fun CachedDirectoryListing.toJson() = buildString {
         quoted(entry.mimeType)
         append(',').append(entry.itemCountHint).append(',')
         quoted(entry.sidecarPath)
+        append(',').append(entry.dateModifiedEpochMs)
         append(']')
     }
     append("]]")
@@ -225,8 +226,9 @@ private class ListingReader(private val text: String) {
         val count = if (take("null")) null else number().toInt()
         // Listings saved by earlier versions end here.
         val sidecar = if (take(",")) nullableString() else null
+        val dateModifiedEpochMs = if (take(",")) number().toLong() else 0L
         expect("]")
-        return NetworkEntry(id, name, path, folder, size, uri, duration, mime, count, sidecar)
+        return NetworkEntry(id, name, path, folder, size, uri, duration, mime, count, sidecar, dateModifiedEpochMs)
     }
 
     fun read(): CachedDirectoryListing {

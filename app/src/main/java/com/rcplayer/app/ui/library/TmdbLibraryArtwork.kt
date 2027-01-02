@@ -1,5 +1,9 @@
 package com.rcplayer.app.ui.library
 
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -30,19 +34,24 @@ internal fun TmdbLibraryArtwork(
     video: VideoItem,
     service: TmdbLibraryService?,
     enabled: Boolean,
+    // Bumped when the user hides or restores hidden artwork so visible cards re-read cache.
+    restoreRevision: Int = 0,
+    onHideArtwork: ((VideoItem) -> Unit)? = null,
+    onArtworkHidden: () -> Unit = {},
     content: @Composable (posterUrl: String?, onDetails: (() -> Unit)?, onPosterError: () -> Unit) -> Unit,
 ) {
     var metadata by remember(video.id) { mutableStateOf<TmdbMetadata?>(null) }
     var detailsOpen by remember(video.id) { mutableStateOf(false) }
     var failedPosterPath by remember(video.id) { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(video.id, video.title, enabled, service) {
+    LaunchedEffect(video.id, video.title, enabled, service, restoreRevision) {
         metadata = null
         detailsOpen = false
         failedPosterPath = null
         if (enabled && service != null) metadata = service.lookup(video)
     }
 
+    val artworkScope = rememberCoroutineScope()
     val posterPath = metadata?.posterPath
     val posterUrl = posterPath
         ?.takeUnless { it == failedPosterPath }
@@ -55,7 +64,15 @@ internal fun TmdbLibraryArtwork(
             metadata = match,
             onDismiss = { detailsOpen = false },
             onClearMatch = {
-                service?.clearMatch(video)
+                if (onHideArtwork != null) {
+                    onHideArtwork(video)
+                } else {
+                    // Fallback when no screen-level scope is provided.
+                    artworkScope.launch {
+                        withContext(Dispatchers.IO) { service?.clearMatch(video) }
+                        onArtworkHidden()
+                    }
+                }
                 metadata = null
                 detailsOpen = false
             },
@@ -95,7 +112,7 @@ private fun TmdbDetailsDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onClearMatch) { Text("Clear match") }
+            TextButton(onClick = onClearMatch) { Text("Hide artwork") }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("Close") }

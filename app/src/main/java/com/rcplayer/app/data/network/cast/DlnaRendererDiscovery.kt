@@ -36,8 +36,12 @@ class DlnaRendererDiscovery(context: Context) {
                     val packet = DatagramPacket(buffer, buffer.size)
                     try { socket.receive(packet) } catch (_: SocketTimeoutException) { continue }
                     val location = parseRendererSsdpResponse(String(packet.data, 0, packet.length)) ?: continue
-                    if (URL(location).host != packet.address.hostAddress || location in found) continue
-                    fetchDescription(location)?.let { found[location] = it }
+                    val sender = packet.address.hostAddress?.substringBefore('%')
+                    val locationHost = runCatching { URL(location).host.trim('[', ']') }.getOrNull()
+                    if (locationHost == null || sender == null || !locationHost.equals(sender, ignoreCase = true) ||
+                        location in found
+                    ) continue
+                    runCatching { fetchDescription(location, network) }.getOrNull()?.let { found[location] = it }
                 }
             }
             return found.values.toList()
@@ -55,8 +59,9 @@ class DlnaRendererDiscovery(context: Context) {
         }
     }.getOrNull()
 
-    private fun fetchDescription(location: String): DlnaRenderer? {
-        val connection = URL(location).openConnection() as HttpURLConnection
+    private fun fetchDescription(location: String, network: Network?): DlnaRenderer? {
+        val url = URL(location)
+        val connection = (network?.openConnection(url) ?: url.openConnection()) as HttpURLConnection
         try {
             connection.instanceFollowRedirects = false
             connection.connectTimeout = 1_500

@@ -18,6 +18,8 @@ class ExternalVideoTest {
     @Test
     fun refusesOwnPrivateFilesAndOtherSchemes() {
         assertNull(externalVideoSource("file", "/data/user/0/com.rcplayer.app/files/x.mp4", private))
+        assertNull(externalVideoSource("FILE", "/data/user/0/com.rcplayer.app", private))
+        assertNull(externalVideoSource("file", "/data/user/0/com.rcplayer.app/", private))
         assertNull(externalVideoSource("file", null, private))
         for (scheme in listOf(null, "smb", "rcsftp", "android.resource", "javascript")) {
             assertNull(externalVideoSource(scheme, "/a.mp4", private))

@@ -3,7 +3,9 @@ package com.rcplayer.app.ui.smb
 import com.rcplayer.app.core.contracts.PlaylistController
 import com.rcplayer.app.core.contracts.SettingsStore
 import com.rcplayer.app.core.contracts.SmbRepository
+import com.rcplayer.app.core.contracts.ThumbnailProvider
 import com.rcplayer.app.core.model.*
+import com.rcplayer.app.data.preview.isPreviewableVideoName
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 
@@ -26,6 +28,8 @@ class SmbBrowserViewModel(
     private val settingsStore: SettingsStore,
     private val playlistController: PlaylistController,
     private val scope: CoroutineScope,
+    private val thumbnailProvider: ThumbnailProvider? = null,
+    private val isMeteredNetwork: () -> Boolean = { false },
 ) {
     private val state = MutableStateFlow(SmbBrowserUiState())
     val uiState = state.asStateFlow()
@@ -33,10 +37,29 @@ class SmbBrowserViewModel(
     private var listing: Job? = null
     private var folder = emptyList<SmbEntry>()
     private val presentationByShareId = mutableMapOf<String, BrowserPresentation>()
+    private var sharedSortField = BrowserSortField.NAME
+    private var sharedSortOrder = BrowserSortOrder.ASCENDING
 
     init {
         scope.launch {
             settingsStore.savedSharesFlow.collect { shares -> state.update { it.copy(savedShares = shares) } }
+        }
+        scope.launch {
+            settingsStore.settingsFlow
+                .map { settings -> settings.browserSortField?.let { it to settings.browserSortOrder } }
+                .distinctUntilChanged()
+                .collect { sorting ->
+                    if (sorting == null) return@collect
+                    val (sortField, sortOrder) = sorting
+                    sharedSortField = sortField
+                    sharedSortOrder = sortOrder
+                    presentationByShareId.replaceAll { _, presentation ->
+                        presentation.copy(sortField = sortField, sortOrder = sortOrder)
+                    }
+                    state.update {
+                        it.copy(presentation = it.presentation.copy(sortField = sortField, sortOrder = sortOrder))
+                    }
+                }
         }
         scope.launch {
             playlistController.queueFlow.collect { queue -> state.update { it.copy(queueCount = queue.items.size) } }
@@ -46,8 +69,22 @@ class SmbBrowserViewModel(
     fun selectShare(config: SmbShareConfig) = load(config, "", connect = true)
 
     fun saveAndConnectShare(config: SmbShareConfig) {
-        scope.launch { settingsStore.saveSmbShare(config) }
-        selectShare(config)
+        scope.launch {
+            try {
+                settingsStore.saveSmbShare(config)
+                selectShare(config)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                ensureActive()
+                state.update {
+                    it.copy(
+                        isLoading = false,
+                        errorMessage = "Could not save SMB share: ${failure.message ?: "check storage"}",
+                    )
+                }
+            }
+        }
     }
 
     fun deleteShare(shareId: String) {
@@ -56,7 +93,18 @@ class SmbBrowserViewModel(
             folder = emptyList()
             state.update { SmbBrowserUiState(savedShares = it.savedShares, queueCount = it.queueCount) }
         }
-        scope.launch { settingsStore.deleteSmbShare(shareId) }
+        scope.launch {
+            try {
+                settingsStore.deleteSmbShare(shareId)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                ensureActive()
+                state.update {
+                    it.copy(errorMessage = "Could not remove SMB share: ${failure.message ?: "check storage"}")
+                }
+            }
+        }
     }
 
     fun openFolder(entry: SmbEntry) {
@@ -81,9 +129,15 @@ class SmbBrowserViewModel(
     private fun filtered(query: String) = folder.filter { it.name.contains(query.trim(), ignoreCase = true) }
 
     fun setPresentation(presentation: BrowserPresentation) {
+        val previous = state.value.presentation
         val shareId = state.value.activeShare?.id ?: return
+        sharedSortField = presentation.sortField
+        sharedSortOrder = presentation.sortOrder
         presentationByShareId[shareId] = presentation
         state.update { it.copy(presentation = presentation) }
+        if (previous.sortField != presentation.sortField || previous.sortOrder != presentation.sortOrder) {
+            scope.launch { settingsStore.setBrowserSorting(presentation.sortField, presentation.sortOrder) }
+        }
     }
 
     fun playFile(entry: SmbEntry) {
@@ -103,22 +157,34 @@ class SmbBrowserViewModel(
         if (!entry.isDirectory && entry in folder) playlistController.enqueue(smbRepository.toVideoItem(config, entry))
     }
 
-    fun retry() {
-        val current = state.value
-        current.activeShare?.let { load(it, current.currentPath, connect = true) }
+    fun previewItem(config: SmbShareConfig?, entry: SmbEntry): VideoItem? {
+        if (config == null || entry.isDirectory || !isPreviewableVideoName(entry.name)) return null
+        return smbRepository.toVideoItem(config, entry)
     }
 
-    private fun load(config: SmbShareConfig, path: String, connect: Boolean = false) {
+    suspend fun getThumbnail(item: VideoItem): ByteArray? =
+        if (item.sourceType != MediaSourceType.LOCAL && isMeteredNetwork()) null
+        else thumbnailProvider?.getThumbnail(item)
+
+    fun retry() {
+        val current = state.value
+        current.activeShare?.let { load(it, current.currentPath, connect = true, preserveSearch = true) }
+    }
+
+    private fun load(config: SmbShareConfig, path: String, connect: Boolean = false, preserveSearch: Boolean = false) {
         listing?.cancel()
         folder = emptyList()
+        val presentation = (presentationByShareId[config.id] ?: BrowserPresentation())
+            .copy(sortField = sharedSortField, sortOrder = sharedSortOrder)
+        presentationByShareId[config.id] = presentation
         state.update {
             it.copy(
                 activeShare = config,
-                presentation = presentationByShareId[config.id] ?: BrowserPresentation(),
+                presentation = presentation,
                 currentPath = path,
                 breadcrumbs = listOf(config.displayName) + path.split('/').filter(String::isNotEmpty),
                 entries = emptyList(),
-                searchQuery = "",
+                searchQuery = if (preserveSearch) it.searchQuery else "",
                 isLoading = true,
                 isConnected = !connect && it.isConnected,
                 errorMessage = null,

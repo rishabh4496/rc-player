@@ -151,7 +151,8 @@ internal fun <T> filterDecoderCandidates(
     softwareOnly: (T) -> Boolean,
 ): List<T> = when (mode) {
     DecoderMode.AUTO -> decoders
-    DecoderMode.HARDWARE -> decoders.filter(hardwareAccelerated)
+    // Android's audio decoders are software ones, so "hardware only" applies to video alone.
+    DecoderMode.HARDWARE -> if (isAudio) decoders else decoders.filter(hardwareAccelerated)
     DecoderMode.SOFTWARE_FFMPEG -> when {
         isAudio && mimeType in ffmpegAudioMimeTypes -> emptyList()
         else -> decoders.filter(softwareOnly)
@@ -175,14 +176,60 @@ fun computeAbLoopSeekTarget(positionMs: Long, startMs: Long?, endMs: Long?): Lon
     return start.takeIf { it >= 0 && end > it && positionMs >= end }
 }
 
-fun inferSubtitleMimeType(uri: String): String {
+fun inferSubtitleMimeType(uri: String, contentMimeType: String? = null): String {
     val path = uri.substringBefore('?').substringBefore('#')
-    return when (path.substringAfterLast('.', "").lowercase()) {
+    val byExtension = when (path.substringAfterLast('.', "").lowercase()) {
         "vtt" -> MimeTypes.TEXT_VTT
         "ass", "ssa" -> MimeTypes.TEXT_SSA
+        "sup" -> MimeTypes.APPLICATION_PGS
+        "srt" -> MimeTypes.APPLICATION_SUBRIP
+        else -> null
+    }
+    return byExtension ?: when (contentMimeType?.substringBefore(';')?.trim()?.lowercase()) {
+        "text/vtt" -> MimeTypes.TEXT_VTT
+        "text/x-ssa", "text/x-ass", "application/x-ass" -> MimeTypes.TEXT_SSA
+        "application/pgs", "application/x-pgs" -> MimeTypes.APPLICATION_PGS
         else -> MimeTypes.APPLICATION_SUBRIP
     }
 }
+
+internal fun resetSubtitleTrackSelection(parameters: TrackSelectionParameters): TrackSelectionParameters =
+    parameters.buildUpon()
+        .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+        .build()
+
+internal fun resetSubtitleSelectionWhileBackgrounded(parameters: TrackSelectionParameters): TrackSelectionParameters =
+    parameters.buildUpon()
+        .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+        .build()
+
+internal fun shouldRestartPlaybackForSubtitleDelay(
+    externalSubtitleUri: String?,
+    hasMediaItemSubtitles: Boolean,
+): Boolean = externalSubtitleUri != null || hasMediaItemSubtitles
+
+internal fun clampSeekPosition(positionMs: Long, durationMs: Long): Long {
+    val upperBound = durationMs.takeIf { it != C.TIME_UNSET && it > 0L } ?: Long.MAX_VALUE
+    return positionMs.coerceIn(0L, upperBound)
+}
+
+internal fun shouldSettleExactSeek(
+    pendingTargetMs: Long?,
+    currentPositionMs: Long,
+    thresholdMs: Long = 1_000L,
+    expectedAdvanceMs: Long = 0L,
+): Boolean = pendingTargetMs != null &&
+    kotlin.math.abs(currentPositionMs - (pendingTargetMs + expectedAdvanceMs.coerceAtLeast(0L))) > thresholdMs
+
+internal fun shouldResetPerItemPlaybackState(
+    previousItemId: String?,
+    nextItemId: String?,
+    transitionReason: Int,
+): Boolean = previousItemId != nextItemId ||
+    transitionReason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
+    transitionReason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK
 
 fun repeatModeToPlayerMode(mode: RepeatMode): Int = when (mode) {
     RepeatMode.OFF -> Player.REPEAT_MODE_OFF
@@ -413,7 +460,6 @@ internal fun buildVideoEffectChain(
     aiStrengthProvider: () -> Float,
     sharpnessProvider: () -> Float,
     vividProvider: () -> Float,
-    splitProvider: () -> Float,
     remasterProvider: () -> Float,
     onAiRuntimeError: (String) -> Unit,
     onEnhanceRuntimeError: (String) -> Unit,
@@ -429,6 +475,10 @@ internal fun buildVideoEffectChain(
     sourceFpsProvider: () -> Float = { 0f },
     onShaderOverloaded: () -> Unit = {},
 ): List<androidx.media3.common.Effect> {
+    // Before/after views are drawn only by ComparisonGlEffect. The enhancement shaders keep their own
+    // split turned off: fed the comparison divider, they went on showing half the picture untouched
+    // after the view was turned off, because the divider keeps its last position.
+    val noBuiltInSplit = { 0f }
     val activeAiModel = aiModel?.takeIf { model ->
         plan.aiModelId != null && when (model.runtime) {
             AiModelRuntime.GLSL_SHADER -> parsedAiShader != null
@@ -451,7 +501,7 @@ internal fun buildVideoEffectChain(
                         paramPath = nativeModelFiles[0],
                         weightsPath = nativeModelFiles[1],
                         strengthProvider = aiStrengthProvider,
-                        splitProvider = splitProvider,
+                        splitProvider = noBuiltInSplit,
                         onRuntimeError = onAiRuntimeError,
                         onInferenceTooSlow = onAiInferenceTooSlow,
                         externalComparisonManaged = comparisonHolder != null,
@@ -469,7 +519,7 @@ internal fun buildVideoEffectChain(
                         parsedShader = checkNotNull(activeAiShader),
                         strengthProvider = aiStrengthProvider,
                         onRuntimeError = onAiRuntimeError,
-                        splitProvider = splitProvider,
+                        splitProvider = noBuiltInSplit,
                         externalComparisonManaged = comparisonHolder != null,
                         onFirstFrameDrawn = if (aiIsFinalEffect) onFinalEffectFirstFrameDrawn else null,
                         bypassProvider = bypassProvider,
@@ -486,7 +536,7 @@ internal fun buildVideoEffectChain(
                     upscale = plan.upscale,
                     sharpness = sharpnessProvider,
                     vivid = vividProvider,
-                    split = splitProvider,
+                    split = noBuiltInSplit,
                     remaster = { if (plan.remaster) remasterProvider() else 0f },
                     onRuntimeError = onEnhanceRuntimeError,
                     onFirstFrameDrawn = if (ncnnAiIsAttached) null else onFinalEffectFirstFrameDrawn,
@@ -518,6 +568,7 @@ class RcPlaybackEngine(
 ) : PlaybackEngine {
     private val device = hdrChecker.inspectDeviceCapabilities()
     private val resolver = HdrModeResolver()
+    @Volatile
     private var preference = HdrModePreference.AUTO
     private val hdrRemasterAmount = AtomicReference(0.75f)
     private val decodedHdrOutput = AtomicReference<HdrFormat?>(null)
@@ -525,8 +576,10 @@ class RcPlaybackEngine(
     private var activeVideoTrack: ActiveVideoTrackIdentity? = null
     private var lastErrorWasVideoEffect = false
     private var queue = emptyList<VideoItem>()
+    @Volatile
     private var requestedAiModel: AiModelSpec? = null
     private var parsedAiShader: ParsedMpvShader? = null
+    @Volatile
     private var requestedNativeModelFiles: List<String> = emptyList()
     private var aiErrorMessage: String? = null
     private var aiInferenceSlow = false
@@ -635,6 +688,8 @@ class RcPlaybackEngine(
                 .build(),
             true,
         )
+        // Unplugging headphones or losing Bluetooth pauses instead of switching to the speaker.
+        .setHandleAudioBecomingNoisy(true)
         .setMediaSourceFactory(
             DefaultMediaSourceFactory(
                 customMediaDataSourceFactory
@@ -659,11 +714,34 @@ class RcPlaybackEngine(
     private var pendingTapSeekTargetMs: Long? = null
     private var pendingTapSeekExpiresAtMs: Long = 0L
     private var lastTapSeekDispatchMs: Long = 0L
-    private val clearTapSeekTarget = Runnable {
+    private var pendingExternalSubtitleId: String? = null
+    private val clearTapSeekTarget: Runnable = Runnable {
+        val settleTarget = pendingTapSeekTargetMs
         pendingTapSeekTargetMs = null
+        pendingTapSeekExpiresAtMs = 0L
         if (!scrubbing) {
-            exoPlayer.setSeekParameters(SeekParameters.DEFAULT)
+            val expectedAdvanceMs = if (exoPlayer.isPlaying) {
+                val elapsedMs = (android.os.SystemClock.elapsedRealtime() - lastTapSeekDispatchMs).coerceAtLeast(0L)
+                (elapsedMs * exoPlayer.playbackParameters.speed.coerceAtLeast(1f)).toLong()
+            } else {
+                0L
+            }
+            if (shouldSettleExactSeek(
+                    pendingTargetMs = settleTarget,
+                    currentPositionMs = exoPlayer.currentPosition.coerceAtLeast(0L),
+                    thresholdMs = TAP_SEEK_EXACT_SETTLE_THRESHOLD_MS,
+                    expectedAdvanceMs = expectedAdvanceMs,
+                )
+            ) {
+                exoPlayer.setSeekParameters(SeekParameters.EXACT)
+                seekToPlayerPosition(checkNotNull(settleTarget))
+                handler.postDelayed(clearTapSeekTarget, TAP_SEEK_ACCUMULATION_WINDOW_MS)
+            } else {
+                exoPlayer.setSeekParameters(SeekParameters.DEFAULT)
+            }
         }
+        publishPosition()
+        syncState()
     }
     private val clearFastPassthrough = Runnable {
         if (!scrubbing) {
@@ -752,12 +830,28 @@ class RcPlaybackEngine(
             }
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                val previousItemId = state.value.currentItem?.id
+                val nextItemId = mediaItem?.mediaId
+                if (previousItemId != nextItemId) {
+                    pendingExternalSubtitleId = null
+                    resetSubtitleTrackSelection()
+                    state.update { it.copy(externalSubtitleUri = null, subtitleTracks = emptyList()) }
+                }
                 if (scrubbing) finishScrubbing()
                 dropPendingTapSeek()
-                chaptersByStartMs.clear()
-                state.update { it.copy(abLoopStartMs = null, abLoopEndMs = null, chapters = emptyList()) }
+                // A before/after view does not follow Next, Previous or auto-advance to another video.
+                val movedOn = reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK ||
+                    reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO
+                if (movedOn && comparisonRenderState.get().mode != ComparisonMode.OFF) {
+                    setComparisonMode(ComparisonMode.OFF)
+                }
+                if (shouldResetPerItemPlaybackState(previousItemId, nextItemId, reason)) {
+                    chaptersByStartMs.clear()
+                    state.update { it.copy(abLoopStartMs = null, abLoopEndMs = null, chapters = emptyList()) }
+                }
                 reapplyRequestedSpeed()
                 publishPosition()
+                if (backgrounded) applyWakeMode(currentQueueItem())
                 if (aiInferenceSlow && !standInActive) {
                     aiErrorMessage = null
                     aiInferenceSlow = false
@@ -788,7 +882,7 @@ class RcPlaybackEngine(
                 initializedTimestampMs: Long,
                 initializationDurationMs: Long,
             ) {
-                state.update { it.copy(activeDecoderLabel = decoderLabel(decoderName)) }
+                // The label describes video decoding; the audio decoder does not replace it.
             }
 
             override fun onVideoDecoderInitialized(
@@ -865,7 +959,7 @@ class RcPlaybackEngine(
         _positionMsFlow.value = position
         state.update {
             it.copy(
-                currentItem = queue.getOrNull(index),
+                currentItem = currentQueueItem(),
                 isPlaying = exoPlayer.isPlaying,
                 isBuffering = exoPlayer.playbackState == Player.STATE_BUFFERING,
                 positionMs = position,
@@ -934,6 +1028,11 @@ class RcPlaybackEngine(
     private fun updateMediaStats(videoWidth: Int? = null, videoHeight: Int? = null) {
         val video = exoPlayer.videoFormat
         val audio = exoPlayer.audioFormat
+        // Counted while playing, not only when the video decoder starts and stops.
+        exoPlayer.videoDecoderCounters?.let(::decoderFrameCounts)?.let { (dropped, rendered) ->
+            droppedVideoFrames = dropped
+            renderedVideoFrames = rendered
+        }
         val stats = MediaStatsInfo(
             videoCodec = video?.codecLabel(),
             width = video?.width?.takeIf { it > 0 } ?: (videoWidth ?: 0).coerceAtLeast(0),
@@ -999,10 +1098,14 @@ class RcPlaybackEngine(
                 .build(),
         )
         exoPlayer.trackSelectionParameters = builder.build()
-        val streaming = current.currentItem?.let { it.sourceType != MediaSourceType.LOCAL } == true
+        applyWakeMode(current.currentItem)
+    }
+
+    private fun applyWakeMode(item: VideoItem?) {
+        val streaming = item?.let { it.sourceType != MediaSourceType.LOCAL } == true
         exoPlayer.setWakeMode(
             when {
-                !value -> C.WAKE_MODE_NONE
+                !backgrounded -> C.WAKE_MODE_NONE
                 streaming -> C.WAKE_MODE_NETWORK
                 else -> C.WAKE_MODE_LOCAL
             },
@@ -1012,6 +1115,8 @@ class RcPlaybackEngine(
     private fun updateTracks(tracks: Tracks) {
         val audio = mutableListOf<TrackOption>()
         val subtitles = mutableListOf<TrackOption>()
+        var matchedPendingSubtitle: TrackOption? = null
+        val pendingSubId = pendingExternalSubtitleId
         val previousVideoFormat = videoFormat
         val previousVideoTrack = activeVideoTrack
         var nextVideoFormat = HdrFormat.SDR
@@ -1038,17 +1143,28 @@ class RcPlaybackEngine(
                     else -> continue
                 }
                 if (!group.isTrackSupported(index)) continue
-                options += TrackOption(
+                val option = TrackOption(
                     groupIndex, index,
                     format.label ?: format.language ?: "Track ${options.size + 1}",
                     format.language, selected,
+                    isBitmapSubtitle = group.type == C.TRACK_TYPE_TEXT &&
+                        (format.sampleMimeType == MimeTypes.APPLICATION_PGS ||
+                            format.codecs?.split(',')?.any { it.trim() == MimeTypes.APPLICATION_PGS } == true),
                 )
+                options += option
+                if (group.type == C.TRACK_TYPE_TEXT && pendingSubId != null && format.id == pendingSubId) {
+                    matchedPendingSubtitle = option
+                }
             }
         }
         // No picture is selected in the background; that must not read as "this video is SDR".
         if (backgrounded) {
             state.update { it.copy(audioTracks = audio) }
             return
+        }
+        if (matchedPendingSubtitle != null) {
+            pendingExternalSubtitleId = null
+            selectTrack(C.TRACK_TYPE_TEXT, matchedPendingSubtitle)
         }
         videoFormat = nextVideoFormat
         activeVideoTrack = nextVideoTrack
@@ -1090,8 +1206,22 @@ class RcPlaybackEngine(
         if (scrubbing) finishScrubbing()
         dropPendingTapSeek()
         queue = items.toList()
+        pendingExternalSubtitleId = null
+        resetSubtitleTrackSelection()
+        state.update { it.copy(externalSubtitleUri = null, subtitleTracks = emptyList()) }
         activeVideoTrack = null
         decodedHdrOutput.set(null)
+        // A before/after view belongs to the video it was opened on. Newly opened videos start without it.
+        comparisonRenderState.updateAndGet { it.copy(mode = ComparisonMode.OFF) }
+        chaptersByStartMs.clear()
+        state.update {
+            it.copy(
+                comparisonMode = ComparisonMode.OFF,
+                abLoopStartMs = null,
+                abLoopEndMs = null,
+                chapters = emptyList(),
+            )
+        }
         if (aiInferenceSlow && !standInActive) {
             aiErrorMessage = null
             aiInferenceSlow = false
@@ -1105,21 +1235,11 @@ class RcPlaybackEngine(
             }
             exoPlayer.stop()
             exoPlayer.clearMediaItems()
-            chaptersByStartMs.clear()
-            publishChapters()
+            updateVideoEffects()
             syncState()
             return@runOnPlayerThread
         }
-        val mediaItems = queue.map { item ->
-            MediaItem.Builder()
-                .setMediaId(item.id)
-                .setUri(item.uri)
-                .setMediaMetadata(buildMediaMetadata(item))
-                // Links ending in .m3u8 are named as HLS so Media3 uses its HLS source.
-                .setMimeType(MimeTypes.APPLICATION_M3U8.takeIf { isHlsLink(item.uri) })
-                .setSubtitleConfigurations(listOfNotNull(item.subtitleUri?.let { subtitleConfiguration(it) }))
-                .build()
-        }
+        val mediaItems = queue.map(::toMediaItem)
         exoPlayer.setMediaItems(mediaItems, startIndex.coerceIn(queue.indices), startPositionMs.coerceAtLeast(0))
         updateVideoEffects()
         reapplyRequestedSpeed()
@@ -1127,6 +1247,45 @@ class RcPlaybackEngine(
         exoPlayer.prepare()
         exoPlayer.playWhenReady = autoPlayAllowed()
         syncState()
+    }
+
+    private fun toMediaItem(item: VideoItem): MediaItem = MediaItem.Builder()
+        .setMediaId(item.id)
+        .setUri(item.uri)
+        .setMediaMetadata(buildMediaMetadata(item))
+        // Links ending in .m3u8 are named as HLS so Media3 uses its HLS source.
+        .setMimeType(MimeTypes.APPLICATION_M3U8.takeIf { isHlsLink(item.uri) })
+        .setSubtitleConfigurations(listOfNotNull(item.subtitleUri?.let { subtitleConfiguration(it) }))
+        .build()
+
+    /**
+     * Swaps the entries around the playing one, so adding to or removing from the queue does not
+     * reload it. Returns false when that is impossible and the queue has to be loaded from scratch.
+     */
+    override fun updateQueue(items: List<VideoItem>): Boolean {
+        if (android.os.Looper.myLooper() != exoPlayer.applicationLooper) return false
+        val playingId = exoPlayer.currentMediaItem?.mediaId ?: return false
+        val oldIndex = exoPlayer.currentMediaItemIndex
+        val newIndex = if (items.getOrNull(oldIndex)?.id == playingId) {
+            oldIndex
+        } else {
+            items.indexOfFirst { it.id == playingId }
+        }
+        if (newIndex < 0) return false
+        queue = items.toList()
+        exoPlayer.removeMediaItems(oldIndex + 1, exoPlayer.mediaItemCount)
+        exoPlayer.removeMediaItems(0, oldIndex)
+        exoPlayer.addMediaItems(0, queue.subList(0, newIndex).map(::toMediaItem))
+        exoPlayer.addMediaItems(queue.subList(newIndex + 1, queue.size).map(::toMediaItem))
+        syncState()
+        return true
+    }
+
+    /** The queue entry being played. Looked up by id too, as the indexes move while the queue is edited. */
+    private fun currentQueueItem(): VideoItem? {
+        val playingId = exoPlayer.currentMediaItem?.mediaId
+        val atIndex = queue.getOrNull(exoPlayer.currentMediaItemIndex)
+        return atIndex?.takeIf { it.id == playingId } ?: queue.firstOrNull { it.id == playingId } ?: atIndex
     }
 
     override fun playPause() = runOnPlayerThread {
@@ -1149,6 +1308,7 @@ class RcPlaybackEngine(
         fastPassthroughActive.set(false)
         pendingTapSeekTargetMs = null
         pendingTapSeekExpiresAtMs = 0L
+        pendingExternalSubtitleId = null
         if (scrubbing) {
             scrubbing = false
             exoPlayer.setScrubbingModeEnabled(false)
@@ -1162,7 +1322,11 @@ class RcPlaybackEngine(
         decodedHdrOutput.set(null)
         chaptersByStartMs.clear()
         lastErrorWasVideoEffect = false
+        requestedSpeed = 1.0f
+        exoPlayer.setPlaybackSpeed(1.0f)
+        comparisonRenderState.updateAndGet { it.copy(mode = ComparisonMode.OFF) }
         effectState.resetFirstFrameConfirmation()
+        videoFormat = HdrFormat.SDR
         _positionMsFlow.value = 0L
         state.update {
             it.copy(
@@ -1172,15 +1336,28 @@ class RcPlaybackEngine(
                 isScrubbing = false,
                 positionMs = 0L,
                 durationMs = 0L,
+                speed = 1.0f,
+                resizeMode = ResizeMode.FIT,
+                comparisonMode = ComparisonMode.OFF,
                 errorMessage = null,
                 abLoopStartMs = null,
                 abLoopEndMs = null,
                 chapters = emptyList(),
+                audioTracks = emptyList(),
+                subtitleTracks = emptyList(),
+                externalSubtitleUri = null,
+                activeDecoderLabel = PlaybackState().activeDecoderLabel,
+                activeAiModelId = null,
+                isNextPrefetched = false,
             )
         }
+        updateVideoEffects()
+        updateEnhancementState(hdrBlocked = false)
     }
 
     override fun seekTo(positionMs: Long) = runOnPlayerThread {
+        handler.removeCallbacks(scrubSeek)
+        if (scrubbing) finishScrubbing()
         handler.removeCallbacks(dispatchTapSeek)
         handler.removeCallbacks(clearTapSeekTarget)
         triggerFastSeekPassthrough()
@@ -1293,10 +1470,8 @@ class RcPlaybackEngine(
         syncState()
     }
 
-    private fun clampPosition(positionMs: Long): Long {
-        val duration = exoPlayer.duration.takeIf { it != C.TIME_UNSET && it >= 0L } ?: Long.MAX_VALUE
-        return positionMs.coerceIn(0L, duration)
-    }
+    private fun clampPosition(positionMs: Long): Long =
+        clampSeekPosition(positionMs, exoPlayer.duration)
 
     private fun seekToPlayerPosition(positionMs: Long) = exoPlayer.seekTo(clampPosition(positionMs))
 
@@ -1319,8 +1494,18 @@ class RcPlaybackEngine(
         publishPosition()
     }
 
-    override fun next() = runOnPlayerThread { selectQueueIndex(exoPlayer.currentMediaItemIndex + 1) }
-    override fun previous() = runOnPlayerThread { selectQueueIndex(exoPlayer.currentMediaItemIndex - 1) }
+    override fun next() = runOnPlayerThread { selectQueueIndex(neighbourIndex(1)) }
+    override fun previous() = runOnPlayerThread { selectQueueIndex(neighbourIndex(-1)) }
+
+    /** With "repeat all" on, the ends of the queue join up. */
+    private fun neighbourIndex(step: Int): Int {
+        val target = exoPlayer.currentMediaItemIndex + step
+        return if (exoPlayer.repeatMode == Player.REPEAT_MODE_ALL && queue.size > 1) {
+            Math.floorMod(target, queue.size)
+        } else {
+            target
+        }
+    }
 
     override fun selectQueueIndex(index: Int) = runOnPlayerThread {
         if (index !in queue.indices) return@runOnPlayerThread
@@ -1336,10 +1521,12 @@ class RcPlaybackEngine(
 
     override fun retryCurrent() = runOnPlayerThread {
         if (queue.isEmpty()) return@runOnPlayerThread
+        // A failed effect chain stays attached, so retrying has to build it again.
+        val rebuildEffects = lastErrorWasVideoEffect
         lastErrorWasVideoEffect = false
         effectState.clearFailedPlan()
         state.update { it.copy(errorMessage = null) }
-        updateVideoEffects()
+        updateVideoEffects(forceRebuild = rebuildEffects)
         reapplyRequestedSpeed()
         exoPlayer.prepare()
         exoPlayer.play()
@@ -1365,7 +1552,9 @@ class RcPlaybackEngine(
     override fun setDecoderMode(mode: DecoderMode) = runOnPlayerThread {
         if (decoderMode == mode) return@runOnPlayerThread
         decoderMode = mode
-        state.update { it.copy(decoderMode = mode) }
+        lastErrorWasVideoEffect = false
+        // The player is prepared again below, so the previous decoder's error no longer applies.
+        state.update { it.copy(decoderMode = mode, errorMessage = null) }
         if (queue.isEmpty()) return@runOnPlayerThread
         val index = exoPlayer.currentMediaItemIndex.takeIf { it in queue.indices } ?: return@runOnPlayerThread
         val position = exoPlayer.currentPosition.coerceAtLeast(0L)
@@ -1397,8 +1586,15 @@ class RcPlaybackEngine(
         if (changed) {
             val index = exoPlayer.currentMediaItemIndex
             if (index in queue.indices && exoPlayer.currentMediaItem != null) {
-                // Repositioning refreshes cues already parsed ahead using the previous offset.
-                exoPlayer.seekTo(index, exoPlayer.currentPosition.coerceAtLeast(0L))
+                val hasMediaItemSubtitles =
+                    !exoPlayer.currentMediaItem?.localConfiguration?.subtitleConfigurations.isNullOrEmpty()
+                if (shouldRestartPlaybackForSubtitleDelay(state.value.externalSubtitleUri, hasMediaItemSubtitles)) {
+                    // Standalone sidecar files are parsed once during prepare in Media3.
+                    restartCurrentPlayback()
+                } else {
+                    // Repositioning refreshes cues already parsed ahead using the previous offset.
+                    exoPlayer.seekTo(index, exoPlayer.currentPosition.coerceAtLeast(0L))
+                }
             }
         }
     }
@@ -1412,24 +1608,36 @@ class RcPlaybackEngine(
     override fun loadExternalSubtitle(uri: String, mimeType: String?) = runOnPlayerThread {
         val index = exoPlayer.currentMediaItemIndex
         val current = exoPlayer.currentMediaItem ?: return@runOnPlayerThread
+        if (scrubbing) finishScrubbing()
+        dropPendingTapSeek()
         val position = exoPlayer.currentPosition.coerceAtLeast(0L)
         val shouldPlay = exoPlayer.playWhenReady
-        val subtitle = subtitleConfiguration(uri, mimeType)
+        resetSubtitleTrackSelection()
+        pendingExternalSubtitleId = uri
+        val subtitle = subtitleConfiguration(uri, mimeType, id = uri)
         val existing = current.localConfiguration?.subtitleConfigurations.orEmpty()
             .filterNot { it.uri == subtitle.uri }
+            // Only the newly chosen file stays "default", otherwise the earlier one remains selected.
+            .map { it.buildUpon().setSelectionFlags(0).build() }
         val replacement = current.buildUpon()
             .setSubtitleConfigurations(existing + subtitle)
             .build()
-        exoPlayer.replaceMediaItem(index, replacement)
-        exoPlayer.seekTo(index, position)
+        // replaceMediaItem updates a playing progressive source in place and drops new subtitles,
+        // so the queue is set again to build a source that includes them.
+        val items = List(exoPlayer.mediaItemCount) { if (it == index) replacement else exoPlayer.getMediaItemAt(it) }
+        exoPlayer.setMediaItems(items, index, position)
+        publishPosition(position)
+        reapplyRequestedSpeed()
+        exoPlayer.prepare()
         exoPlayer.playWhenReady = shouldPlay
         state.update { it.copy(externalSubtitleUri = uri) }
     }
 
-    private fun subtitleConfiguration(uri: String, mimeType: String? = null) =
+    private fun subtitleConfiguration(uri: String, mimeType: String? = null, id: String? = null) =
         MediaItem.SubtitleConfiguration.Builder(Uri.parse(uri))
             .setMimeType(mimeType?.takeIf { it.isNotBlank() } ?: inferSubtitleMimeType(uri))
             .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
+            .apply { if (id != null) setId(id) }
             .build()
 
     override fun setResizeMode(mode: ResizeMode) {
@@ -1437,7 +1645,19 @@ class RcPlaybackEngine(
     }
 
     override fun selectAudioTrack(option: TrackOption) = runOnPlayerThread { selectTrack(C.TRACK_TYPE_AUDIO, option) }
-    override fun selectSubtitleTrack(option: TrackOption?) = runOnPlayerThread { selectTrack(C.TRACK_TYPE_TEXT, option) }
+    override fun selectSubtitleTrack(option: TrackOption?) = runOnPlayerThread {
+        pendingExternalSubtitleId = null
+        selectTrack(C.TRACK_TYPE_TEXT, option)
+    }
+
+    private fun resetSubtitleTrackSelection() {
+        if (backgrounded) {
+            disabledTrackTypesInForeground = disabledTrackTypesInForeground - C.TRACK_TYPE_TEXT
+            exoPlayer.trackSelectionParameters = resetSubtitleSelectionWhileBackgrounded(exoPlayer.trackSelectionParameters)
+            return
+        }
+        exoPlayer.trackSelectionParameters = resetSubtitleTrackSelection(exoPlayer.trackSelectionParameters)
+    }
 
     private fun selectTrack(type: Int, option: TrackOption?) {
         val builder = exoPlayer.trackSelectionParameters.buildUpon()
@@ -1757,7 +1977,6 @@ class RcPlaybackEngine(
             aiStrengthProvider = { aiStrength.get() },
             sharpnessProvider = { sharpnessAmount.get() },
             vividProvider = { vividAmount.get() },
-            splitProvider = { comparisonDivider.get() },
             remasterProvider = { hdrRemasterAmount.get() },
             onAiRuntimeError = { message ->
                 runOnPlayerThread { handleAiEffectRuntimeError(generation, message) }
@@ -1838,6 +2057,9 @@ class RcPlaybackEngine(
     private fun activeStandIn(): Pair<AiModelSpec, ParsedMpvShader>? =
         liveStandIn?.takeIf { standInActive && requestedAiModel != null }
 
+    /** Called when a prefetch lands, so the "Prefetched" label does not wait for the next player event. */
+    fun refreshPrefetchState() = runOnPlayerThread { syncState() }
+
     private fun restartCurrentPlayback() {
         if (queue.isEmpty()) return
         val index = exoPlayer.currentMediaItemIndex.takeIf { it in queue.indices } ?: return
@@ -1916,6 +2138,7 @@ class RcPlaybackEngine(
         const val SCRUB_SEEK_INTERVAL_MS = 60L
         const val TAP_SEEK_COALESCE_MS = 65L
         const val TAP_SEEK_ACCUMULATION_WINDOW_MS = 700L
+        const val TAP_SEEK_EXACT_SETTLE_THRESHOLD_MS = 1_000L
         const val SEEK_PASSTHROUGH_SETTLE_MS = 280L
     }
 }

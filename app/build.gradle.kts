@@ -187,6 +187,7 @@ dependencies {
     implementation(libs.androidx.media3.datasource)
     implementation(libs.androidx.media3.effect)
     implementation(libs.androidx.media3.session)
+    implementation(libs.universal.chardet)
     implementation(libs.jellyfin.media3.ffmpeg)
     implementation(libs.coil.compose)
     implementation(libs.coil.video)

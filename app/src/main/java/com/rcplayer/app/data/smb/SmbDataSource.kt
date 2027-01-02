@@ -13,7 +13,11 @@ import com.rcplayer.app.core.model.SmbOperationException
 import com.rcplayer.app.core.model.SmbShareConfig
 import java.io.Closeable
 import java.io.IOException
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 @UnstableApi
 class SmbDataSourceFactory(
@@ -100,12 +104,9 @@ internal class SmbStream(
                 currentHandle.also { currentHandle = null }
             }
             producerThread?.interrupt()
-            // File.close can itself wait on SMB I/O, so do it off the seek/close caller.
+            // File.close can itself wait on SMB I/O, so do it off the seek/close caller on a bounded pool.
             handleToClose?.let { handle ->
-                Thread({ runCatching { handle.close() } }, "rc-smb-close").apply {
-                    isDaemon = true
-                    start()
-                }
+                closeExecutor.execute { runCatching { handle.close() } }
             }
         }
 
@@ -178,6 +179,11 @@ internal class SmbStream(
                     failure = if (e is IOException) e else IOException("SMB read failed", e)
                     lock.notifyAll()
                 }
+            } finally {
+                val handleToClose = synchronized(lock) {
+                    currentHandle.also { currentHandle = null }
+                }
+                handleToClose?.let { runCatching { it.close() } }
             }
         }
 
@@ -294,6 +300,10 @@ internal class SmbStream(
 
     private inline fun <T> withGenerationCleanup(generation: Generation, block: () -> T): T = try {
         block()
+    } catch (e: InterruptedException) {
+        if (active === generation) active = null
+        generation.cancel()
+        throw e
     } catch (e: Exception) {
         if (active === generation) active = null
         generation.cancel()
@@ -310,5 +320,19 @@ internal class SmbStream(
     private companion object {
         const val DEFAULT_RING_BUFFER_BYTES = 8 * 1024 * 1024
         const val DEFAULT_READ_CHUNK_BYTES = 512 * 1024
+        val closeThreadIndex = AtomicInteger(0)
+        // Core equals maximum: with an unbounded queue a pool never grows past its core size,
+        // so one hung close would otherwise hold up every later one. Idle threads still exit.
+        val closeExecutor = ThreadPoolExecutor(
+            2,
+            2,
+            30L,
+            TimeUnit.SECONDS,
+            LinkedBlockingQueue(),
+        ) { runnable ->
+            Thread(runnable, "rc-smb-close-${closeThreadIndex.incrementAndGet()}").apply {
+                isDaemon = true
+            }
+        }.apply { allowCoreThreadTimeOut(true) }
     }
 }

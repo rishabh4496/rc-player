@@ -82,7 +82,7 @@ internal fun LicencesCard() {
                 TextButton(onClick = close) { Text(if (shown != null) "Back" else "Close") }
             }
             if (shown == null) {
-                LazyColumn {
+                LazyColumn(modifier = Modifier.weight(1f)) {
                     items(documents, key = { it.first }) { (path, title) ->
                         Text(
                             title,
@@ -94,9 +94,11 @@ internal fun LicencesCard() {
             } else {
                 // Split into paragraphs so long licences scroll without one huge text layout.
                 val paragraphs = remember(shown) {
-                    assets.open(shown).bufferedReader().use { it.readText() }.replace("\r\n", "\n").split("\n\n")
+                    runCatching {
+                        assets.open(shown).bufferedReader().use { it.readText() }.replace("\r\n", "\n").split("\n\n")
+                    }.getOrElse { listOf("Unable to load licence text.") }
                 }
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     items(paragraphs) { Text(it, color = p.textMuted, fontSize = 12.sp, lineHeight = 17.sp) }
                 }
             }

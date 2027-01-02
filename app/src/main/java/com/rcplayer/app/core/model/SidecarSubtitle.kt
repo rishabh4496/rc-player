@@ -1,6 +1,6 @@
 package com.rcplayer.app.core.model
 
-private val subtitleExtensions = listOf("srt", "ass", "ssa", "vtt")
+private val subtitleExtensions = listOf("srt", "ass", "ssa", "vtt", "sup")
 
 fun isSubtitleFile(name: String): Boolean = name.substringAfterLast('.', "").lowercase() in subtitleExtensions
 

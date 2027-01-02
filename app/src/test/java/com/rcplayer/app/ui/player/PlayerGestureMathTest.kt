@@ -74,7 +74,9 @@ class PlayerGestureMathTest {
         assertEquals(8, PlayerGestureMath.volumeBoostForFraction(1.5f, 15, true).audioBoostDb)
         assertEquals(15, PlayerGestureMath.volumeBoostForFraction(2f, 15, true).audioBoostDb)
         assertEquals(15, PlayerGestureMath.volumeBoostForFraction(2f, 15, false).volumeStep)
-        assertEquals(1f + 7f / 15f, PlayerGestureMath.volumeBoostFraction(10, 15, 7, true), 0.0001f)
+        assertEquals(1f + 7f / 15f, PlayerGestureMath.volumeBoostFraction(15, 15, 7, true), 0.0001f)
+        // Boost left on with the volume turned down must not start the swipe above full volume.
+        assertEquals(3f / 15f, PlayerGestureMath.volumeBoostFraction(3, 15, 7, true), 0.0001f)
     }
 
     @Test fun pinchScaleSnapsToOneAndClampsPanToImageBounds() {
@@ -94,5 +96,27 @@ class PlayerGestureMathTest {
         assertFalse(PlayerGestureMath.isHorizontalSeek(115f, 100f))
         assertFalse(PlayerGestureMath.isHorizontalSeek(40f, 50f))
         assertTrue(PlayerGestureMath.isHorizontalSeek(-200f, 10f))
+    }
+
+    @Test fun pinchZoomRequiresBothMasterGesturesAndPinchSetting() {
+        assertTrue(shouldAllowPinchZoom(effectiveGestures = true, pinchZoomEnabled = true))
+        assertFalse(shouldAllowPinchZoom(effectiveGestures = false, pinchZoomEnabled = true))
+        assertFalse(shouldAllowPinchZoom(effectiveGestures = true, pinchZoomEnabled = false))
+        assertFalse(shouldAllowPinchZoom(effectiveGestures = false, pinchZoomEnabled = false))
+    }
+
+    @Test fun speedBoostLabelFormatsConfiguredLongPressSpeed() {
+        assertEquals("1.5× SPEED", formatSpeedBoostLabel(1.5f))
+        assertEquals("2.0× SPEED", formatSpeedBoostLabel(2.0f))
+        assertEquals("2.5× SPEED", formatSpeedBoostLabel(2.5f))
+        assertEquals("3.0× SPEED", formatSpeedBoostLabel(3.0f))
+        assertEquals("1.0× SPEED", formatSpeedBoostLabel(0.5f))
+        assertEquals("4.0× SPEED", formatSpeedBoostLabel(6.0f))
+    }
+
+    @Test fun seekReadoutFormatsLongVideosWithHours() {
+        assertEquals("01:15:00 (+00:05:00)", formatSeekReadout(70 * 60_000L, 75 * 60_000L))
+        assertEquals("00:59:55 (-01:00:05) · FINE", formatSeekReadout(120 * 60_000L, 3_595_000L, 0.8f))
+        assertEquals("02:30 (+00:30)", formatSeekReadout(120_000L, 150_000L))
     }
 }

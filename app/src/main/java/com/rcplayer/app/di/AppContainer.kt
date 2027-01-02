@@ -1,6 +1,7 @@
 package com.rcplayer.app.di
 
 import android.content.Context
+import android.net.ConnectivityManager
 import androidx.annotation.OptIn
 import android.net.Uri
 import androidx.media3.common.util.UnstableApi
@@ -21,6 +22,8 @@ import com.rcplayer.app.data.library.TmdbDiskCache
 import com.rcplayer.app.data.library.TmdbLibraryService
 import com.rcplayer.app.data.library.PlaylistManager
 import com.rcplayer.app.data.network.HostEndpointResolverImpl
+import com.rcplayer.app.data.network.NetworkDataSourcePrefetchCache
+import com.rcplayer.app.data.network.NetworkProfilePersistence
 import com.rcplayer.app.data.network.NetworkProfileStoreImpl
 import com.rcplayer.app.data.network.cache.NetworkDirectoryCacheImpl
 import com.rcplayer.app.data.network.cast.CastMediaServer
@@ -32,6 +35,8 @@ import com.rcplayer.app.data.network.protocols.UnifiedNetworkRepository
 import com.rcplayer.app.data.network.server.RcLocalShareServerImpl
 import com.rcplayer.app.data.network.server.RangeStreamOpener
 import com.rcplayer.app.data.preview.ThumbnailCacheManager
+import com.rcplayer.app.data.settings.DataStoreSettingsPersistence
+import com.rcplayer.app.data.settings.SettingsPersistence
 import com.rcplayer.app.data.settings.SettingsStoreImpl
 import com.rcplayer.app.data.smb.SmbDataSourceFactory
 import com.rcplayer.app.data.smb.SmbPrefetchCache
@@ -80,7 +85,8 @@ class AppContainer(appContext: Context) {
     private val exceptionHandler = CoroutineExceptionHandler { _, _ -> }
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + exceptionHandler)
 
-    val settingsStore = SettingsStoreImpl(context)
+    private val settingsPersistence = DataStoreSettingsPersistence(context)
+    val settingsStore = SettingsStoreImpl(settingsPersistence)
     val tmdbLibraryService = TmdbLibraryService(
         TmdbApiClient(
             apiKeyProvider = settingsStore::getTmdbApiKey,
@@ -88,9 +94,10 @@ class AppContainer(appContext: Context) {
         ),
     )
     val networkProfileStore = NetworkProfileStoreImpl(
-        context = context,
+        persistence = object : NetworkProfilePersistence, SettingsPersistence by settingsPersistence {},
         legacySmbSharesFlow = settingsStore.savedSharesFlow,
         onDeleteLegacyShare = settingsStore::deleteSmbShare,
+        legacyCredentialReentryIdsFlow = settingsStore.credentialReentryShareIds,
     )
     val networkDirectoryCache = NetworkDirectoryCacheImpl(context)
 
@@ -98,10 +105,13 @@ class AppContainer(appContext: Context) {
     private val networkProfilesRef = AtomicReference<Map<String, NetworkHostProfile>>(emptyMap())
     @Volatile
     private var smbPrefetchEnabled = true
+    @Volatile
+    private var prefetchTargetSignature: String? = null
     private var prefetchJob: Job? = null
 
     val smbAdapter = SmbjClientAdapter()
     val smbPrefetchCache = SmbPrefetchCache()
+    val networkPrefetchCache = NetworkDataSourcePrefetchCache()
     val smbRepository = SmbRepositoryImpl(smbAdapter)
     val hostEndpointResolver = HostEndpointResolverImpl()
     // Failover & profile saving are coordinated by NetworkHubViewModel (single owner; avoids double failover/save).
@@ -125,6 +135,7 @@ class AppContainer(appContext: Context) {
         smbDataSourceFactory = smbDataSourceFactory,
         defaultDataSourceFactory = DefaultDataSource.Factory(context),
     )
+    private val prefetchingDataSourceFactory = networkPrefetchCache.wrap(unifiedDataSourceFactory)
 
     val dlnaCastController = DlnaCastController(
         scanner = DlnaRendererDiscovery(context)::scan,
@@ -132,7 +143,17 @@ class AppContainer(appContext: Context) {
             context = context,
             sizeResolver = { video ->
                 video.sizeBytes.takeIf { it > 0 } ?: runCatching {
-                    context.contentResolver.openAssetFileDescriptor(Uri.parse(video.uri), "r")?.use { it.length }
+                    val uri = Uri.parse(video.uri)
+                    if (uri.scheme?.lowercase() in NETWORK_CAST_SCHEMES) {
+                        val source = unifiedDataSourceFactory.createDataSource()
+                        try {
+                            source.open(DataSpec.Builder().setUri(uri).build()).takeIf { it > 0L }
+                        } finally {
+                            runCatching { source.close() }
+                        }
+                    } else {
+                        context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length }
+                    }
                 }.getOrNull() ?: 0L
             },
             streamOpener = RangeStreamOpener { video, position, length ->
@@ -168,21 +189,21 @@ class AppContainer(appContext: Context) {
         settingsStore,
         context.getSharedPreferences("rc_library", Context.MODE_PRIVATE),
     )
-    val thumbnailProvider = ThumbnailCacheManager(context)
+    val thumbnailProvider = ThumbnailCacheManager(context, dataSourceFactory = unifiedDataSourceFactory)
     val hdrCapabilityChecker = AndroidHdrCapabilityChecker(context)
     val aiModelManager = AiModelManagerImpl(context, appScope)
     val onlineSubtitleSearchService = OnlineSubtitleSearchClient(context)
 
     val playlistManager = PlaylistManager(
-        onNextItemChanged = { nextItem -> scheduleNextSmbPrefetch(nextItem) },
+        onNextItemChanged = { nextItem -> scheduleNextPrefetch(nextItem) },
     )
 
     val playbackEngine = RcPlaybackEngine(
         context = context,
         smbDataSourceFactory = smbDataSourceFactory,
         hdrChecker = hdrCapabilityChecker,
-        isNextPrefetchedProvider = { uri -> uri != null && smbPrefetchCache.hasCachedPrefix(uri) },
-        customMediaDataSourceFactory = unifiedDataSourceFactory,
+        isNextPrefetchedProvider = { uri -> uri != null && networkPrefetchCache.hasCachedPrefix(uri) },
+        customMediaDataSourceFactory = prefetchingDataSourceFactory,
     )
 
     val libraryViewModel = LibraryViewModel(
@@ -198,6 +219,8 @@ class AppContainer(appContext: Context) {
         settingsStore = settingsStore,
         playlistController = playlistManager,
         scope = appScope,
+        thumbnailProvider = thumbnailProvider,
+        isMeteredNetwork = ::isMeteredNetwork,
     )
 
     val networkHubViewModel = NetworkHubViewModel(
@@ -210,6 +233,10 @@ class AppContainer(appContext: Context) {
         playlistController = playlistManager,
         scope = appScope,
         endpointResolver = hostEndpointResolver,
+        settingsStore = settingsStore,
+        thumbnailProvider = thumbnailProvider,
+        credentialReentryProfileIdsFlow = networkProfileStore.credentialReentryProfileIds,
+        isMeteredNetwork = ::isMeteredNetwork,
     )
 
     val playerViewModel = PlayerViewModel(
@@ -221,6 +248,7 @@ class AppContainer(appContext: Context) {
         aiModelManager = aiModelManager,
         onlineSubtitleService = onlineSubtitleSearchService,
         castController = dlnaCastController,
+        localSubtitleSidecarProvider = mediaLibraryRepository::findLocalSubtitleSidecar,
     )
 
     val pictureLabViewModel = PictureLabViewModel(
@@ -228,12 +256,14 @@ class AppContainer(appContext: Context) {
         hdrCapabilityChecker = hdrCapabilityChecker,
         scope = appScope,
         aiModelManager = aiModelManager,
+        savedHostsCountFlow = networkProfileStore.profilesFlow.map { it.size },
     )
 
     private var lastLoadedQueueSignature: List<String> = emptyList()
+    private var seenQueueReplacements = 0
     private var loadQueueJob: Job? = null
     private var lastSavedPositionItemId: String? = null
-    private var unsavedItemId: String? = null
+    private val unsavedItemIds: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
     private var lastSavedPositionMs: Long = -1L
     private var closingPlayer = false
 
@@ -263,9 +293,11 @@ class AppContainer(appContext: Context) {
                     smbPrefetchEnabled = enabled
                     if (!enabled) {
                         prefetchJob?.cancel()
+                        prefetchTargetSignature = null
                         smbPrefetchCache.clear()
+                        networkPrefetchCache.clear()
                     } else {
-                        scheduleNextSmbPrefetch(playlistManager.peekNext())
+                        scheduleNextPrefetch(playlistManager.peekNext())
                     }
                 }
         }
@@ -405,14 +437,27 @@ class AppContainer(appContext: Context) {
         appScope.launch {
             playlistManager.queueFlow.collect { queue ->
                 val signature = queue.items.map { it.id }
+                val replaced = playlistManager.replacements != seenQueueReplacements
+                seenQueueReplacements = playlistManager.replacements
                 if (signature.isNotEmpty() && signature != lastLoadedQueueSignature) {
+                    if (!replaced) {
+                        // An entry was added or removed. With nothing loaded there is nothing to
+                        // change, and loading here would start playing behind the library screen.
+                        val loaded = playbackEngine.stateFlow.value.currentItem != null
+                        if (!loaded && loadQueueJob?.isActive != true) return@collect
+                        if (loaded && playbackEngine.updateQueue(queue.items)) {
+                            lastLoadedQueueSignature = signature
+                            scheduleNextPrefetch(queue.nextItem)
+                            return@collect
+                        }
+                    }
                     lastLoadedQueueSignature = signature
                     val target = queue.currentItem
                     loadQueueJob?.cancel()
                     loadQueueJob = appScope.launch {
                         val resumePos = target?.let { resumeStartFor(it) } ?: 0L
                         playbackEngine.loadQueue(queue.items, queue.currentIndex, resumePos)
-                        scheduleNextSmbPrefetch(queue.nextItem)
+                        scheduleNextPrefetch(queue.nextItem)
                     }
                 }
             }
@@ -433,7 +478,7 @@ class AppContainer(appContext: Context) {
         appScope.launch {
             playbackEngine.stateFlow.collect { state ->
                 val item = state.currentItem ?: return@collect
-                if (closingPlayer || item.id == unsavedItemId) return@collect
+                if (closingPlayer || item.id in unsavedItemIds) return@collect
                 // state.positionMs only moves on player events, so ask the player where it is.
                 val pos = playbackEngine.livePositionMs(item.id) ?: return@collect
                 val itemChanged = item.id != lastSavedPositionItemId
@@ -450,7 +495,7 @@ class AppContainer(appContext: Context) {
                     delay(POSITION_SAVE_INTERVAL_MS)
                     val state = playbackEngine.stateFlow.value
                     val item = state.currentItem ?: continue
-                    if (item.id == unsavedItemId) continue
+                    if (item.id in unsavedItemIds) continue
                     val pos = playbackEngine.livePositionMs(item.id) ?: continue
                     savePosition(item, pos, state.durationMs)
                 }
@@ -470,19 +515,24 @@ class AppContainer(appContext: Context) {
      * permission to read it ends with this session, so it must not appear in history.
      */
     fun queueExternalVideo(uri: String, title: String, sourceType: MediaSourceType, remember: Boolean) {
-        unsavedItemId = uri.takeUnless { remember }
+        if (remember) unsavedItemIds.remove(uri) else unsavedItemIds.add(uri)
+        // Opening the same link again should play it, even if it is still loaded and paused.
+        lastLoadedQueueSignature = emptyList()
         playlistManager.setQueue(listOf(VideoItem(id = uri, uri = uri, title = title, sourceType = sourceType)), 0)
     }
 
     /** Queues the entries of a playlist opened from an http(s) link, in file order. Such links are remembered. */
     fun queueExternalPlaylist(items: List<VideoItem>) {
-        unsavedItemId = null
+        items.forEach { unsavedItemIds.remove(it.id) }
+        lastLoadedQueueSignature = emptyList()
         playlistManager.setQueue(items, 0)
     }
 
     fun startPlaybackFromQueue() {
         val queue = playlistManager.queueFlow.value
         val current = queue.currentItem ?: return
+        // Choosing the same video again leaves the queue equal, so nothing else records it.
+        seenQueueReplacements = playlistManager.replacements
         val signature = queue.items.map { it.id }
         val state = playbackEngine.stateFlow.value
         // Opening a video that has run to its end plays it again rather than showing its last frame.
@@ -496,7 +546,7 @@ class AppContainer(appContext: Context) {
         loadQueueJob = appScope.launch {
             val resumePos = resumeStartFor(current)
             playbackEngine.loadQueue(queue.items, queue.currentIndex, resumePos)
-            scheduleNextSmbPrefetch(queue.nextItem)
+            scheduleNextPrefetch(queue.nextItem)
         }
     }
 
@@ -509,9 +559,12 @@ class AppContainer(appContext: Context) {
         loadQueueJob?.cancel()
         loadQueueJob = null
         prefetchJob?.cancel()
+        prefetchTargetSignature = null
+        networkPrefetchCache.clear()
+        smbPrefetchCache.clear()
         val state = playbackEngine.stateFlow.value
         val current = state.currentItem
-        if (current != null && current.id != unsavedItemId && playbackEngine.livePositionMs(current.id) != null) {
+        if (current != null && current.id !in unsavedItemIds && playbackEngine.livePositionMs(current.id) != null) {
             // The position flow, unlike the player, already shows where a pending tap seek lands.
             val pos = playbackEngine.positionMsFlow.value.coerceAtLeast(0L)
             appScope.launch { savePosition(current, pos, state.durationMs) }
@@ -524,22 +577,44 @@ class AppContainer(appContext: Context) {
         RcMediaSessionService.stopNow(context)
     }
 
-    private suspend fun resumeStartFor(item: VideoItem): Long =
-        ResumePolicy.startPosition(settingsStore.getResumePosition(item.id), item.durationMs)
+    private suspend fun resumeStartFor(item: VideoItem): Long {
+        // Network and shared links arrive without a length; history remembers it from last time,
+        // which is what lets a finished one start over instead of reopening on its last frame.
+        val durationMs = item.durationMs.takeIf { it > 0L }
+            ?: mediaLibraryRepository.recentVideosFlow.value.firstOrNull { it.id == item.id }?.durationMs
+            ?: 0L
+        return ResumePolicy.startPosition(settingsStore.getResumePosition(item.id), durationMs)
+    }
 
-    private fun scheduleNextSmbPrefetch(nextItem: VideoItem?) {
+    private fun isMeteredNetwork(): Boolean = runCatching {
+        context.getSystemService(ConnectivityManager::class.java)?.isActiveNetworkMetered == true
+    }.getOrDefault(false)
+
+    // A playlist such as .m3u8 changes on the server, so a cached copy would go stale.
+    private fun isStreamingManifest(uri: String): Boolean =
+        uri.substringBefore('?').substringBefore('#').lowercase().let { it.endsWith(".m3u8") || it.endsWith(".mpd") }
+
+    @Synchronized
+    private fun scheduleNextPrefetch(nextItem: VideoItem?) {
+        val eligible = nextItem?.takeIf {
+            smbPrefetchEnabled && !isMeteredNetwork() &&
+                it.sourceType in setOf(MediaSourceType.NETWORK, MediaSourceType.SMB) &&
+                !isStreamingManifest(it.uri)
+        }
+        val signature = eligible?.let { "${it.uri}\n${it.dateModifiedEpochMs}\n${it.sizeBytes}" }
+        if (signature != null && signature == prefetchTargetSignature &&
+            (prefetchJob?.isActive == true || networkPrefetchCache.hasCachedPrefix(eligible.uri))
+        ) return
         prefetchJob?.cancel()
-        if (!smbPrefetchEnabled || nextItem == null || nextItem.sourceType != MediaSourceType.SMB) return
-        val shareId = nextItem.smbShareId ?: return
-        val config = networkProfilesRef.get()[shareId]
-            ?.takeIf { it.protocol == NetworkProtocol.SMB }
-            ?.toSmbShareConfig()
-            ?: savedSharesRef.get()[shareId]
-            ?: return
-        val parsed = SmbRepositoryImpl.parseSmbUri(nextItem.uri) ?: return
+        if (signature != prefetchTargetSignature) {
+            val queue = playlistManager.queueFlow.value
+            networkPrefetchCache.clearPrefetchedPrefixes(keepUri = queue.items.getOrNull(queue.currentIndex)?.uri)
+        }
+        prefetchTargetSignature = signature
+        if (eligible == null) return
         prefetchJob = appScope.launch(Dispatchers.IO) {
-            smbPrefetchCache.prefetch(nextItem.uri) {
-                smbAdapter.openFile(config, parsed.second)
+            if (networkPrefetchCache.prefetch(eligible.uri, unifiedDataSourceFactory)) {
+                playbackEngine.refreshPrefetchState()
             }
         }
     }
@@ -548,10 +623,17 @@ class AppContainer(appContext: Context) {
         prefetchJob?.cancel()
         discoveryService.stopScan()
         localShareServer.stop()
+        dlnaCastController.close()
         RcMediaSessionService.stopIfIdle(context)
         appScope.cancel()
+        prefetchTargetSignature = null
         smbPrefetchCache.clear()
+        networkPrefetchCache.clear()
         playbackEngine.release()
+    }
+
+    private companion object {
+        val NETWORK_CAST_SCHEMES = setOf("smb", "rchttp", "rcftp", "rcsftp", "http", "https")
     }
 }
 

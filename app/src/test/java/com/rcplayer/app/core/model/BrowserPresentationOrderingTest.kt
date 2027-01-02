@@ -5,36 +5,88 @@ import org.junit.Test
 
 class BrowserPresentationOrderingTest {
     @Test
-    fun localVideosSortByDateSizeTypeAndDirection() {
+    fun localVideosSortAllAvailableFieldsInBothDirections() {
         val olderSmall = VideoItem(
             id = "a", title = "a.mkv", uri = "a", sourceType = MediaSourceType.LOCAL,
-            sizeBytes = 100, dateAddedEpochMs = 100, durationMs = 60_000,
+            sizeBytes = 100, dateAddedEpochMs = 100, dateModifiedEpochMs = 110,
+            lastPlayedEpochMs = 120, durationMs = 60_000, resolutionLabel = "640x360",
         )
         val newerLarge = VideoItem(
             id = "b", title = "b.mp4", uri = "b", sourceType = MediaSourceType.LOCAL,
-            sizeBytes = 500, dateAddedEpochMs = 200, durationMs = 120_000,
+            sizeBytes = 500, dateAddedEpochMs = 200, dateModifiedEpochMs = 210,
+            lastPlayedEpochMs = 220, durationMs = 120_000, resolutionLabel = "1920x1080",
         )
 
-        assertEquals(
-            listOf("b", "a"),
-            BrowserPresentationOrdering.sortVideos(
-                listOf(olderSmall, newerLarge),
-                BrowserPresentation(BrowserSortField.DATE_ADDED, BrowserSortOrder.DESCENDING),
-            ).map { it.id },
+        val items = listOf(olderSmall, newerLarge)
+        val ascendingFirst = mapOf(
+            BrowserSortField.NAME to "a",
+            BrowserSortField.TYPE to "a",
+            BrowserSortField.SIZE to "a",
+            BrowserSortField.DATE_ADDED to "a",
+            BrowserSortField.DATE_MODIFIED to "a",
+            BrowserSortField.LAST_PLAYED to "a",
+            BrowserSortField.DURATION to "a",
+            BrowserSortField.RESOLUTION to "a",
         )
-        assertEquals(
-            listOf("b", "a"),
-            BrowserPresentationOrdering.sortVideos(
-                listOf(olderSmall, newerLarge),
-                BrowserPresentation(BrowserSortField.SIZE, BrowserSortOrder.DESCENDING),
-            ).map { it.id },
+        val descendingFirst = mapOf(
+            BrowserSortField.NAME to "b",
+            BrowserSortField.TYPE to "b",
+            BrowserSortField.SIZE to "b",
+            BrowserSortField.DATE_ADDED to "b",
+            BrowserSortField.DATE_MODIFIED to "b",
+            BrowserSortField.LAST_PLAYED to "b",
+            BrowserSortField.DURATION to "b",
+            BrowserSortField.RESOLUTION to "b",
         )
+
+        for (field in BrowserPresentationOrdering.localSortFields) {
+            assertEquals(
+                "$field ascending",
+                ascendingFirst.getValue(field),
+                BrowserPresentationOrdering.sortVideos(items, BrowserPresentation(field, BrowserSortOrder.ASCENDING)).first().id,
+            )
+            assertEquals(
+                "$field descending",
+                descendingFirst.getValue(field),
+                BrowserPresentationOrdering.sortVideos(items, BrowserPresentation(field, BrowserSortOrder.DESCENDING)).first().id,
+            )
+        }
+    }
+
+    @Test
+    fun networkAndSmbEntriesSortByModifiedDateInBothDirections() {
+        val olderNetwork = NetworkEntry("a", "a.mp4", "/a.mp4", false, dateModifiedEpochMs = 100)
+        val newerNetwork = NetworkEntry("b", "b.mp4", "/b.mp4", false, dateModifiedEpochMs = 200)
+        val olderSmb = SmbEntry("a.mp4", "a.mp4", false, dateModifiedEpochMs = 100)
+        val newerSmb = SmbEntry("b.mp4", "b.mp4", false, dateModifiedEpochMs = 200)
+
         assertEquals(
             listOf("a", "b"),
-            BrowserPresentationOrdering.sortVideos(
-                listOf(olderSmall, newerLarge),
-                BrowserPresentation(BrowserSortField.TYPE, BrowserSortOrder.ASCENDING),
+            BrowserPresentationOrdering.sortNetworkEntries(
+                listOf(newerNetwork, olderNetwork),
+                BrowserPresentation(BrowserSortField.DATE_MODIFIED, BrowserSortOrder.ASCENDING),
             ).map { it.id },
+        )
+        assertEquals(
+            listOf("b", "a"),
+            BrowserPresentationOrdering.sortNetworkEntries(
+                listOf(olderNetwork, newerNetwork),
+                BrowserPresentation(BrowserSortField.DATE_MODIFIED, BrowserSortOrder.DESCENDING),
+            ).map { it.id },
+        )
+        assertEquals(
+            listOf("a.mp4", "b.mp4"),
+            BrowserPresentationOrdering.sortSmbEntries(
+                listOf(newerSmb, olderSmb),
+                BrowserPresentation(BrowserSortField.DATE_MODIFIED, BrowserSortOrder.ASCENDING),
+            ).map { it.name },
+        )
+        assertEquals(
+            listOf("b.mp4", "a.mp4"),
+            BrowserPresentationOrdering.sortSmbEntries(
+                listOf(olderSmb, newerSmb),
+                BrowserPresentation(BrowserSortField.DATE_MODIFIED, BrowserSortOrder.DESCENDING),
+            ).map { it.name },
         )
     }
 
@@ -93,5 +145,26 @@ class BrowserPresentationOrderingTest {
 
         assertEquals(listOf("MKV", "MP4"), BrowserPresentationOrdering.groupVideos(items, BrowserGroupMode.TYPE).map { it.title })
         assertEquals(listOf("Movies", "Shows"), BrowserPresentationOrdering.groupVideos(items, BrowserGroupMode.FOLDER).map { it.title })
+    }
+
+    @Test
+    fun namesSortEpisodeNumbersAsNumbers() {
+        val names = listOf("Ep 10", "ep 2", "Ep 1", "Ep 002b", "Ep", "Ep 02", "Show 2 Ep 1", "Show 10 Ep 1")
+
+        assertEquals(
+            listOf("Ep", "Ep 1", "ep 2", "Ep 02", "Ep 002b", "Ep 10", "Show 2 Ep 1", "Show 10 Ep 1"),
+            names.sortedWith(NaturalNameOrder),
+        )
+    }
+
+    @Test
+    fun foldersGroupAheadOfVideosAndFileTypes() {
+        val folder = NetworkEntry(id = "d", name = "Season", fullPath = "/Season", isDirectory = true)
+        val video = NetworkEntry(id = "v", name = "clip.avi", fullPath = "/clip.avi", isDirectory = false)
+
+        for (mode in listOf(BrowserGroupMode.KIND, BrowserGroupMode.TYPE)) {
+            val sections = BrowserPresentationOrdering.groupNetworkEntries(listOf(video, folder), mode)
+            assertEquals("Folders", sections.first().title)
+        }
     }
 }

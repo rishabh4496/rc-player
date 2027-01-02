@@ -18,7 +18,7 @@ class RcLocalShareServerTest {
 
     @Before fun start() {
         val file = folder.newFile("test.mp4").apply { writeBytes(bytes) }
-        val video = VideoItem("local:7", "A & B.mp4", file.toURI().toString(), MediaSourceType.LOCAL, 1234, 256)
+        val video = VideoItem("local:7", "A & B.mp4", file.toURI().toString(), MediaSourceType.LOCAL, 1234, 256, dateModifiedEpochMs = 1_700_000_000_000L)
         server.start { listOf(video, video.copy(title = "Remote", sourceType = MediaSourceType.NETWORK)) }
         assertTrue(server.stateFlow.value.isRunning)
         assertEquals(1, server.stateFlow.value.sharedVideoCount)
@@ -42,7 +42,7 @@ class RcLocalShareServerTest {
         assertTrue(html.contains("A &amp; B.mp4"))
         assertFalse(html.contains("Remote"))
         val json = request("/api/videos").body().decodeToString()
-        for (field in listOf("\"id\":", "\"title\":\"A & B.mp4\"", "\"sizeBytes\":256", "\"durationMs\":1234", "\"streamPath\":\"/video/0")) {
+        for (field in listOf("\"id\":", "\"title\":\"A & B.mp4\"", "\"sizeBytes\":256", "\"durationMs\":1234", "\"dateModifiedEpochMs\":1700000000000", "\"streamPath\":\"/video/0")) {
             assertTrue(json, json.contains(field))
         }
         assertFalse(json.contains("Remote"))
@@ -109,6 +109,44 @@ class RcLocalShareServerTest {
         val invalid = request("/video/0", "bytes=256-")
         assertEquals(416, invalid.responseCode)
         assertEquals("bytes */256", invalid.getHeaderField("Content-Range"))
+    }
+
+    @Test fun multiRangeRequestFallsBackToFullResponse() {
+        val response = request("/video/0", "bytes=0-9, 20-29")
+        assertEquals(200, response.responseCode)
+        assertEquals(256, response.contentLength)
+        assertArrayEquals(bytes, response.body())
+    }
+
+    @Test fun castSessionRejectsWrongTokenAndInvalidSubtitleExtension() {
+        val video = VideoItem("local:7", "clip.mp4", "content://videos/7", MediaSourceType.LOCAL, 1000, 256)
+        val cast = RcLocalShareServerImpl(context = null, port = 0, deviceId = deviceId)
+        try {
+            val urls = cast.startCastSession(
+                video = video,
+                sizeResolver = { 256L },
+                rangeOpener = RangeStreamOpener { _, pos, len -> bytes.copyOfRange(pos.toInt(), (pos + len).toInt()).inputStream() },
+                subtitle = CastSubtitle("srt", "application/x-subrip", "1\n00:00:00,000 --> 00:00:01,000\nHi\n".toByteArray()),
+            )
+            val goodVideo = (URL(urls.videoUrl!!).openConnection() as HttpURLConnection).apply { readTimeout = 2000 }
+            assertEquals(200, goodVideo.responseCode)
+            assertArrayEquals(bytes, goodVideo.body())
+
+            val badUrl = urls.videoUrl!!.replace(Regex("/cast/[^/]+/"), "/cast/wrong-token/")
+            val badVideo = (URL(badUrl).openConnection() as HttpURLConnection).apply { readTimeout = 2000 }
+            assertEquals(404, badVideo.responseCode)
+
+            assertThrows(IllegalArgumentException::class.java) {
+                cast.startCastSession(
+                    video = null,
+                    sizeResolver = { 0L },
+                    rangeOpener = RangeStreamOpener { _, _, _ -> null },
+                    subtitle = CastSubtitle("srt\r\nX-Injected: 1", "text/plain", byteArrayOf(1)),
+                )
+            }
+        } finally {
+            cast.stop()
+        }
     }
 
     @Test fun stopClosesListenerAndIdleClients() {

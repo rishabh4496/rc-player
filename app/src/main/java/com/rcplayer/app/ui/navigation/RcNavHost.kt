@@ -38,6 +38,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.IntOffset
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -83,6 +85,8 @@ fun RcNavHost(
     tmdbLibraryService: TmdbLibraryService? = null,
     exoPlayer: ExoPlayer?,
     onPickLocalFiles: () -> Unit,
+    onRequestMediaPermission: () -> Unit = {},
+    onOpenAppSettings: () -> Unit = {},
     onOpenLink: (String) -> Unit = {},
     openPlayerRequest: Boolean = false,
     onPlayerRequestConsumed: () -> Unit = {},
@@ -95,6 +99,7 @@ fun RcNavHost(
     onShortcutConsumed: () -> Unit = {},
     onEnterPip: (() -> Unit)? = null,
     onPickExternalSubtitle: (() -> Unit)? = null,
+    onPickLocalSubtitleFolder: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     var selectedTab by rememberSaveable { mutableStateOf(RcDestination.LIBRARY) }
@@ -110,6 +115,23 @@ fun RcNavHost(
     }
     val networkState by networkHubViewModel.uiState.collectAsStateWithLifecycle()
 
+    val closePlayer: () -> Unit = {
+        // The container saves the resume position, so it must run before anything clears the item.
+        onStopPlayback()
+        playerViewModel.stopPlayback()
+        showPlayer = false
+        onPlayerVisibilityChanged(false)
+    }
+
+    // After the system has killed the app, the saved screen comes back but the queue does not, so
+    // there is nothing to go back to: start on the tabs rather than an empty player.
+    LaunchedEffect(Unit) {
+        if (playerViewModel.uiState.value.queue.items.isEmpty()) {
+            showPlayer = false
+            returnToPlayerFromSettings = false
+        }
+    }
+
     LaunchedEffect(showPlayer) {
         onPlayerVisibilityChanged(showPlayer)
     }
@@ -118,8 +140,8 @@ fun RcNavHost(
         when (initialShortcutTarget) {
             RcShortcutsManager.TARGET_FAVORITES -> {
                 if (initialShortcutHostId != null && !networkState.profilesLoaded) return@LaunchedEffect
-                showPlayer = false
-                onPlayerVisibilityChanged(false)
+                if (showPlayer) closePlayer()
+                returnToPlayerFromSettings = false
                 val targetHost = initialShortcutHostId?.let { id ->
                     networkState.savedProfiles.find { it.id == id }
                 }
@@ -133,16 +155,16 @@ fun RcNavHost(
             }
 
             RcShortcutsManager.TARGET_NETWORK_SCAN -> {
-                showPlayer = false
-                onPlayerVisibilityChanged(false)
+                if (showPlayer) closePlayer()
+                returnToPlayerFromSettings = false
                 openDiscoverySheet = true
                 selectedTab = RcDestination.NETWORK
                 onShortcutConsumed()
             }
 
             RcShortcutsManager.TARGET_RECENT -> {
-                showPlayer = false
-                onPlayerVisibilityChanged(false)
+                if (showPlayer) closePlayer()
+                returnToPlayerFromSettings = false
                 selectedTab = RcDestination.LIBRARY
                 libraryViewModel.refresh()
                 onShortcutConsumed()
@@ -161,14 +183,9 @@ fun RcNavHost(
             onPlayerRequestConsumed()
         }
     }
-    val closePlayer: () -> Unit = {
-        // The container saves the resume position, so it must run before anything clears the item.
-        onStopPlayback()
-        playerViewModel.stopPlayback()
-        showPlayer = false
-        onPlayerVisibilityChanged(false)
-    }
-
+    // Back on another tab returns to the library before it leaves the app. Screens inside a tab that
+    // handle Back themselves are composed later, so they still take it first.
+    BackHandler(enabled = !showPlayer && selectedTab != RcDestination.LIBRARY) { selectedTab = RcDestination.LIBRARY }
     if (showPlayer) {
         BackHandler { closePlayer() }
         Box(modifier.fillMaxSize()) {
@@ -186,6 +203,7 @@ fun RcNavHost(
                 onRequestToggleOrientation = onRequestToggleOrientation,
                 onEnterPip = onEnterPip,
                 onPickExternalSubtitle = onPickExternalSubtitle,
+                onPickLocalSubtitleFolder = onPickLocalSubtitleFolder,
                 modifier = Modifier.fillMaxSize(),
             )
             RcRevealScrim()
@@ -202,11 +220,18 @@ fun RcNavHost(
                     viewModel = libraryViewModel,
                     tmdbLibraryService = tmdbLibraryService,
                     onPickLocalFiles = onPickLocalFiles,
+                    onRequestMediaPermission = onRequestMediaPermission,
+                    onOpenAppSettings = onOpenAppSettings,
                     onOpenLink = onOpenLink,
                     onOpenSmbBrowser = { share ->
                         if (share != null) {
-                            if (networkHubViewModel.uiState.value.activeProfile?.id != share.id) {
-                                networkHubViewModel.selectProfile(NetworkHostProfile.fromSmbShareConfig(share))
+                            val hub = networkHubViewModel.uiState.value
+                            if (hub.activeProfile?.id != share.id) {
+                                // The saved profile has any edits made in Network; the old share entry is only a fallback.
+                                networkHubViewModel.selectProfile(
+                                    hub.savedProfiles.find { it.id == share.id }
+                                        ?: NetworkHostProfile.fromSmbShareConfig(share),
+                                )
                             }
                             selectedTab = RcDestination.NETWORK
                         } else {
@@ -268,19 +293,22 @@ fun RcNavHost(
         returnToPlayerFromSettings = false
         selectedTab = it
     }
+    val layoutDirection = LocalLayoutDirection.current
+    val rtlSign = if (layoutDirection == LayoutDirection.Rtl) -1 else 1
     val animatedTabContent: @Composable (Modifier) -> Unit = { contentModifier ->
         AnimatedContent(
             targetState = selectedTab,
             modifier = contentModifier.swipeBetweenCategories(
                 selected = selectedTab,
                 enabled = !showPlayer,
+                isRtl = layoutDirection == LayoutDirection.Rtl,
                 onSelect = selectTab,
             ),
             transitionSpec = {
                 tabTransition(
                     style.transition,
                     style.transitionDurationMillis,
-                    if (targetState.ordinal >= initialState.ordinal) 1 else -1,
+                    (if (targetState.ordinal >= initialState.ordinal) 1 else -1) * rtlSign,
                 )
             },
             label = "RC tab transition",
@@ -341,18 +369,32 @@ fun RcNavHost(
 private fun Modifier.swipeBetweenCategories(
     selected: RcDestination,
     enabled: Boolean,
+    isRtl: Boolean,
     onSelect: (RcDestination) -> Unit,
-) = pointerInput(selected, enabled) {
+) = pointerInput(selected, enabled, isRtl) {
     if (!enabled) return@pointerInput
     val destinations = RcDestination.entries
     var dragDistance = 0f
     var selectedBySwipe = false
-    detectHorizontalDragGestures { change, delta ->
+    detectHorizontalDragGestures(
+        onDragStart = {
+            dragDistance = 0f
+            selectedBySwipe = false
+        },
+        onDragEnd = {
+            dragDistance = 0f
+            selectedBySwipe = false
+        },
+        onDragCancel = {
+            dragDistance = 0f
+            selectedBySwipe = false
+        },
+    ) { _, delta ->
         if (!selectedBySwipe) {
             dragDistance += delta
             if (abs(dragDistance) >= size.width * 0.18f) {
                 val currentIndex = destinations.indexOf(selected)
-                val step = if (dragDistance < 0f) 1 else -1
+                val step = (if (dragDistance < 0f) 1 else -1) * if (isRtl) -1 else 1
                 val nextIndex = (currentIndex + step).coerceIn(0, destinations.lastIndex)
                 if (nextIndex != currentIndex) onSelect(destinations[nextIndex])
                 selectedBySwipe = true

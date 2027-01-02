@@ -107,6 +107,23 @@ class NetworkProfileStoreImplTest {
         assertEquals(listOf(legacy.host), NetworkProfileStoreImpl(persistence).profilesFlow.first().single().knownHosts)
     }
 
+    @Test fun profileStaysVisibleWhenItsCredentialBundleCannotBeRead() = runBlocking {
+        val profile = profiles.first()
+        store.saveProfile(profile)
+        val tokenKey = stringPreferencesKey("network:token:${profile.id}")
+        val token = persistence.data.first()[tokenKey]!!
+        persistence.putCredentials(token, null)
+
+        val reopened = NetworkProfileStoreImpl(persistence)
+        val restored = reopened.profilesFlow.first().single()
+
+        assertEquals(profile.id, restored.id)
+        assertEquals(profile.displayName, restored.displayName)
+        assertEquals("", restored.username)
+        assertEquals("", restored.password)
+        assertEquals(setOf(profile.id), reopened.credentialReentryProfileIds.value)
+    }
+
     @Test fun favoriteHostIsPersistedAndCanBeToggledAfterReopening() = runBlocking {
         val profile = profiles.first().copy(isFavorite = true)
         store.saveProfile(profile)
@@ -180,5 +197,45 @@ class NetworkProfileStoreImplTest {
         store.deleteProfile(profile.id)
 
         assertEquals(listOf(unrelated), NetworkProfileStoreImpl(persistence).favoriteFoldersFlow.first())
+    }
+
+    @Test fun blankSavePreservesUnreadableProfileTokenAndLegacyReentryIds() = runBlocking {
+        val profile = profiles.first()
+        store.saveProfile(profile)
+        val tokenKey = stringPreferencesKey("network:token:${profile.id}")
+        val originalToken = persistence.data.first()[tokenKey]!!
+        val unreadable = object : NetworkProfilePersistence by persistence {
+            override fun credentials(key: String) =
+                if (key == originalToken) null else persistence.credentials(key)
+        }
+        val legacy = profile.copy(id = "legacy-smb", username = "", password = "", domain = "").toSmbShareConfig()
+        val reopened = NetworkProfileStoreImpl(
+            persistence = unreadable,
+            legacySmbSharesFlow = flowOf(listOf(legacy)),
+            legacyCredentialReentryIdsFlow = flowOf(setOf("legacy-smb")),
+        )
+
+        val listed = reopened.profilesFlow.first()
+        assertEquals(setOf(profile.id, "legacy-smb"), reopened.credentialReentryProfileIds.value)
+
+        // Metadata/failover save with blank creds must preserve originalToken for the saved profile.
+        val savedRestored = listed.first { it.id == profile.id }
+        reopened.saveProfile(savedRestored.copy(host = "192.168.1.99", lastActiveHost = "192.168.1.99"))
+        assertEquals(originalToken, persistence.data.first()[tokenKey])
+        assertEquals(profile.password, persistence.credentials(originalToken)?.password)
+
+        // Metadata save for unreadable legacy SMB share must not write a blank network token.
+        val legacyRestored = listed.first { it.id == "legacy-smb" }
+        reopened.saveProfile(legacyRestored.copy(displayName = "Renamed Legacy"))
+        assertNull(persistence.data.first()[stringPreferencesKey("network:token:legacy-smb")])
+        assertTrue("legacy-smb" in reopened.profilesFlow.first().map { it.id })
+        assertTrue("legacy-smb" in reopened.credentialReentryProfileIds.value)
+
+        // Entering new credentials for the legacy share replaces recovery state.
+        reopened.saveProfile(legacyRestored.copy(username = "bob", password = "new-password"))
+        assertNotNull(persistence.data.first()[stringPreferencesKey("network:token:legacy-smb")])
+        // The list of profiles to sign in again is worked out as profiles are read.
+        reopened.profilesFlow.first()
+        assertFalse("legacy-smb" in reopened.credentialReentryProfileIds.value)
     }
 }

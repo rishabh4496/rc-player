@@ -41,6 +41,15 @@ internal class TestSettings : SettingsStore {
     override suspend fun setHomeFolderViewEnabled(enabled: Boolean) {
         settingsFlow.value = settingsFlow.value.copy(homeFolderViewEnabled = enabled)
     }
+    override suspend fun setBrowserSorting(field: BrowserSortField, order: BrowserSortOrder) {
+        settingsFlow.value = settingsFlow.value.copy(browserSortField = field, browserSortOrder = order)
+    }
+    override suspend fun setLibrarySorting(field: BrowserSortField, order: BrowserSortOrder) {
+        settingsFlow.value = settingsFlow.value.copy(librarySortField = field, librarySortOrder = order)
+    }
+    override suspend fun setNetworkSorting(field: BrowserSortField, order: BrowserSortOrder) {
+        settingsFlow.value = settingsFlow.value.copy(networkSortField = field, networkSortOrder = order)
+    }
 }
 
 internal class TestPlaylist : PlaylistController {
@@ -96,6 +105,9 @@ class LibraryViewModelTest {
         assertEquals(listOf(first, second), vm.uiState.value.localVideos)
         vm.setPresentation(vm.uiState.value.presentation.copy(sortField = BrowserSortField.NAME, sortOrder = BrowserSortOrder.ASCENDING))
         runCurrent()
+        assertEquals(BrowserSortField.NAME, settings.settingsFlow.value.librarySortField)
+        assertEquals(BrowserSortOrder.ASCENDING, settings.settingsFlow.value.librarySortOrder)
+        assertNull(settings.settingsFlow.value.networkSortField)
         assertEquals(listOf(second, first), vm.uiState.value.localVideos)
         vm.onSearchQueryChange("oO")
         advanceTimeBy(150)
@@ -150,6 +162,22 @@ class LibraryViewModelTest {
         assertEquals(1, thumbnails.requests)
     }
 
+    @Test fun refreshShowsPermissionFailureAndStopsLoading() = runTest {
+        val deniedLibrary = object : MediaLibraryRepository by library {
+            override suspend fun refreshLocalVideos() = throw SecurityException("permission denied")
+        }
+        val vm = LibraryViewModel(
+            deniedLibrary, settings, playlist, thumbnails, backgroundScope, StandardTestDispatcher(testScheduler),
+        )
+
+        vm.refresh()
+        testScheduler.runCurrent()
+
+        assertFalse(vm.uiState.value.isRefreshing)
+        assertTrue(vm.uiState.value.refreshErrorMessage.orEmpty().contains("Video access is blocked"))
+        assertTrue(vm.uiState.value.refreshAccessDenied)
+    }
+
     @Test fun folderGroupingTracksCountsAndWatchedStatusLive() = runTest {
         val animeEp1 = first.copy(id = "a1", title = "Show.S01E01.mkv", folderPath = "/storage/Anime/")
         val animeEp2 = first.copy(id = "a2", title = "Show.S01E02.mkv", folderPath = "/storage/Anime")
@@ -172,6 +200,23 @@ class LibraryViewModelTest {
         settings.saveResumePosition("a2", 9_500L)
         testScheduler.runCurrent()
         assertEquals(2, vm.uiState.value.folders.first { it.displayName == "Anime" }.watchedCount)
+    }
+
+    @Test fun foldersSortByLatestModifiedVideo() = runTest {
+        library.localVideosFlow.value = listOf(
+            first.copy(folderPath = "A", dateModifiedEpochMs = 100L),
+            second.copy(folderPath = "B", dateModifiedEpochMs = 200L),
+        )
+        val vm = libraryVm()
+        testScheduler.runCurrent()
+
+        vm.setPresentation(vm.uiState.value.presentation.copy(
+            sortField = BrowserSortField.DATE_MODIFIED,
+            sortOrder = BrowserSortOrder.DESCENDING,
+        ))
+        testScheduler.runCurrent()
+
+        assertEquals(listOf("B", "A"), vm.uiState.value.folders.map { it.displayName })
     }
 
     @Test fun toggleFolderViewPersistsAndOpenCloseFolderFilterVideos() = runTest {
@@ -204,6 +249,23 @@ class LibraryViewModelTest {
         assertFalse(vm.uiState.value.folderViewEnabled)
         assertFalse(settings.settingsFlow.value.homeFolderViewEnabled)
         assertNull(vm.uiState.value.selectedFolder)
+    }
+
+    @Test fun networkSortChangeDoesNotChangeLibrarySort() = runTest {
+        val vm = libraryVm()
+        vm.refresh()
+        runCurrent()
+        vm.setPresentation(vm.uiState.value.presentation.copy(
+            sortField = BrowserSortField.DURATION,
+            sortOrder = BrowserSortOrder.DESCENDING,
+        ))
+        runCurrent()
+
+        settings.setNetworkSorting(BrowserSortField.SIZE, BrowserSortOrder.ASCENDING)
+        runCurrent()
+
+        assertEquals(BrowserSortField.DURATION, vm.uiState.value.presentation.sortField)
+        assertEquals(BrowserSortOrder.DESCENDING, vm.uiState.value.presentation.sortOrder)
     }
 
     @Test fun playVideoOrdersEpisodesSequentiallyForAutoNext() = runTest {

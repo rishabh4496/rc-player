@@ -145,6 +145,30 @@ fun interactiveBorderColor(palette: RcPalette, minContrast: Float = 3.0f): Color
     return best
 }
 
+/**
+ * Error text is drawn on raised cards and selected rows as well as the canvas, so the red is lifted
+ * toward white until it reaches [minContrast] (WCAG AA for normal text) on every one of those surfaces.
+ */
+fun RcPalette.withReadableErrorText(minContrast: Float = 4.5f): RcPalette {
+    val surfaces = listOf(canvasStart, canvasEnd, card, cardElevated)
+    fun readable(color: Color) = surfaces.all { contrastRatio(color, it) >= minContrast }
+    if (readable(error)) return this
+    var low = 0f
+    var high = 1f
+    var best = Color.White
+    repeat(12) {
+        val mid = (low + high) * 0.5f
+        val candidate = lerp(error, Color.White, mid)
+        if (readable(candidate)) {
+            best = candidate
+            high = mid
+        } else {
+            low = mid
+        }
+    }
+    return copy(error = best)
+}
+
 private fun ensureDarkSurface(color: Color, fallback: Color): Color =
     if (color != Color.Unspecified && color.luminance() < 0.1f) color else fallback
 

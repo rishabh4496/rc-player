@@ -1,7 +1,9 @@
 package com.rcplayer.app.ui.smb
 
+import android.graphics.BitmapFactory
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.Image
 import com.rcplayer.app.ui.components.RcScreenHeader
 import com.rcplayer.app.ui.components.rcSurface
 import android.text.format.Formatter
@@ -21,6 +23,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -45,8 +48,10 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import com.rcplayer.app.ui.components.RcTextButton as TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -55,6 +60,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -65,10 +72,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.rcplayer.app.core.contracts.RcTheme
+import com.rcplayer.app.ui.theme.interactiveBorderColor
 import com.rcplayer.app.core.model.SmbEntry
 import com.rcplayer.app.core.model.SmbShareConfig
 import com.rcplayer.app.core.model.BrowserPresentationOrdering
 import com.rcplayer.app.core.model.BrowserViewMode
+import com.rcplayer.app.core.model.VideoItem
 import com.rcplayer.app.ui.adaptive.rememberDeviceLayoutProfile
 import com.rcplayer.app.ui.components.BrowserOptionsButton
 import com.rcplayer.app.ui.components.BrowserResults
@@ -93,6 +102,12 @@ fun SmbBrowserScreen(
 
     var dialogOpen by rememberSaveable { mutableStateOf(false) }
     var editId by rememberSaveable { mutableStateOf<String?>(null) }
+    var deleteShareId by rememberSaveable { mutableStateOf<String?>(null) }
+    val deleteShare = remember(state.savedShares, state.activeShare, deleteShareId) {
+        deleteShareId?.let { id ->
+            state.activeShare?.takeIf { it.id == id } ?: state.savedShares.find { it.id == id }
+        }
+    }
     val active = state.activeShare
     val inFolder = state.currentPath.isNotEmpty()
     val back = { if (inFolder) viewModel.navigateUp() else onBack?.invoke() ?: Unit }
@@ -157,9 +172,13 @@ fun SmbBrowserScreen(
                 val selected = active?.id == share.id
                 Row(
                     modifier = Modifier
+                        .widthIn(max = 220.dp)
                         .heightIn(min = 48.dp)
-                        .rcSurface(RcTheme.style.buttonShape, highlighted = selected)
-                        .clickable { viewModel.selectShare(share) }
+                        .rcSurface(
+                            RcTheme.style.buttonShape,
+                            highlighted = selected,
+                            interaction = Modifier.clickable { viewModel.selectShare(share) },
+                        )
                         .padding(horizontal = 16.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -169,10 +188,12 @@ fun SmbBrowserScreen(
                     }
                     Text(
                         text = share.displayName,
+                        modifier = Modifier.weight(1f, fill = false),
                         color = if (selected) p.accent else p.textPrimary,
                         fontSize = 13.sp,
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
@@ -180,11 +201,14 @@ fun SmbBrowserScreen(
                 Row(
                     modifier = Modifier
                         .heightIn(min = 48.dp)
-                        .rcSurface(RcTheme.style.buttonShape, highlighted = true)
-                        .clickable {
-                            editId = null
-                            dialogOpen = true
-                        }
+                        .rcSurface(
+                            RcTheme.style.buttonShape,
+                            highlighted = true,
+                            interaction = Modifier.clickable {
+                                editId = null
+                                dialogOpen = true
+                            },
+                        )
                         .padding(horizontal = 16.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -238,7 +262,7 @@ fun SmbBrowserScreen(
                             Icon(Icons.Default.Edit, contentDescription = "Edit share", tint = p.accent)
                         }
                         IconButton(
-                            onClick = { viewModel.deleteShare(active.id) },
+                            onClick = { deleteShareId = active.id },
                             modifier = Modifier.size(48.dp),
                         ) {
                             Icon(Icons.Default.DeleteOutline, contentDescription = "Remove saved share", tint = p.textMuted)
@@ -247,6 +271,10 @@ fun SmbBrowserScreen(
                 }
             }
 
+            val breadcrumbScroll = rememberScrollState()
+            LaunchedEffect(state.breadcrumbs, breadcrumbScroll.maxValue) {
+                breadcrumbScroll.scrollTo(breadcrumbScroll.maxValue)
+            }
             Row(
                 modifier = Modifier.fillMaxWidth().padding(
                     start = pad,
@@ -257,7 +285,7 @@ fun SmbBrowserScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Row(
-                    modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                    modifier = Modifier.weight(1f).horizontalScroll(breadcrumbScroll),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     state.breadcrumbs.forEachIndexed { index, name ->
@@ -288,8 +316,9 @@ fun SmbBrowserScreen(
                     sortFields = BrowserPresentationOrdering.smbSortFields,
                     groupModes = BrowserPresentationOrdering.smbGroupModes,
                     contentDescription = "SMB browse options",
-                    onSortFieldSelected = { viewModel.setPresentation(state.presentation.copy(sortField = it)) },
-                    onSortOrderSelected = { viewModel.setPresentation(state.presentation.copy(sortOrder = it)) },
+                    onSortSelected = { field, order ->
+                        viewModel.setPresentation(state.presentation.copy(sortField = field, sortOrder = order))
+                    },
                     onGroupModeSelected = { viewModel.setPresentation(state.presentation.copy(groupBy = it)) },
                     onViewModeSelected = { viewModel.setPresentation(state.presentation.copy(viewMode = it)) },
                 )
@@ -327,7 +356,17 @@ fun SmbBrowserScreen(
             }
         }
 
-        if (active != null && state.entries.isEmpty() && !state.isLoading && state.errorMessage == null) {
+        if (active == null && !state.isLoading && state.errorMessage == null) {
+            Box(Modifier.weight(1f).fillMaxWidth().padding(pad), contentAlignment = Alignment.TopCenter) {
+                MediaCard(Modifier.fillMaxWidth()) {
+                    Text(
+                        text = if (state.savedShares.isEmpty()) "No saved SMB shares yet" else "Select a saved share above",
+                        color = p.textMuted,
+                        fontSize = 13.sp,
+                    )
+                }
+            }
+        } else if (active != null && state.entries.isEmpty() && !state.isLoading && state.errorMessage == null) {
             Box(Modifier.weight(1f).fillMaxWidth().padding(pad), contentAlignment = Alignment.TopCenter) {
                 MediaCard(Modifier.fillMaxWidth()) {
                     Text(
@@ -348,6 +387,8 @@ fun SmbBrowserScreen(
                     SmbEntryCard(
                         entry = entry,
                         viewMode = viewMode,
+                        previewItem = viewModel.previewItem(state.activeShare, entry),
+                        loadThumbnail = viewModel::getThumbnail,
                         onOpenFolder = { viewModel.openFolder(entry) },
                         onPlay = {
                             viewModel.playFile(entry)
@@ -360,8 +401,42 @@ fun SmbBrowserScreen(
         }
     }
 
+    deleteShare?.let { share ->
+        AlertDialog(
+            onDismissRequest = { deleteShareId = null },
+            containerColor = p.card,
+            title = { Text("Remove ${share.displayName}?", color = p.textPrimary) },
+            text = {
+                Text(
+                    "${share.host} / ${share.shareName}",
+                    color = p.textMuted,
+                    fontSize = 13.sp,
+                    style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    modifier = Modifier.heightIn(min = 48.dp),
+                    onClick = {
+                        viewModel.deleteShare(share.id)
+                        deleteShareId = null
+                    },
+                ) { Text("Remove", color = p.error, fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(
+                    modifier = Modifier.heightIn(min = 48.dp),
+                    onClick = { deleteShareId = null },
+                ) { Text("Cancel", color = p.accent) }
+            },
+        )
+    }
+
     if (dialogOpen) {
-        ShareDialog(active?.takeIf { it.id == editId }, { dialogOpen = false }) {
+        val editingShare = editId?.let { id ->
+            active?.takeIf { it.id == id } ?: state.savedShares.find { it.id == id }
+        }
+        ShareDialog(editingShare, { dialogOpen = false }) {
             viewModel.saveAndConnectShare(it)
             dialogOpen = false
         }
@@ -373,6 +448,8 @@ fun SmbBrowserScreen(
 private fun SmbEntryCard(
     entry: SmbEntry,
     viewMode: BrowserViewMode,
+    previewItem: VideoItem?,
+    loadThumbnail: suspend (VideoItem) -> ByteArray?,
     onOpenFolder: () -> Unit,
     onPlay: () -> Unit,
     onEnqueue: () -> Unit,
@@ -406,11 +483,11 @@ private fun SmbEntryCard(
                         .background((if (entry.isDirectory) p.accent else p.secondaryAccent).copy(alpha = 0.14f)),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(
-                        imageVector = if (entry.isDirectory) Icons.Default.Folder else Icons.Default.Movie,
-                        contentDescription = null,
-                        tint = if (entry.isDirectory) p.accent else p.secondaryAccent,
-                        modifier = Modifier.size(if (viewMode == BrowserViewMode.SMALL_ICONS) 18.dp else 24.dp),
+                    SmbPreviewIcon(
+                        entry,
+                        previewItem,
+                        loadThumbnail,
+                        if (viewMode == BrowserViewMode.SMALL_ICONS) 18.dp else 24.dp,
                     )
                 }
                 VideoTitle(entry.name)
@@ -432,8 +509,7 @@ private fun SmbEntryCard(
                 detailsMode -> 72.dp
                 else -> 58.dp
             })
-            .rcSurface(shape)
-            .clickable(onClick = open)
+            .rcSurface(shape, interaction = Modifier.clickable(onClick = open))
             .padding(start = 12.dp, end = if (entry.isDirectory) 12.dp else 4.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -445,12 +521,7 @@ private fun SmbEntryCard(
                 .background((if (entry.isDirectory) p.accent else p.secondaryAccent).copy(alpha = 0.14f)),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(
-                imageVector = if (entry.isDirectory) Icons.Default.Folder else Icons.Default.Movie,
-                contentDescription = null,
-                tint = if (entry.isDirectory) p.accent else p.secondaryAccent,
-                modifier = Modifier.size(if (contentMode) 28.dp else 20.dp),
-            )
+            SmbPreviewIcon(entry, previewItem, loadThumbnail, if (contentMode) 28.dp else 20.dp)
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             VideoTitle(entry.name)
@@ -470,6 +541,37 @@ private fun SmbEntryCard(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun SmbPreviewIcon(
+    entry: SmbEntry,
+    item: VideoItem?,
+    loadThumbnail: suspend (VideoItem) -> ByteArray?,
+    iconSize: androidx.compose.ui.unit.Dp,
+) {
+    val bytes by produceState<ByteArray?>(null, item?.id, item?.dateModifiedEpochMs, item?.sizeBytes) {
+        value = if (item == null) null else try {
+            loadThumbnail(item)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
+    }
+    val bitmap = remember(bytes) {
+        bytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() }
+    }
+    if (bitmap == null) {
+        Icon(
+            imageVector = if (entry.isDirectory) Icons.Default.Folder else Icons.Default.Movie,
+            contentDescription = null,
+            tint = if (entry.isDirectory) RcTheme.palette.accent else RcTheme.palette.secondaryAccent,
+            modifier = Modifier.size(iconSize),
+        )
+    } else {
+        Image(bitmap, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
     }
 }
 
@@ -503,7 +605,8 @@ private fun ShareDialog(existing: SmbShareConfig?, dismiss: () -> Unit, connect:
     var share by rememberSaveable(existing?.id) { mutableStateOf(existing?.shareName.orEmpty()) }
     var port by rememberSaveable(existing?.id) { mutableStateOf((existing?.port ?: 445).toString()) }
     var username by rememberSaveable(existing?.id) { mutableStateOf(existing?.username.orEmpty()) }
-    var password by rememberSaveable(existing?.id) { mutableStateOf(existing?.password.orEmpty()) }
+    // Plain remember, as in the TMDb key field: the password must not be written into saved-instance state.
+    var password by remember(existing?.id) { mutableStateOf(existing?.password.orEmpty()) }
     var domain by rememberSaveable(existing?.id) { mutableStateOf(existing?.domain.orEmpty()) }
     val valid = name.isNotBlank() && host.isNotBlank() && share.isNotBlank() && (port.toIntOrNull() ?: 0) in 1..65535
     AlertDialog(
@@ -566,7 +669,7 @@ private fun ShareField(label: String, value: String, type: KeyboardType = Keyboa
             focusedTextColor = p.textPrimary,
             unfocusedTextColor = p.textPrimary,
             focusedBorderColor = p.accent,
-            unfocusedBorderColor = p.border.copy(alpha = 0.7f),
+            unfocusedBorderColor = interactiveBorderColor(p),
             cursorColor = p.accent,
         ),
     )

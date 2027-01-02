@@ -1,6 +1,6 @@
 Libraries built into RC Player, by licence.
 
-== Apache License 2.0 (185)
+== Apache License 2.0 (186)
 androidx.activity:activity:1.10.1
 androidx.activity:activity-compose:1.10.1
 androidx.activity:activity-ktx:1.10.1
@@ -97,6 +97,7 @@ androidx.media3:media3-datasource:1.11.2
 androidx.media3:media3-decoder:1.11.2
 androidx.media3:media3-effect:1.11.2
 androidx.media3:media3-exoplayer:1.11.2
+androidx.media3:media3-exoplayer-hls:1.11.2
 androidx.media3:media3-extractor:1.11.2
 androidx.media3:media3-session:1.11.2
 androidx.media3:media3-ui:1.11.2
@@ -195,7 +196,8 @@ com.rapid7.client:dcerpc:0.12.13
 == Bouncy Castle Licence (MIT style) (1)
 org.bouncycastle:bcprov-jdk18on:1.85
 
-== GNU GPL 3.0 (1)
+== GNU GPL 3.0 (2)
+com.github.albfernandez:juniversalchardet:2.5.2 (also offered under MPL 1.1 or LGPL 3.0; used here under GPL 3.0)
 org.jellyfin.media3:media3-ffmpeg-decoder:1.9.0+1
 
 == MIT (3)

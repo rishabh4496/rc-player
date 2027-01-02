@@ -1,4 +1,4 @@
-﻿package com.rcplayer.app.ui.network
+package com.rcplayer.app.ui.network
 
 import com.rcplayer.app.core.contracts.*
 import com.rcplayer.app.core.model.*
@@ -52,6 +52,16 @@ class NetworkHubViewModelTest {
         vm.navigateToBreadcrumb(0)
         assertEquals("", state.currentPath)
         assertEquals(1, services.calls.size)
+    }
+
+    @Test fun previewItemsAreLimitedToVideoEntriesFromTheRequestedTab() = runBlocking {
+        vm.selectProfile(profile.copy(protocol = NetworkProtocol.PLEX))
+        val tabId = state.activeTabId
+
+        assertNotNull(vm.previewItem(tabId, first))
+        assertNotNull(vm.previewItem(tabId, NetworkEntry("movie", "Movie without extension", "movie-id", false, durationMs = 30_000L)))
+        assertNull(vm.previewItem(tabId, NetworkEntry("image", "cover.jpg", "cover.jpg", false)))
+        assertNull(vm.previewItem(null, first))
     }
 
     @Test fun emptyCacheHitAndLateResponseCannotReplaceSelectedHost() = runBlocking {
@@ -183,7 +193,7 @@ class NetworkHubViewModelTest {
         assertEquals(listOf(nasMovie), state.entries)
     }
 
-    @Test fun presentationPreferencesStayWithTheirNetworkTabWithoutRefreshing() = runBlocking {
+    @Test fun sortPreferencesAreSharedWhileOtherPresentationStaysWithNetworkTabWithoutRefreshing() = runBlocking {
         services.put("nas", "", listOf(folder, first))
         services.put("laptop", "", emptyList())
         val laptop = NetworkHostProfile("laptop", "Laptop", NetworkProtocol.SMB, "192.168.1.20", shareName = "Share")
@@ -198,7 +208,10 @@ class NetworkHubViewModelTest {
         )
         vm.setPresentation(nasPresentation)
         vm.openProfileInNewTab(laptop)
-        assertEquals(BrowserPresentation(), state.presentation)
+        assertEquals(
+            BrowserPresentation(sortField = BrowserSortField.SIZE, sortOrder = BrowserSortOrder.DESCENDING),
+            state.presentation,
+        )
 
         vm.switchTab(nasTabId)
         assertEquals(nasPresentation, state.presentation)
@@ -327,6 +340,46 @@ class NetworkHubViewModelTest {
         assertEquals("mac:AA:BB:CC:DD:EE:FF", merged.deviceFingerprint)
         assertEquals(listOf(folder), services.get("primary", "")?.entries)
         assertNull(services.get("dup", ""))
+    }
+
+    @Test fun manualMergeMovesPinnedFoldersToKeptHost() = runBlocking {
+        val primary = NetworkHostProfile(
+            id = "primary",
+            displayName = "Desktop",
+            protocol = NetworkProtocol.SMB,
+            host = "192.168.1.14",
+            port = 445,
+            shareName = "Movies",
+            knownHosts = listOf("192.168.1.14"),
+        )
+        val duplicate = NetworkHostProfile(
+            id = "dup",
+            displayName = "Desktop (Wi-Fi)",
+            protocol = NetworkProtocol.SMB,
+            host = "192.168.1.27",
+            port = 445,
+            shareName = "Movies",
+            knownHosts = listOf("192.168.1.27"),
+        )
+        services.saveProfile(primary)
+        services.saveProfile(duplicate)
+        services.saveFavoriteFolder(
+            FavoriteFolderBookmark(
+                id = "dup:Films",
+                hostId = "dup",
+                hostDisplayName = "Desktop (Wi-Fi)",
+                folderName = "Films",
+                fullPath = "Films",
+            ),
+        )
+
+        vm.mergeSavedProfiles("primary", "dup")
+
+        val pin = services.favoriteFoldersFlow.value.single()
+        assertEquals("primary:Films", pin.id)
+        assertEquals("primary", pin.hostId)
+        assertEquals("Desktop", pin.hostDisplayName)
+        assertEquals("Films", pin.fullPath)
     }
 
     @Test fun toggleFavoriteHostPersistsAndUpdatesOpenTabsImmediately() = runBlocking {
@@ -477,6 +530,163 @@ class NetworkHubViewModelTest {
         assertTrue(state.isFromCache)
     }
 
+    @Test fun probeAndSwitchActiveIpReportsNoticeWithoutOpenTab() = runBlocking {
+        val multiIpProfile = NetworkHostProfile(
+            id = "multi",
+            displayName = "Studio PC",
+            protocol = NetworkProtocol.SMB,
+            host = "192.168.1.14",
+            port = 445,
+            shareName = "Media",
+            knownHosts = listOf("192.168.1.14", "192.168.1.27"),
+            lastActiveHost = "192.168.1.14",
+        )
+        val probeServices = Services().apply {
+            resolvedIp = "192.168.1.27"
+            saveProfile(multiIpProfile)
+        }
+        val probeVm = NetworkHubViewModel(
+            probeServices, probeServices, probeServices, probeServices, probeServices,
+            { emptyList() }, playlist, scope, Dispatchers.Unconfined, endpointResolver = probeServices,
+        )
+
+        probeVm.probeAndSwitchActiveIp("multi")
+
+        assertTrue(probeVm.uiState.value.tabs.isEmpty())
+        assertEquals("Switched to active IP 192.168.1.27", probeVm.uiState.value.hostStatusNotices["multi"])
+        assertEquals("192.168.1.27", probeVm.uiState.value.savedProfiles.single().host)
+
+        probeVm.dismissHostStatusNotice("multi")
+        assertNull(probeVm.uiState.value.hostStatusNotices["multi"])
+    }
+
+    @Test fun toggleFavoriteHostUpdatesSavedProfilesOptimisticallyAndRevertsOnError() = runBlocking {
+        services.saveProfile(profile)
+        services.failFavoriteOps = IllegalStateException("Disk full")
+
+        vm.toggleFavoriteHost("nas")
+
+        assertFalse(state.savedProfiles.single().isFavorite)
+        assertTrue(state.errorMessage.orEmpty().contains("Disk full"))
+
+        vm.dismissError()
+        assertNull(state.errorMessage)
+    }
+
+    @Test fun dismissErrorClearsActiveTabErrorMessage() = runBlocking {
+        services.result = Result.failure(IllegalStateException("Offline"))
+        vm.selectProfile(profile)
+        assertNotNull(state.errorMessage)
+        assertNotNull(state.tabs.single().errorMessage)
+
+        vm.dismissError()
+
+        assertNull(state.errorMessage)
+        assertNull(state.tabs.single().errorMessage)
+    }
+
+    @Test fun dlnaFailoverAndProbeRewriteControlUrlHost() = runBlocking {
+        val dlna = NetworkHostProfile(
+            id = "dlna-1",
+            displayName = "TV Box",
+            protocol = NetworkProtocol.DLNA,
+            host = "192.168.1.14",
+            port = 8200,
+            controlUrl = "http://192.168.1.14:8200/ctl?id=1",
+            knownHosts = listOf("192.168.1.14", "192.168.1.27"),
+            lastActiveHost = "192.168.1.14",
+        )
+        val failoverServices = Services().apply {
+            resultsByHost["192.168.1.14"] = Result.failure(IllegalStateException("Host unreachable"))
+            resultsByHost["192.168.1.27"] = Result.success(listOf(first))
+            resolvedIp = "192.168.1.27"
+            saveProfile(dlna)
+        }
+        val failoverVm = NetworkHubViewModel(
+            failoverServices, failoverServices, failoverServices, failoverServices, failoverServices,
+            { emptyList() }, playlist, scope, Dispatchers.Unconfined, endpointResolver = failoverServices,
+        )
+
+        failoverVm.selectProfile(dlna)
+        assertEquals("http://192.168.1.27:8200/ctl?id=1", failoverVm.uiState.value.activeProfile?.controlUrl)
+
+        failoverServices.resolvedIp = "192.168.1.40"
+        failoverVm.probeAndSwitchActiveIp("dlna-1")
+        assertEquals("http://192.168.1.40:8200/ctl?id=1", failoverVm.uiState.value.savedProfiles.single().controlUrl)
+    }
+
+    @Test fun openFavoriteFolderReconstructsPathBreadcrumbsForNonDlna() = runBlocking {
+        val smb = NetworkHostProfile("smb-1", "PC", NetworkProtocol.SMB, "pc.local", shareName = "Media")
+        services.saveProfile(smb)
+        services.put("smb-1", "Movies/2026/Action", listOf(first))
+        services.put("smb-1", "Movies/2026", emptyList())
+        val bookmark = FavoriteFolderBookmark(
+            id = "smb-1:Movies/2026/Action",
+            hostId = "smb-1",
+            hostDisplayName = "PC",
+            folderName = "Action",
+            fullPath = "Movies/2026/Action",
+        )
+
+        vm.openFavoriteFolder(bookmark)
+        assertEquals(listOf("PC", "Movies", "2026", "Action"), state.breadcrumbs)
+        vm.navigateUp()
+        assertEquals("Movies/2026", state.currentPath)
+    }
+
+    @Test fun closingLastTabKeepsNetworkSortAndIgnoresLibrarySort() = runBlocking {
+        val settings = com.rcplayer.app.ui.library.TestSettings()
+        val hub = NetworkHubViewModel(
+            services, services, services, services, services,
+            { emptyList() }, playlist, scope, Dispatchers.Unconfined,
+            settingsStore = settings,
+        )
+        services.put("nas", "", listOf(first, second))
+        hub.selectProfile(profile)
+        val tabId = hub.uiState.value.activeTabId!!
+        hub.setPresentation(BrowserPresentation(BrowserSortField.SIZE, BrowserSortOrder.DESCENDING))
+        assertEquals(BrowserSortField.SIZE, settings.settingsFlow.value.networkSortField)
+        assertNull(settings.settingsFlow.value.librarySortField)
+
+        settings.setLibrarySorting(BrowserSortField.DATE_ADDED, BrowserSortOrder.ASCENDING)
+        assertEquals(BrowserSortField.SIZE, hub.uiState.value.presentation.sortField)
+        assertEquals(BrowserSortOrder.DESCENDING, hub.uiState.value.presentation.sortOrder)
+
+        hub.closeTab(tabId)
+        assertTrue(hub.uiState.value.tabs.isEmpty())
+        assertEquals(BrowserSortField.SIZE, hub.uiState.value.presentation.sortField)
+        assertEquals(BrowserSortOrder.DESCENDING, hub.uiState.value.presentation.sortOrder)
+
+        hub.selectProfile(profile)
+        assertEquals(BrowserSortField.SIZE, hub.uiState.value.presentation.sortField)
+        assertEquals(BrowserSortOrder.DESCENDING, hub.uiState.value.presentation.sortOrder)
+    }
+
+    @Test fun getThumbnailSkipsRemoteItemsOnMeteredNetwork() = runBlocking {
+        var calls = 0
+        val thumbnails = object : ThumbnailProvider {
+            override suspend fun getThumbnail(item: VideoItem): ByteArray? {
+                calls++
+                return byteArrayOf(1, 2, 3)
+            }
+            override suspend fun getScrubFrame(item: VideoItem, positionMs: Long): ByteArray? = null
+            override fun clear() = Unit
+        }
+        val meteredVm = NetworkHubViewModel(
+            services, services, services, services, services,
+            { emptyList() }, playlist, scope, Dispatchers.Unconfined,
+            thumbnailProvider = thumbnails,
+            isMeteredNetwork = { true },
+        )
+
+        val remote = VideoItem("r", "r.mp4", "rchttp://nas/r.mp4", MediaSourceType.NETWORK)
+        val local = VideoItem("l", "l.mp4", "file:///l.mp4", MediaSourceType.LOCAL)
+        assertNull(meteredVm.getThumbnail(remote))
+        assertEquals(0, calls)
+        assertNotNull(meteredVm.getThumbnail(local))
+        assertEquals(1, calls)
+    }
+
     private class Services : NetworkProfileStore, NetworkDirectoryCache, NetworkBrowserRepository,
         NetworkDiscoveryService, LocalShareServer, HostEndpointResolver {
         override val profilesFlow = MutableStateFlow(emptyList<NetworkHostProfile>())
@@ -487,6 +697,8 @@ class NetworkHubViewModelTest {
         }
         override suspend fun deleteProfile(profileId: String) {
             profilesFlow.value = profilesFlow.value.filterNot { it.id == profileId }
+            // Like the real store, a deleted host takes its pinned folders with it.
+            favoriteFoldersFlow.value = favoriteFoldersFlow.value.filterNot { it.hostId == profileId }
         }
         override suspend fun toggleFavoriteHost(profileId: String) {
             failFavoriteOps?.let { throw it }

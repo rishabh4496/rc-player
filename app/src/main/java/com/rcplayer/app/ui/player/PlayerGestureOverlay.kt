@@ -76,6 +76,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
+import java.util.Locale
 
 private enum class GestureMode {
     PENDING_DOWN,
@@ -310,8 +311,9 @@ fun PlayerGestureOverlay(
                                 mode = GestureMode.LONG_PRESS_SPEED
                                 speedBoostActive = true
                                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                currentOnSpeedBoostStart(gestureSettings.longPressSpeed.coerceIn(1f, 4f))
-                                readout = HudReadout(HudKind.SPEED, "${gestureSettings.longPressSpeed.coerceIn(1f, 4f)}\u00D7 SPEED")
+                                val boostSpeed = gestureSettings.longPressSpeed.coerceIn(1f, 4f)
+                                currentOnSpeedBoostStart(boostSpeed)
+                                readout = HudReadout(HudKind.SPEED, formatSpeedBoostLabel(boostSpeed))
                                 showHud()
                             }
                             continue
@@ -354,7 +356,7 @@ fun PlayerGestureOverlay(
                                 currentOnSpeedBoostEnd()
                                 speedBoostActive = false
                             }
-                            if (gestureSettings.pinchZoomEnabled) {
+                            if (shouldAllowPinchZoom(effectiveGestures, gestureSettings.pinchZoomEnabled)) {
                                 mode = GestureMode.PINCH_ZOOM_PAN
                                 val first = pressed[0].position
                                 val second = pressed[1].position
@@ -721,14 +723,26 @@ private fun Context.findWindow(): Window? = when (this) {
 private fun fineScrubFraction(dy: Float, minSweepPx: Float): Float =
     (-dy / minSweepPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
 
-private fun formatSeekReadout(startMs: Long, targetMs: Long, fineScrubFraction: Float = 0f): String {
+internal fun shouldAllowPinchZoom(effectiveGestures: Boolean, pinchZoomEnabled: Boolean): Boolean =
+    effectiveGestures && pinchZoomEnabled
+
+internal fun formatSeekReadout(startMs: Long, targetMs: Long, fineScrubFraction: Float = 0f): String {
+    // One width for both numbers, so the readout does not change shape between them.
+    val withHours = maxOf(startMs, targetMs) >= 3_600_000L
     fun format(value: Long): String {
-        val seconds = (value.coerceAtLeast(0L) / 1_000L)
-        return "%02d:%02d".format(seconds / 60L, seconds % 60L)
+        val totalSeconds = value.coerceAtLeast(0L) / 1_000L
+        val hours = totalSeconds / 3_600L
+        val minutes = (totalSeconds % 3_600L) / 60L
+        val seconds = totalSeconds % 60L
+        return if (withHours) {
+            String.format(Locale.ROOT, "%02d:%02d:%02d", hours, minutes, seconds)
+        } else {
+            String.format(Locale.ROOT, "%02d:%02d", minutes, seconds)
+        }
     }
     val delta = targetMs - startMs
     val sign = if (delta < 0) "-" else "+"
-    val deltaSeconds = abs(delta / 1_000L)
+    val formattedDelta = format(abs(delta))
     val precisionLabel = if (fineScrubFraction >= 0.5f) " · FINE" else ""
-    return "${format(targetMs)} ($sign%02d:%02d)$precisionLabel".format(deltaSeconds / 60L, deltaSeconds % 60L)
+    return "${format(targetMs)} ($sign$formattedDelta)$precisionLabel"
 }

@@ -128,8 +128,13 @@ object PlayerGestureMath {
     /** Maps a real stream volume and boost value back into the combined fader range. */
     fun volumeBoostFraction(volume: Int, maxStreamVolume: Int, audioBoostDb: Int, volumeBoostEnabled: Boolean): Float {
         if (!volumeBoostEnabled) return if (maxStreamVolume <= 0) 0f else (volume.toFloat() / maxStreamVolume).coerceIn(0f, 1f)
-        return if (audioBoostDb > 0) 1f + audioBoostDb.coerceIn(0, 15) / 15f
-        else if (maxStreamVolume <= 0) 0f else (volume.toFloat() / maxStreamVolume).coerceIn(0f, 1f)
+        // Boost sits above full device volume. With the volume lower than that, the fader starts at the
+        // real volume: starting in the boost range made the first downward swipe jump to maximum.
+        return when {
+            maxStreamVolume <= 0 -> 0f
+            audioBoostDb > 0 && volume >= maxStreamVolume -> 1f + audioBoostDb.coerceIn(0, 15) / 15f
+            else -> (volume.toFloat() / maxStreamVolume).coerceIn(0f, 1f)
+        }
     }
 
     fun pinchZoomScale(startScale: Float, distanceRatio: Float, snapThreshold: Float = 0.04f): Float {

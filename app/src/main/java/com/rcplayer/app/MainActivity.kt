@@ -9,6 +9,7 @@ import android.content.IntentFilter
 import android.net.Uri
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.provider.Settings
 import android.widget.Toast
 import android.content.Intent
 import android.content.pm.ActivityInfo
@@ -49,6 +50,7 @@ import com.rcplayer.app.platform.PipParamsState
 import com.rcplayer.app.platform.PipPlayOperation
 import com.rcplayer.app.platform.PipPlaybackCommand
 import com.rcplayer.app.platform.PipVisibilityContext
+import com.rcplayer.app.platform.PlayerOrientationRequest
 import com.rcplayer.app.platform.RcShortcutsManager
 import com.rcplayer.app.platform.ScreenMode
 import com.rcplayer.app.platform.buildPipPlayPauseRemoteAction
@@ -57,11 +59,13 @@ import com.rcplayer.app.platform.isM3uPlaylistLink
 import com.rcplayer.app.platform.loadM3uPlaylist
 import com.rcplayer.app.platform.parsePipPlaybackCommand
 import com.rcplayer.app.platform.pipAspectRatio
+import com.rcplayer.app.platform.playerOrientationRequest
 import com.rcplayer.app.platform.refreshModeFor
 import com.rcplayer.app.platform.resolvePipCommandExecution
 import com.rcplayer.app.platform.resolvePipPlayOperation
 import com.rcplayer.app.platform.shouldPauseOnPictureHidden
 import com.rcplayer.app.platform.shouldShowPipPauseAction
+import com.rcplayer.app.player.inferSubtitleMimeType
 import com.rcplayer.app.player.RcMediaSessionService
 import com.rcplayer.app.ui.navigation.RcNavHost
 import com.rcplayer.app.ui.theme.RcPlayerTheme
@@ -117,22 +121,74 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** Opening a document picker stops this activity, which pauses playback. */
+    private var resumeAfterSubtitlePicker = false
+
+    private fun rememberPlaybackForSubtitlePicker() {
+        resumeAfterSubtitlePicker = container.playbackEngine.exoPlayer.playWhenReady
+    }
+
+    private fun resumeAfterSubtitlePicker() {
+        if (!resumeAfterSubtitlePicker) return
+        resumeAfterSubtitlePicker = false
+        val engine = container.playbackEngine
+        // playPause() on a finished video starts it over, so leave one that ended where it is.
+        if (!engine.exoPlayer.playWhenReady && engine.exoPlayer.playbackState != Player.STATE_ENDED) {
+            engine.playPause()
+        }
+    }
+
     private val pickSubtitleLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument(),
     ) { uri ->
+        resumeAfterSubtitlePicker()
         if (uri != null) {
             runCatching {
                 contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            container.playerViewModel.loadExternalSubtitle(uri.toString())
+            val mimeType = resolveSubtitleMimeType(uri)
+            container.playerViewModel.loadExternalSubtitle(uri.toString(), mimeType)
         }
     }
+
+    private val pickLocalSubtitleFolderLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocumentTree(),
+    ) { uri ->
+        resumeAfterSubtitlePicker()
+        if (uri != null) {
+            lifecycleScope.launch {
+                val item = container.playbackEngine.stateFlow.value.currentItem ?: return@launch
+                val subtitleUri = container.mediaLibraryRepository.grantLocalSubtitleFolder(uri, item)
+                if (subtitleUri != null) {
+                    val mimeType = resolveSubtitleMimeType(Uri.parse(subtitleUri))
+                    container.playerViewModel.loadExternalSubtitle(subtitleUri, mimeType)
+                } else {
+                    Toast.makeText(this@MainActivity, "Folder access saved. No matching sidecar was found next to this video.", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    private fun resolveSubtitleMimeType(uri: Uri): String {
+        val displayName = runCatching {
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { cursor ->
+                    val column = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (column >= 0 && cursor.moveToFirst()) cursor.getString(column) else null
+                }
+        }.getOrNull()
+        val contentMimeType = runCatching { contentResolver.getType(uri) }.getOrNull()
+        return inferSubtitleMimeType(displayName ?: uri.toString(), contentMimeType)
+    }
+
+    private var mediaPermissionDeferred = false
 
     private val runtimePermissionsLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) { results ->
         val mediaGranted = results[Manifest.permission.READ_MEDIA_VIDEO] == true ||
-            results[Manifest.permission.READ_EXTERNAL_STORAGE] == true
+            results[Manifest.permission.READ_EXTERNAL_STORAGE] == true ||
+            hasSelectedVideoAccess()
         if (mediaGranted) {
             container.libraryViewModel.refresh()
         }
@@ -149,12 +205,15 @@ class MainActivity : ComponentActivity() {
                 layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
         }
-        captureShortcutIntent(intent)
         // A recreated activity, or one reopened from Recents, carries the same intent again.
         if (savedInstanceState == null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) {
+            captureShortcutIntent(intent)
             captureViewIntent(intent)
         }
-        requestMediaReadPermissionIfNeeded()
+        // A video opened from another app plays first; the library asks for access once the player closes.
+        if (savedInstanceState == null) {
+            if (intent.data == null) requestMediaReadPermissionIfNeeded() else mediaPermissionDeferred = true
+        }
         registerPipControls()
 
         setContent {
@@ -183,11 +242,16 @@ class MainActivity : ComponentActivity() {
                     tmdbLibraryService = container.tmdbLibraryService,
                     exoPlayer = container.playbackEngine.exoPlayer,
                     onPickLocalFiles = { pickVideosLauncher.launch(arrayOf("video/*")) },
+                    onRequestMediaPermission = ::requestMediaReadPermissionIfNeeded,
+                    onOpenAppSettings = ::openAppSettings,
                     onOpenLink = { link -> openExternalVideo(Uri.parse(link)) },
                     openPlayerRequest = openPlayerRequest,
                     onPlayerRequestConsumed = { openPlayerRequest = false },
                     onStartPlayback = { container.startPlaybackFromQueue() },
-                    onStopPlayback = { container.stopPlayback() },
+                    onStopPlayback = {
+                        container.stopPlayback()
+                        requestDeferredMediaPermission()
+                    },
                     onRequestToggleOrientation = { toggleOrientationManually() },
                     onPlayerVisibilityChanged = { visible -> playerVisibleState = visible },
                     initialShortcutTarget = shortcutTargetState,
@@ -198,7 +262,12 @@ class MainActivity : ComponentActivity() {
                     },
                     onEnterPip = if (supportsPictureInPicture) ::enterPipMode else null,
                     onPickExternalSubtitle = {
-                        pickSubtitleLauncher.launch(arrayOf("application/x-subrip", "text/vtt", "text/*", "*/*"))
+                        rememberPlaybackForSubtitlePicker()
+                        pickSubtitleLauncher.launch(arrayOf("application/x-subrip", "text/vtt", "application/pgs", "application/x-pgs", "text/*", "*/*"))
+                    },
+                    onPickLocalSubtitleFolder = {
+                        rememberPlaybackForSubtitlePicker()
+                        pickLocalSubtitleFolderLauncher.launch(null)
                     },
                 )
             }
@@ -209,19 +278,31 @@ class MainActivity : ComponentActivity() {
     @SuppressLint("RestrictedApi") // lint false positive on Activity.dispatchKeyEvent
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (!playerVisibleState) return super.dispatchKeyEvent(event)
+        val vm = container.playerViewModel
         val engine = container.playbackEngine
-        val playing = engine.stateFlow.value.isPlaying
+        val isCasting = vm.castState.value.isCasting
+        val player = engine.exoPlayer
+        val active = if (isCasting) {
+            vm.castState.value.isPlaying
+        } else {
+            shouldShowPipPauseAction(
+                playbackState = player.playbackState,
+                playWhenReady = player.playWhenReady,
+                playbackSuppressionReason = player.playbackSuppressionReason,
+                hasError = player.playerError != null,
+            )
+        }
         val action: () -> Unit = when (event.keyCode) {
-            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_HEADSETHOOK -> engine::playPause
-            KeyEvent.KEYCODE_MEDIA_PLAY -> { { if (!playing) engine.playPause() } }
-            KeyEvent.KEYCODE_MEDIA_PAUSE -> { { if (playing) engine.playPause() } }
-            KeyEvent.KEYCODE_MEDIA_REWIND -> { { engine.seekBy(-10_000) } }
-            KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> { { engine.seekBy(10_000) } }
-            KeyEvent.KEYCODE_MEDIA_PREVIOUS -> { { engine.previous() } }
-            KeyEvent.KEYCODE_MEDIA_NEXT -> { { engine.next() } }
+            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_HEADSETHOOK -> vm::togglePlayPause
+            KeyEvent.KEYCODE_MEDIA_PLAY -> { { if (!active) vm.togglePlayPause() } }
+            KeyEvent.KEYCODE_MEDIA_PAUSE -> { { if (active) vm.togglePlayPause() } }
+            KeyEvent.KEYCODE_MEDIA_REWIND -> { { vm.seekBy(-10_000) } }
+            KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> { { vm.seekBy(10_000) } }
+            KeyEvent.KEYCODE_MEDIA_PREVIOUS -> vm::playPrevious
+            KeyEvent.KEYCODE_MEDIA_NEXT -> vm::playNext
             else -> return super.dispatchKeyEvent(event)
         }
-        if (event.action == KeyEvent.ACTION_UP) action()
+        if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) action()
         return true
     }
 
@@ -299,7 +380,8 @@ class MainActivity : ComponentActivity() {
             container.playbackEngine.stateFlow.map { it.mediaStats.frameRate }.distinctUntilChanged()
         }
         val fps by fpsFlow.collectAsStateWithLifecycle(initialValue = 0f)
-        LaunchedEffect(active, fps) {
+        val displayId = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) display?.displayId else null
+        LaunchedEffect(active, fps, displayId) {
             val modeId = if (active) preferredModeId(fps) else 0
             if (window.attributes.preferredDisplayModeId != modeId) {
                 window.attributes = window.attributes.apply { preferredDisplayModeId = modeId }
@@ -326,7 +408,8 @@ class MainActivity : ComponentActivity() {
         if (!isChangingConfigurations) container.playbackEngine.setHostVisible(false)
         // A floating window on a lit screen is still being watched. Behind a dark screen it is not.
         val screenOn = getSystemService(PowerManager::class.java).isInteractive
-        if (!isInPictureInPictureMode || !screenOn) onPictureHidden()
+        // A recreated activity (theme, density or window change) is still on screen.
+        if (!isChangingConfigurations && (!isInPictureInPictureMode || !screenOn)) onPictureHidden()
     }
 
     override fun onDestroy() {
@@ -348,9 +431,18 @@ class MainActivity : ComponentActivity() {
     private fun onPictureHidden() {
         val engine = container.playbackEngine
         val state = engine.stateFlow.value
-        if (backgroundAudioAllowed && (state.isPlaying || engine.exoPlayer.playWhenReady)) {
-            engine.setBackgrounded(true)
+        // While casting, the service carries the TV's lock-screen and notification controls.
+        val cast = container.playerViewModel.castState.value
+        if (cast.isCasting || cast.isConnecting) {
+            if (engine.exoPlayer.playWhenReady) engine.pause()
             RcMediaSessionService.ensureRunning(this)
+            return
+        }
+        if (backgroundAudioAllowed && state.currentItem != null) {
+            engine.setBackgrounded(true)
+            if (state.isPlaying || engine.exoPlayer.playWhenReady) {
+                RcMediaSessionService.ensureRunning(this)
+            }
         } else if (shouldPauseOnPictureHidden(
                 backgroundAudioEnabled = false,
                 isPlaying = state.isPlaying,
@@ -375,6 +467,13 @@ class MainActivity : ComponentActivity() {
         shortcutHostIdState = intent.getStringExtra(RcShortcutsManager.EXTRA_HOST_ID)
     }
 
+    /** Asks for media access that was put off so a video opened from another app could play first. */
+    private fun requestDeferredMediaPermission() {
+        if (!mediaPermissionDeferred) return
+        mediaPermissionDeferred = false
+        requestMediaReadPermissionIfNeeded()
+    }
+
     private fun captureViewIntent(intent: Intent) {
         if (intent.action == Intent.ACTION_VIEW) intent.data?.let(::openExternalVideo)
     }
@@ -390,14 +489,17 @@ class MainActivity : ComponentActivity() {
             val video = withContext(Dispatchers.IO) {
                 // A playlist file from another app would play as one broken video, so refuse it here.
                 if (displayName(uri).endsWith(".m3u", ignoreCase = true)) return@withContext null
+                // A malformed file link from another app has no canonical path; that must not crash.
                 val path = uri.path?.let {
-                    if (uri.scheme == ContentResolver.SCHEME_FILE) File(it).canonicalPath else it
+                    if (uri.scheme.equals(ContentResolver.SCHEME_FILE, ignoreCase = true)) {
+                        runCatching { File(it).canonicalPath }.getOrNull()
+                    } else it
                 }
                 val privateRoots = listOf(dataDir, createDeviceProtectedStorageContext().dataDir)
                     .map { it.canonicalPath }
                 externalVideoSource(uri.scheme, path, privateRoots)?.let { source ->
                     // Gallery entries stay readable; other grants end unless they can be persisted.
-                    val remember = uri.scheme != ContentResolver.SCHEME_CONTENT ||
+                    val remember = !uri.scheme.equals(ContentResolver.SCHEME_CONTENT, ignoreCase = true) ||
                         uri.authority == MediaStore.AUTHORITY || runCatching {
                         contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     }.isSuccess
@@ -407,6 +509,7 @@ class MainActivity : ComponentActivity() {
             if (requestId != latestExternalOpenRequest) return@launch
             if (video == null) {
                 Toast.makeText(this@MainActivity, "RC Player can't open this video.", Toast.LENGTH_LONG).show()
+                requestDeferredMediaPermission()
                 return@launch
             }
             val (source, title, remember) = video
@@ -421,7 +524,10 @@ class MainActivity : ComponentActivity() {
             val result = withContext(Dispatchers.IO) { loadM3uPlaylist(link) }
             if (requestId != latestExternalOpenRequest) return@launch
             when (result) {
-                is M3uLoadResult.Failed -> Toast.makeText(this@MainActivity, result.message, Toast.LENGTH_LONG).show()
+                is M3uLoadResult.Failed -> {
+                    Toast.makeText(this@MainActivity, result.message, Toast.LENGTH_LONG).show()
+                    requestDeferredMediaPermission()
+                }
                 is M3uLoadResult.Loaded -> {
                     if (result.skipped > 0) {
                         Toast.makeText(
@@ -487,6 +593,17 @@ class MainActivity : ComponentActivity() {
             visibility = visibility,
             isActivityFinishingOrDestroyed = isFinishing || isDestroyed,
         ) ?: return
+        val vm = container.playerViewModel
+        val isCasting = vm.castState.value.isCasting
+        if (isCasting) {
+            val castPlaying = vm.castState.value.isPlaying
+            when (command) {
+                PipPlaybackCommand.PAUSE -> if (castPlaying) vm.toggleCastPlayback()
+                PipPlaybackCommand.PLAY -> if (!castPlaying) vm.toggleCastPlayback()
+            }
+            updatePipParams()
+            return
+        }
         val engine = container.playbackEngine
         when (command) {
             PipPlaybackCommand.PAUSE -> {
@@ -518,19 +635,24 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun currentPipParamsState(): PipParamsState {
+        val cast = container.playerViewModel.castState.value
         val player = container.playbackEngine.exoPlayer
         val stats = container.playbackEngine.stateFlow.value.mediaStats
-        val showPause = shouldShowPipPauseAction(
-            playbackState = player.playbackState,
-            playWhenReady = player.playWhenReady,
-            playbackSuppressionReason = player.playbackSuppressionReason,
-            hasError = player.playerError != null,
-        )
+        val showPause = if (cast.isCasting) {
+            cast.isPlaying
+        } else {
+            shouldShowPipPauseAction(
+                playbackState = player.playbackState,
+                playWhenReady = player.playWhenReady,
+                playbackSuppressionReason = player.playbackSuppressionReason,
+                hasError = player.playerError != null,
+            )
+        }
         return PipParamsState(
             showPause = showPause,
             autoEnter = false,
-            width = stats.width,
-            height = stats.height,
+            width = stats.outputWidth.takeIf { it > 0 } ?: stats.width,
+            height = stats.outputHeight.takeIf { it > 0 } ?: stats.height,
         )
     }
 
@@ -562,12 +684,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun applyOrientationPreference(preference: OrientationPreference, playerVisible: Boolean) {
-        requestedOrientation = when (preference) {
-            OrientationPreference.PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-            OrientationPreference.LANDSCAPE ->
-                if (playerVisible) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-            OrientationPreference.AUTO -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        requestedOrientation = when (playerOrientationRequest(preference, playerVisible)) {
+            PlayerOrientationRequest.PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            PlayerOrientationRequest.LANDSCAPE_SENSOR -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            PlayerOrientationRequest.UNSPECIFIED -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
     }
 
@@ -580,6 +700,16 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun hasSelectedVideoAccess(): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) ==
+            PackageManager.PERMISSION_GRANTED
+
+    // Opens this app's page in system settings, where a refused media permission can be turned back on.
+    private fun openAppSettings() {
+        startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
+    }
+
     private fun requestMediaReadPermissionIfNeeded() {
         val needed = buildList {
             val mediaPermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -587,8 +717,14 @@ class MainActivity : ComponentActivity() {
             } else {
                 Manifest.permission.READ_EXTERNAL_STORAGE
             }
-            if (ContextCompat.checkSelfPermission(this@MainActivity, mediaPermission) != PackageManager.PERMISSION_GRANTED) {
+            if (ContextCompat.checkSelfPermission(this@MainActivity, mediaPermission) != PackageManager.PERMISSION_GRANTED &&
+                !hasSelectedVideoAccess()
+            ) {
                 add(mediaPermission)
+                // Lets Android 14 remember "selected videos only" instead of asking on every start.
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    add(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
+                }
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                 ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED

@@ -39,6 +39,13 @@ class ThumbnailCacheManagerTest {
         assertEquals(2, calls)
     }
 
+    @Test fun changedFileVersionDoesNotReuseTheOldPreview() = runBlocking {
+        val cache = cache()
+        cache.getThumbnail(item)
+        cache.getThumbnail(item.copy(dateModifiedEpochMs = 1L))
+        assertEquals(2, calls)
+    }
+
     @Test fun memoryEvictsLeastRecentlyUsedByByteSize() = runBlocking {
         val cache = cache(disk = 0)
         suspend fun load(id: Int) = cache.getThumbnail(item.copy(id = id.toString()))
@@ -83,12 +90,38 @@ class ThumbnailCacheManagerTest {
     }
 
     @Test fun extractorExceptionsReturnNull() = runBlocking {
+        var attempts = 0
         val broken = object : FrameExtractor {
-            override suspend fun extractThumbnail(item: VideoItem): ByteArray = error("missing")
+            override suspend fun extractThumbnail(item: VideoItem): ByteArray {
+                attempts++
+                error("missing")
+            }
             override suspend fun extractFrameAt(item: VideoItem, positionMs: Long): ByteArray = error("corrupt")
         }
         val cache = ThumbnailCacheManager(folder.root, broken)
         assertNull(cache.getThumbnail(item))
+        assertNull(cache.getThumbnail(item))
         assertNull(cache.getScrubFrame(item, 10))
+        assertEquals(1, attempts)
+    }
+
+    @Test fun failedPosterDoesNotSuppressScrubFrame() = runBlocking {
+        var scrubCalls = 0
+        val extractor = object : FrameExtractor {
+            override suspend fun extractThumbnail(item: VideoItem): ByteArray? = null
+            override suspend fun extractFrameAt(item: VideoItem, positionMs: Long): ByteArray? {
+                scrubCalls++
+                return byteArrayOf(7)
+            }
+        }
+        val cache = ThumbnailCacheManager(folder.root, extractor)
+        assertNull(cache.getThumbnail(item))
+        assertEquals(byteArrayOf(7).toList(), cache.getScrubFrame(item, 1_000)?.toList())
+        assertEquals(1, scrubCalls)
+    }
+
+    @Test fun previewCandidateCheckRejectsDirectoriesAndNonVideoExtensions() {
+        assertTrue(isPreviewableVideoName("movie.MKV"))
+        assertFalse(isPreviewableVideoName("poster.jpg"))
     }
 }

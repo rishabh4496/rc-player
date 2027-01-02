@@ -1,8 +1,13 @@
 package com.rcplayer.app.data.settings
 
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
 import com.rcplayer.app.core.model.HdrModePreference
 import com.rcplayer.app.core.model.DecoderMode
+import com.rcplayer.app.core.model.BrowserSortField
+import com.rcplayer.app.core.model.BrowserSortOrder
 import com.rcplayer.app.core.model.EqPreset
+import com.rcplayer.app.core.model.GestureSensitivity
 import com.rcplayer.app.core.model.OrientationPreference
 import com.rcplayer.app.core.model.PlayerSettings
 import com.rcplayer.app.core.model.RcThemeId
@@ -12,6 +17,8 @@ import com.rcplayer.app.core.model.SubtitleSizePreset
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SettingsStoreImplTest {
@@ -132,6 +139,40 @@ class SettingsStoreImplTest {
         assertEquals(true, reopened.settingsFlow.first().matchRefreshRate)
     }
 
+    @Test fun browserSortingSurvivesReopening() = runTest {
+        store.setBrowserSorting(BrowserSortField.DATE_MODIFIED, BrowserSortOrder.ASCENDING)
+
+        val reopened = SettingsStoreImpl(persistence)
+        assertEquals(BrowserSortField.DATE_MODIFIED, reopened.settingsFlow.first().browserSortField)
+        assertEquals(BrowserSortOrder.ASCENDING, reopened.settingsFlow.first().browserSortOrder)
+    }
+
+    @Test fun libraryAndNetworkSortingAreIndependentAndInheritLegacyDefault() = runTest {
+        store.setBrowserSorting(BrowserSortField.DATE_MODIFIED, BrowserSortOrder.DESCENDING)
+
+        val migrated = SettingsStoreImpl(persistence).settingsFlow.first()
+        assertEquals(BrowserSortField.DATE_MODIFIED, migrated.librarySortField)
+        assertEquals(BrowserSortOrder.DESCENDING, migrated.librarySortOrder)
+        assertEquals(BrowserSortField.DATE_MODIFIED, migrated.networkSortField)
+        assertEquals(BrowserSortOrder.DESCENDING, migrated.networkSortOrder)
+
+        store.setLibrarySorting(BrowserSortField.DURATION, BrowserSortOrder.ASCENDING)
+        val afterLibraryChange = SettingsStoreImpl(persistence).settingsFlow.first()
+        assertEquals(BrowserSortField.DURATION, afterLibraryChange.librarySortField)
+        assertEquals(BrowserSortOrder.ASCENDING, afterLibraryChange.librarySortOrder)
+        assertEquals(BrowserSortField.DATE_MODIFIED, afterLibraryChange.networkSortField)
+        assertEquals(BrowserSortOrder.DESCENDING, afterLibraryChange.networkSortOrder)
+        assertEquals(BrowserSortField.DATE_MODIFIED, afterLibraryChange.browserSortField)
+
+        store.setNetworkSorting(BrowserSortField.SIZE, BrowserSortOrder.ASCENDING)
+        val afterNetworkChange = SettingsStoreImpl(persistence).settingsFlow.first()
+        assertEquals(BrowserSortField.DURATION, afterNetworkChange.librarySortField)
+        assertEquals(BrowserSortOrder.ASCENDING, afterNetworkChange.librarySortOrder)
+        assertEquals(BrowserSortField.SIZE, afterNetworkChange.networkSortField)
+        assertEquals(BrowserSortOrder.ASCENDING, afterNetworkChange.networkSortOrder)
+        assertEquals(BrowserSortField.DATE_MODIFIED, afterNetworkChange.browserSortField)
+    }
+
     @Test fun v050AudioAndHomeSettingsSurviveReopening() = runTest {
         store.setDecoderMode(DecoderMode.SOFTWARE_FFMPEG)
         store.setEqPreset(EqPreset.CUSTOM, listOf(-400, -200, 0, 200, 400))
@@ -155,5 +196,111 @@ class SettingsStoreImplTest {
             ),
             SettingsStoreImpl(persistence).settingsFlow.first(),
         )
+    }
+
+    @Test fun gestureSettingsAndAudioBoostSurviveReopeningAndClampBounds() = runTest {
+        store.setAudioBoostDb(25)
+        store.setGesturesEnabled(false)
+        store.setBrightnessGestureEnabled(false)
+        store.setVolumeGestureEnabled(false)
+        store.setVolumeBoostGestureEnabled(false)
+        store.setSeekGestureEnabled(false)
+        store.setDoubleTapSeekEnabled(false)
+        store.setPinchZoomEnabled(false)
+        store.setLongPressSpeedEnabled(false)
+        store.setDoubleTapSeekSeconds(300)
+        store.setLongPressSpeed(5.5f)
+        store.setSeekSensitivity(GestureSensitivity.HIGH)
+
+        val reopened = SettingsStoreImpl(persistence).settingsFlow.first()
+        assertEquals(
+            PlayerSettings().copy(
+                audioBoostDb = 15,
+                gesturesEnabled = false,
+                brightnessGestureEnabled = false,
+                volumeGestureEnabled = false,
+                volumeBoostGestureEnabled = false,
+                seekGestureEnabled = false,
+                doubleTapSeekEnabled = false,
+                pinchZoomEnabled = false,
+                longPressSpeedEnabled = false,
+                doubleTapSeekSeconds = 120,
+                longPressSpeed = 4.0f,
+                seekSensitivity = GestureSensitivity.HIGH,
+            ),
+            reopened,
+        )
+
+        store.setAudioBoostDb(-3)
+        store.setDoubleTapSeekSeconds(0)
+        store.setLongPressSpeed(0.5f)
+        val clampedLow = SettingsStoreImpl(persistence).settingsFlow.first()
+        assertEquals(0, clampedLow.audioBoostDb)
+        assertEquals(1, clampedLow.doubleTapSeekSeconds)
+        assertEquals(1.0f, clampedLow.longPressSpeed)
+    }
+
+    @Test fun tmdbArtworkReportsDisabledWhenSecretIsMissingAfterRestart() = runTest {
+        persistence.edit { it[booleanPreferencesKey("tmdb_artwork_enabled")] = true }
+        assertEquals(null, store.getTmdbApiKey())
+        assertEquals(false, store.settingsFlow.first().tmdbArtworkEnabled)
+    }
+
+    @Test fun eqPresetWithoutSavedBandListUsesPresetBands() = runTest {
+        persistence.edit { it[stringPreferencesKey("eq_preset")] = EqPreset.BASS.name }
+        val loaded = SettingsStoreImpl(persistence).settingsFlow.first()
+        assertEquals(EqPreset.BASS, loaded.eqPreset)
+        assertEquals(EqPreset.BASS.bandLevelsMb, loaded.eqBandLevelsMb)
+    }
+
+    @Test fun legacyShareStaysVisibleAndPreservesTokenWhenCredentialsCannotBeRead() = runTest {
+        val share = SmbShareConfig("legacy-1", "NAS", "192.168.1.5", "media", "alice", "secret", "WORK", 445)
+        store.saveSmbShare(share)
+        val tokenKey = stringPreferencesKey("token:${share.id}")
+        val originalToken = persistence.data.first()[tokenKey]!!
+
+        val unreadable = object : SettingsPersistence by persistence {
+            override fun credentials(key: String): SmbCredentials? =
+                if (key == originalToken) null else persistence.credentials(key)
+        }
+        val reopened = SettingsStoreImpl(unreadable)
+        val listed = reopened.savedSharesFlow.first().single()
+        assertEquals("legacy-1", listed.id)
+        assertEquals("NAS", listed.displayName)
+        assertEquals("", listed.username)
+        assertEquals("", listed.password)
+        assertEquals(setOf("legacy-1"), reopened.credentialReentryShareIds.value)
+
+        // Metadata-only save with blank credentials must keep originalToken untouched.
+        reopened.saveSmbShare(listed.copy(displayName = "NAS Renamed"))
+        assertEquals(originalToken, persistence.data.first()[tokenKey])
+        assertEquals("secret", persistence.credentials(originalToken)?.password)
+
+        // Providing new credentials replaces the token.
+        reopened.saveSmbShare(listed.copy(username = "alice", password = "updated"))
+        val replacedToken = persistence.data.first()[tokenKey]!!
+        assertEquals("updated", persistence.credentials(replacedToken)?.password)
+        assertNull(persistence.credentials(originalToken))
+    }
+
+    @Test fun throwingCredentialStoreDoesNotCrashSavedSharesFlow() = runTest {
+        val share = SmbShareConfig("legacy-throw", "NAS", "192.168.1.5", "media", "alice", "secret")
+        store.saveSmbShare(share)
+        val throwing = object : SettingsPersistence by persistence {
+            override fun credentials(key: String): SmbCredentials? = error("Keystore unavailable")
+        }
+        val reopened = SettingsStoreImpl(throwing)
+        val listed = reopened.savedSharesFlow.first().single()
+        assertEquals("legacy-throw", listed.id)
+        assertEquals("", listed.password)
+        assertTrue("legacy-throw" in reopened.credentialReentryShareIds.value)
+    }
+
+    @Test fun intentionalGuestShareIsNotFlaggedForCredentialReentry() = runTest {
+        val guest = SmbShareConfig("guest-1", "Public", "192.168.1.9", "public")
+        store.saveSmbShare(guest)
+        val listed = store.savedSharesFlow.first().single()
+        assertEquals("guest-1", listed.id)
+        assertTrue(store.credentialReentryShareIds.value.isEmpty())
     }
 }
