@@ -240,6 +240,13 @@ fun repeatModeToPlayerMode(mode: RepeatMode): Int = when (mode) {
 internal fun clampPlaybackSpeed(speed: Float): Float =
     if (speed.isFinite()) speed.coerceIn(0.25f, 4.0f) else 1.0f
 
+/**
+ * Playing faster means that many more frames to enhance each second. A heavy model has no room for
+ * them: on a Pad 7 even 1.25x dropped a 30 fps video to about 16 fps, because the decoder throws
+ * frames away once the GPU falls behind. The AI and upscale passes wait for normal speed instead.
+ */
+internal fun enhancementPausedForSpeed(speed: Float): Boolean = speed > 1.0f
+
 internal fun reapplyPlaybackSpeed(requestedSpeed: Float, apply: (Float) -> Unit) {
     apply(clampPlaybackSpeed(requestedSpeed))
 }
@@ -586,6 +593,8 @@ class RcPlaybackEngine(
     private var liveStandIn: Pair<AiModelSpec, ParsedMpvShader>? = null
     /** Set after the selected neural model misses realtime; it stays set until another model is chosen. */
     private var standInActive = false
+    /** Read by the GL thread to decide whether enhancement can keep up. */
+    @Volatile
     private var requestedSpeed: Float = 1.0f
     private var videoEffectsPipelineInitialized = false
     private var backgrounded = false
@@ -1536,6 +1545,7 @@ class RcPlaybackEngine(
         requestedSpeed = clampPlaybackSpeed(speed)
         reapplyRequestedSpeed()
         state.update { it.copy(speed = requestedSpeed) }
+        updateEnhancementState(videoFormat != HdrFormat.SDR)
     }
 
     override fun setRepeatMode(mode: RepeatMode) = runOnPlayerThread {
@@ -1995,7 +2005,10 @@ class RcPlaybackEngine(
             comparisonStateProvider = { comparisonRenderState.get() },
             casSharpnessProvider = { sharpnessAmount.get().coerceAtLeast(0.45f) },
             onShaderPassMs = { shaderPassMs.set(it) },
-            bypassProvider = { fastPassthroughActive.get() || playerPanelBypassActive.get() },
+            bypassProvider = {
+                fastPassthroughActive.get() || playerPanelBypassActive.get() ||
+                    enhancementPausedForSpeed(requestedSpeed)
+            },
             totalRamMbProvider = { totalRamMb },
             sourceFpsProvider = { judgedFps },
             onShaderOverloaded = {
@@ -2030,6 +2043,8 @@ class RcPlaybackEngine(
                 activeAiModelId = runningId.takeIf { active },
                 aiStandInName = standIn?.first?.shortName.takeIf { !hdrBlocked },
                 aiStatusBadge = when {
+                    !hdrBlocked && (model != null || standIn != null) &&
+                        enhancementPausedForSpeed(requestedSpeed) -> "AI · PAUSED FOR SPEED"
                     !hdrBlocked && standIn != null -> "AI · LIVE · ${standIn.first.shortName}"
                     !hdrBlocked && model?.runtime == AiModelRuntime.NCNN && aiInferenceSlow -> "AI SLOW"
                     !hdrBlocked && model != null && aiErrorMessage != null -> "AI ERROR"
