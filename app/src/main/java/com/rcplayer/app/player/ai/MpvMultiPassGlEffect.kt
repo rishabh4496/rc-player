@@ -1,7 +1,10 @@
 package com.rcplayer.app.player.ai
 
+import android.os.SystemClock
 import android.content.Context
 import android.opengl.GLES30.*
+import androidx.media3.common.GlObjectsProvider
+import androidx.media3.common.GlTextureInfo
 import androidx.media3.common.VideoFrameProcessingException
 import androidx.media3.common.util.GlUtil
 import androidx.media3.common.util.Size
@@ -29,6 +32,8 @@ class MpvMultiPassGlEffect(
     private val totalRamMbProvider: () -> Long = { 8192L },
     private val sourceFpsProvider: () -> Float = { 0f },
     private val onOverloaded: (() -> Unit)? = null,
+    private val playbackSpeedProvider: () -> Float = { 0f },
+    private val lateFramesProvider: () -> Int = { 0 },
 ) : GlEffect {
     override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram =
         MpvMultiPassShaderProgram(
@@ -43,27 +48,49 @@ class MpvMultiPassGlEffect(
             totalRamMbProvider = totalRamMbProvider,
             sourceFpsProvider = sourceFpsProvider,
             onOverloaded = onOverloaded,
+            playbackSpeedProvider = playbackSpeedProvider,
+            lateFramesProvider = lateFramesProvider,
         )
 }
 
-// Keep a texture live through the draw that last samples it, including in-place named updates.
-internal fun ParsedMpvShader.targetSlots(): List<Int> {
+/**
+ * The texture each pass writes, when [draws] lists which passes are drawn together. A texture stays
+ * live through the draw that last samples it, and every pass of one draw needs its own.
+ */
+internal fun ParsedMpvShader.targetSlots(draws: List<List<MpvShaderPass>> = passes.map(::listOf)): List<Int> {
     val lastRead = mutableMapOf<String, Int>()
-    for (pass in passes) for (name in pass.binds) lastRead[name] = pass.index
-    lastRead[hookTarget.name] = passes.size
+    draws.forEachIndexed { draw, group -> group.forEach { pass -> pass.binds.forEach { lastRead[it] = draw } } }
+    lastRead[hookTarget.name] = draws.size
     val live = mutableMapOf<String, Int>()
     val scales = mutableListOf<Pair<Int, Int>>()
-    return passes.map { pass ->
-        live.keys.removeAll { lastRead.getOrDefault(it, -1) < pass.index }
-        val scale = pass.widthScale to pass.heightScale
-        val slot = scales.indices.firstOrNull { scales[it] == scale && it !in live.values }
-            ?: scales.size.also { scales.add(scale) }
-        live[pass.saveAs] = slot
-        slot
+    return draws.flatMapIndexed { draw, group ->
+        live.keys.removeAll { lastRead.getOrDefault(it, -1) < draw }
+        val written = mutableMapOf<String, Int>()
+        val slots = group.map { pass ->
+            val scale = pass.widthScale to pass.heightScale
+            val slot = scales.indices.firstOrNull {
+                scales[it] == scale && it !in live.values && it !in written.values
+            } ?: scales.size.also { scales.add(scale) }
+            written[pass.saveAs] = slot
+            slot
+        }
+        // Only now: until the draw is over, its passes still read the values these names had.
+        live.putAll(written)
+        slots
     }
 }
 
 private data class GlTexture(val id: Int, val width: Int, val height: Int, val fbo: Int = 0)
+
+/** A planned draw with its linked program and render targets. */
+private class PreparedDraw(
+    val draw: MpvDraw,
+    val program: GlProgramHandle,
+    val targets: List<GlTexture>,
+    val framebuffer: Int,
+) {
+    val attachments = IntArray(targets.size) { GL_COLOR_ATTACHMENT0 + it }
+}
 
 internal fun computeCappedMpvDimensions(
     inputWidth: Int,
@@ -108,6 +135,8 @@ internal class MpvMultiPassShaderProgram(
     private val totalRamMbProvider: () -> Long = { 8192L },
     private val sourceFpsProvider: () -> Float = { 0f },
     private val onOverloaded: (() -> Unit)? = null,
+    private val playbackSpeedProvider: () -> Float = { 0f },
+    private val lateFramesProvider: () -> Int = { 0 },
 ) : BaseGlShaderProgram(useHdr, 1) {
     private val luma = shader.hookTarget == AiHookTarget.LUMA
     private val programs = mutableListOf<GlProgramHandle>()
@@ -124,10 +153,13 @@ internal class MpvMultiPassShaderProgram(
     private lateinit var passthrough: GlProgramHandle
     private var prePass: GlProgramHandle? = null
     private var lumaTarget: GlTexture? = null
-    private var neural = emptyList<GlProgramHandle>()
-    private var destinations = emptyList<GlTexture>()
+    private var network = emptyList<Pair<MpvDraw, GlProgramHandle>>()
+    private var draws = emptyList<PreparedDraw>()
+    private val framebuffers = mutableListOf<Int>()
     private var firstFrameNotified = false
     private val frameRate = SustainedFrameRateMonitor()
+    private val pacer = FramePacer()
+    private var timer: GpuTimer? = null
     private var useHalfFloatTargets = false
 
     private inline fun <T> checked(block: () -> T): T = try {
@@ -158,37 +190,38 @@ internal class MpvMultiPassShaderProgram(
             if (programs.isEmpty()) {
                 createQuad()
                 if (luma) prePass = link(LUMA_PRE)
-                neural = shader.passes.map { pass ->
-                    if (profile.preferMediumpAlu) {
-                        try { link(MpvShaderParser.toMediumpFragmentSource(pass.glEs300FragmentSource)) }
-                        catch (_: Exception) { link(pass.glEs300FragmentSource) }
-                    } else link(pass.glEs300FragmentSource)
-                }
                 blend = link(if (luma) LUMA_BLEND else MAIN_BLEND)
                 passthrough = link(PASSTHROUGH)
+                network = linkNetwork(profile.preferMediumpAlu)
+                if (GpuTimer.EXTENSION in extensions) timer = GpuTimer()
             }
-            val targetSlots = shader.targetSlots()
+            pacer.forgetCosts()
+            fun working(widthScale: Int, heightScale: Int) = AiHardwareOptimizer.computeMpvWorkingDimensions(
+                inputWidth, inputHeight, widthScale, heightScale, shader.passes.size, profile,
+            )
+            // The network reads neighbouring texels, so the luma plane has to be the size it runs at.
+            val (lumaWidth, lumaHeight) = working(1, 1)
+            if (luma) lumaTarget = allocate(lumaWidth, lumaHeight, preferHalfFloat = false)
+            val targetSlots = shader.targetSlots(network.map { it.first.passes })
             val uniqueTargets = targetSlots.distinct().sumOf { slot ->
                 val pass = shader.passes[targetSlots.indexOf(slot)]
-                val dimensions = AiHardwareOptimizer.computeMpvWorkingDimensions(
-                    inputWidth, inputHeight, pass.widthScale, pass.heightScale, shader.passes.size, profile,
-                )
+                val dimensions = working(pass.widthScale, pass.heightScale)
                 dimensions.first.toLong() * dimensions.second * 8L
             }
-            val lumaBytes = if (luma) inputWidth.toLong() * inputHeight * 8L else 0L
+            val lumaBytes = if (luma) lumaWidth.toLong() * lumaHeight * 8L else 0L
             require(uniqueTargets + lumaBytes <= MpvShaderParser.MAX_INTERMEDIATE_TARGET_BYTES) {
                 "GPU shader intermediates exceed the ${MpvShaderParser.MAX_INTERMEDIATE_TARGET_BYTES / (1024 * 1024)} MiB allocation limit"
             }
-            if (luma) lumaTarget = allocate(inputWidth, inputHeight, preferHalfFloat = false)
             val pool = mutableMapOf<Int, GlTexture>()
-            destinations = targetSlots.mapIndexed { index, slot ->
-                val pass = shader.passes[index]
-                pool.getOrPut(slot) {
-                    val dimensions = AiHardwareOptimizer.computeMpvWorkingDimensions(
-                        inputWidth, inputHeight, pass.widthScale, pass.heightScale, shader.passes.size, profile,
-                    )
-                    allocate(dimensions.first, dimensions.second)
+            draws = network.map { (draw, program) ->
+                val targets = draw.passes.map { pass ->
+                    pool.getOrPut(targetSlots[pass.index]) {
+                        val dimensions = working(pass.widthScale, pass.heightScale)
+                        allocate(dimensions.first, dimensions.second)
+                    }
                 }
+                val framebuffer = if (targets.size == 1) targets[0].fbo else sharedFramebuffer(targets)
+                PreparedDraw(draw, program, targets, framebuffer)
             }
             GlUtil.checkGlError()
             output
@@ -219,6 +252,7 @@ internal class MpvMultiPassShaderProgram(
                     GlUtil.checkGlError()
                     return@checked
                 }
+                timer?.begin()
                 textures.clear()
                 textures["MAIN"] = original
                 prePass?.let { program ->
@@ -226,19 +260,23 @@ internal class MpvMultiPassShaderProgram(
                     draw(program, target) { bind("uOrig", 0, original) }
                     textures["LUMA"] = target
                 }
-                for (pass in shader.passes) {
-                    val target = destinations[pass.index]
-                    if (pass.binds.size > maxUsedUnits) maxUsedUnits = pass.binds.size
+                for (prepared in draws) {
+                    val binds = prepared.draw.binds
+                    if (binds.size > maxUsedUnits) maxUsedUnits = binds.size
                     // Unbind texture units before switching FBO target to avoid driver feedback warnings.
                     unbindTextureUnits(maxUsedUnits)
-                    draw(neural[pass.index], target) {
-                        pass.binds.forEachIndexed { unit, name ->
-                            val source = checkNotNull(textures[name]) { "Missing $name in pass ${pass.index}" }
-                            check(source.id != target.id) { "Texture feedback in ${pass.description}" }
-                            bind("u_$name", unit, source, dimensions = true)
-                        }
+                    glBindFramebuffer(GL_FRAMEBUFFER, prepared.framebuffer)
+                    // Every pixel is about to be overwritten, so a tiled GPU need not load the old ones.
+                    glInvalidateFramebuffer(GL_FRAMEBUFFER, prepared.attachments.size, prepared.attachments, 0)
+                    glViewport(0, 0, prepared.targets[0].width, prepared.targets[0].height)
+                    glUseProgram(prepared.program.id)
+                    binds.forEachIndexed { unit, name ->
+                        val source = checkNotNull(textures[name]) { "Missing texture $name" }
+                        check(prepared.targets.none { it.id == source.id }) { "Texture feedback reading $name" }
+                        prepared.program.bind("u_$name", unit, source, dimensions = true)
                     }
-                    textures[pass.saveAs] = target
+                    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4)
+                    prepared.draw.passes.forEachIndexed { output, pass -> textures[pass.saveAs] = prepared.targets[output] }
                 }
                 unbindTextureUnits(maxUsedUnits)
                 draw(blend, destination) {
@@ -259,6 +297,7 @@ internal class MpvMultiPassShaderProgram(
                 }
                 GlUtil.checkGlError()
             } finally {
+                timer?.end()
                 unbindTextureUnits(maxUsedUnits)
                 glBindFramebuffer(GL_FRAMEBUFFER, savedFbo)
                 glViewport(viewportState[0], viewportState[1], viewportState[2], viewportState[3])
@@ -274,7 +313,27 @@ internal class MpvMultiPassShaderProgram(
         if (!bypassProvider() && frameRate.onFrame(presentationTimeUs, sourceFpsProvider())) onOverloaded?.invoke()
     }
 
+    override fun queueInputFrame(
+        glObjectsProvider: GlObjectsProvider,
+        inputTexture: GlTextureInfo,
+        presentationTimeUs: Long,
+    ) {
+        timer?.collect(pacer::onCost)
+        val speed = playbackSpeedProvider()
+        pacer.onLateFrames(lateFramesProvider(), SystemClock.elapsedRealtime(), speed)
+        if (bypassProvider()) {
+            pacer.reset()
+        } else if (!pacer.shouldDraw(presentationTimeUs, speed)) {
+            // Handed straight back: enhancing it would only make the frames after it late.
+            inputListener.onInputFrameProcessed(inputTexture)
+            inputListener.onReadyToAcceptInputFrame()
+            return
+        }
+        super.queueInputFrame(glObjectsProvider, inputTexture, presentationTimeUs)
+    }
+
     override fun flush() {
+        pacer.reset()
         frameRate.reset()
         super.flush()
     }
@@ -353,7 +412,42 @@ internal class MpvMultiPassShaderProgram(
         glBindVertexArray(0)
     }
 
-    private fun link(fragment: String): GlProgramHandle {
+    private fun linkNetwork(mediump: Boolean): List<Pair<MpvDraw, GlProgramHandle>> = try {
+        planMpvDraws(shader).map { it to linkDraw(it, mediump) }
+    } catch (_: IllegalStateException) {
+        // A driver that cannot build a planned program still runs the shader as it was written.
+        unplannedMpvDraws(shader).map { it to linkDraw(it, mediump) }
+    }
+
+    /** The four-texel variant where the planner offers one and the driver accepts it. */
+    private fun linkDraw(draw: MpvDraw, mediump: Boolean): GlProgramHandle {
+        fun precision(source: String) = if (mediump) MpvShaderParser.toMediumpFragmentSource(source) else source
+        draw.gatherSource?.let { gather ->
+            // Both stages of a program must declare the same shading language version.
+            try { return link(precision(gather), VERTEX.replace("#version 300 es", "#version 310 es")) }
+            catch (_: IllegalStateException) { }
+        }
+        return try { link(precision(draw.source)) }
+        catch (error: IllegalStateException) { if (mediump) link(draw.source) else throw error }
+    }
+
+    private fun sharedFramebuffer(outputs: List<GlTexture>): Int {
+        val id = IntArray(1)
+        glGenFramebuffers(1, id, 0)
+        framebuffers.add(id[0])
+        glBindFramebuffer(GL_FRAMEBUFFER, id[0])
+        val attachments = IntArray(outputs.size) { GL_COLOR_ATTACHMENT0 + it }
+        outputs.forEachIndexed { index, target ->
+            glFramebufferTexture2D(GL_FRAMEBUFFER, attachments[index], GL_TEXTURE_2D, target.id, 0)
+        }
+        glDrawBuffers(attachments.size, attachments, 0)
+        check(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE) {
+            "Could not combine ${outputs.size} neural shader targets"
+        }
+        return id[0]
+    }
+
+    private fun link(fragment: String, vertex: String = VERTEX): GlProgramHandle {
         val id = glCreateProgram()
         val program = GlProgramHandle(id)
         programs.add(program)
@@ -370,7 +464,7 @@ internal class MpvMultiPassShaderProgram(
                 glDeleteShader(stage)
             }
         }
-        attach(GL_VERTEX_SHADER, VERTEX)
+        attach(GL_VERTEX_SHADER, vertex)
         attach(GL_FRAGMENT_SHADER, fragment)
         glLinkProgram(id)
         glGetProgramiv(id, GL_LINK_STATUS, status, 0)
@@ -389,15 +483,20 @@ internal class MpvMultiPassShaderProgram(
             glDeleteTextures(1, intArrayOf(target.id), 0)
         }
         targets.clear()
+        framebuffers.forEach { glDeleteFramebuffers(1, intArrayOf(it), 0) }
+        framebuffers.clear()
         textures.clear()
         lumaTarget = null
-        destinations = emptyList()
+        draws = emptyList()
     }
 
     private fun destroy() {
         clearTargets()
+        timer?.release()
+        timer = null
         programs.forEach { glDeleteProgram(it.id) }
         programs.clear()
+        network = emptyList()
         glDeleteBuffers(1, vbo, 0)
         glDeleteVertexArrays(1, vao, 0)
         vbo[0] = 0

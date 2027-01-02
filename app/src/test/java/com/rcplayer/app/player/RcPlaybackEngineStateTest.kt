@@ -40,9 +40,13 @@ import org.junit.Test
 @androidx.annotation.OptIn(UnstableApi::class)
 class RcPlaybackEngineStateTest {
     @Test
-    fun enhancementPausesWheneverPlaybackIsFasterThanNormal() {
-        listOf(0.25f, 0.5f, 1f).forEach { assertEquals(false, enhancementPausedForSpeed(it)) }
-        listOf(1.25f, 2f, 4f).forEach { assertEquals(true, enhancementPausedForSpeed(it)) }
+    fun onlyNcnnModelsPauseWhenPlaybackIsFasterThanNormal() {
+        listOf(0.25f, 0.5f, 1f).forEach { assertEquals(false, enhancementPausedForSpeed(it, AiModelRuntime.NCNN)) }
+        listOf(1.25f, 2f, 4f).forEach {
+            assertEquals(true, enhancementPausedForSpeed(it, AiModelRuntime.NCNN))
+            assertEquals(false, enhancementPausedForSpeed(it, AiModelRuntime.GLSL_SHADER))
+            assertEquals(false, enhancementPausedForSpeed(it, null))
+        }
     }
 
     @Test fun playbackSpeedCanBeReappliedAfterQueueRetryRestartAndTransition() {
