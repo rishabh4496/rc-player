@@ -109,6 +109,7 @@ import com.rcplayer.app.core.model.RcUiStyle
 import com.rcplayer.app.core.model.SubtitleSizePreset
 import com.rcplayer.app.ui.adaptive.DeviceLayoutClassifier
 import com.rcplayer.app.ui.adaptive.rememberDeviceLayoutProfile
+import com.rcplayer.app.ui.player.KeyboardHelpDialog
 import com.rcplayer.app.ui.theme.interactiveBorderColor
 import com.rcplayer.app.ui.theme.paletteFor
 import com.rcplayer.app.ui.theme.rememberThemePalette
@@ -117,8 +118,9 @@ import kotlin.math.roundToInt
 
 private enum class SettingsTab(val label: String) {
     PICTURE_AI("Picture & AI"),
+    DECODERS("Decoders"),
     APPEARANCE("Appearance"),
-    GESTURES_PLAYBACK("Gestures & Playback"),
+    GESTURES_PLAYBACK("Playback"),
 }
 
 @Composable
@@ -154,9 +156,14 @@ fun SettingsPictureLabScreen(
     // open is held here, above that switch, so it stays open.
     val showStylePicker = rememberSaveable { mutableStateOf(false) }
     val deviceDetailsOpen = rememberSaveable { mutableStateOf(false) }
+    val keyboardHelpOpen = rememberSaveable { mutableStateOf(false) }
     val licencesOpen = rememberSaveable { mutableStateOf(false) }
     val licenceDocument = rememberSaveable { mutableStateOf<String?>(null) }
     val modelPendingDelete = rememberSaveable { mutableStateOf<String?>(null) }
+
+    if (keyboardHelpOpen.value) {
+        KeyboardHelpDialog(onDismiss = { keyboardHelpOpen.value = false })
+    }
 
     // Opened from the player, Back returns to the video instead of leaving the app.
     BackHandler(enabled = onBack != null) { onBack?.invoke() }
@@ -216,7 +223,12 @@ fun SettingsPictureLabScreen(
                             GestureModeSettingsCard(state.settings, viewModel)
                         }
                         item(key = "section_playback_options") {
-                            PlaybackAndNetworkCard(state, viewModel, onManageSmbShares)
+                            PlaybackAndNetworkCard(
+                                state = state,
+                                vm = viewModel,
+                                manage = onManageSmbShares,
+                                onOpenKeyboardShortcuts = { keyboardHelpOpen.value = true },
+                            )
                         }
                         item(key = "section_device_adaptation") {
                             DeviceAdaptationCard(deviceDetailsOpen)
@@ -240,6 +252,7 @@ fun SettingsPictureLabScreen(
                             expandedFamilies = expandedFamilies,
                             onToggleFamily = toggleFamily,
                             pendingDelete = modelPendingDelete,
+                            includeDecoders = true,
                         )
                     }
                 }
@@ -267,7 +280,14 @@ fun SettingsPictureLabScreen(
                                 expandedFamilies = expandedFamilies,
                                 onToggleFamily = toggleFamily,
                                 pendingDelete = modelPendingDelete,
+                                includeDecoders = false,
                             )
+
+                            SettingsTab.DECODERS -> {
+                                item(key = "tab_decoders_engine") {
+                                    DecoderLabSection(state, viewModel)
+                                }
+                            }
 
                             SettingsTab.APPEARANCE -> {
                                 item(key = "tab_appearance_studio") {
@@ -283,7 +303,12 @@ fun SettingsPictureLabScreen(
                                     GestureModeSettingsCard(state.settings, viewModel)
                                 }
                                 item(key = "tab_playback_options") {
-                                    PlaybackAndNetworkCard(state, viewModel, onManageSmbShares)
+                                    PlaybackAndNetworkCard(
+                                        state = state,
+                                        vm = viewModel,
+                                        manage = onManageSmbShares,
+                                        onOpenKeyboardShortcuts = { keyboardHelpOpen.value = true },
+                                    )
                                 }
                                 item(key = "tab_tmdb_credits") { TmdbCreditsCard() }
                                 item(key = "tab_licences") { LicencesCard(licencesOpen, licenceDocument) }
@@ -305,6 +330,7 @@ private fun LazyListScope.pictureAndAiItems(
     expandedFamilies: Set<String>,
     onToggleFamily: (String) -> Unit,
     pendingDelete: MutableState<String?>,
+    includeDecoders: Boolean = false,
 ) {
     val settings = state.settings
     val ai = state.aiState
@@ -372,6 +398,12 @@ private fun LazyListScope.pictureAndAiItems(
 
     item(key = "ai_strength_slider_card") {
         AiStrengthCard(ai = ai, aiAlwaysOn = settings.aiAlwaysOn, onChangeFinished = vm::setAiStrength)
+    }
+
+    if (includeDecoders) {
+        item(key = "lab_decoders_engine_section") {
+            DecoderLabSection(state, vm)
+        }
     }
 }
 
@@ -799,22 +831,51 @@ private fun GestureModeSettingsCard(
                     onSelect = vm::setLongPressSpeed,
                 )
 
+                var localSeekSensitivity by remember(settings.seekSensitivityPercent) {
+                    mutableFloatStateOf(settings.seekSensitivityPercent.toFloat())
+                }
                 SegmentedSelectorRow(
-                    title = "Scrub Sensitivity",
-                    valueLabel = settings.seekSensitivity.label,
+                    title = "Seek Sensitivity",
+                    valueLabel = "${localSeekSensitivity.roundToInt()}%",
                     options = GestureSensitivity.entries,
-                    selected = settings.seekSensitivity,
+                    selected = GestureSensitivity.nearestForPercent(localSeekSensitivity.roundToInt()),
                     optionLabel = { sensitivity ->
                         when (sensitivity) {
-                            GestureSensitivity.LOW -> "Fine 45s"
-                            GestureSensitivity.NORMAL -> "Balanced 90s"
-                            GestureSensitivity.HIGH -> "Fast 180s"
+                            GestureSensitivity.LOW -> "Fine 50%"
+                            GestureSensitivity.NORMAL -> "Balanced 100%"
+                            GestureSensitivity.HIGH -> "Fast 200%"
                         }
                     },
-                    enabled = masterOn && settings.seekGestureEnabled,
+                    enabled = true,
                     showDivider = false,
-                    onSelect = vm::setSeekSensitivity,
+                    onSelect = { sensitivity ->
+                        localSeekSensitivity = sensitivity.defaultPercent.toFloat()
+                        vm.setSeekSensitivity(sensitivity)
+                    },
                 )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 14.dp, end = 14.dp, bottom = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Slider(
+                        value = localSeekSensitivity,
+                        onValueChange = { raw ->
+                            localSeekSensitivity = ((raw / 5f).roundToInt() * 5).coerceIn(25, 300).toFloat()
+                        },
+                        onValueChangeFinished = {
+                            vm.setSeekSensitivityPercent(localSeekSensitivity.roundToInt())
+                        },
+                        valueRange = 25f..300f,
+                    )
+                    Text(
+                        text = "Controls finger-drag scrub speed, held skip buttons, and keyboard arrow acceleration (25% – 300%).",
+                        color = p.textMuted,
+                        fontSize = 11.5.sp,
+                        lineHeight = 15.sp,
+                    )
+                }
             }
         }
     }
@@ -1226,6 +1287,7 @@ private fun PlaybackAndNetworkCard(
     state: SettingsLabUiState,
     vm: PictureLabViewModel,
     manage: () -> Unit,
+    onOpenKeyboardShortcuts: () -> Unit,
 ) {
     val p = RcTheme.palette
     val settings = state.settings
@@ -1275,6 +1337,23 @@ private fun PlaybackAndNetworkCard(
                 onSaveKey = vm::setTmdbApiKey,
                 onRemoveKey = { vm.setTmdbApiKey(null) },
             )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 56.dp)
+                    .clickable(onClick = onOpenKeyboardShortcuts)
+                    .padding(horizontal = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Labels(
+                    title = "Keyboard Shortcuts",
+                    detail = "View physical keyboard controls for playback, seeking, and tracks",
+                    modifier = Modifier.weight(1f),
+                )
+                Icon(Icons.Default.ChevronRight, null, tint = p.accent)
+            }
+            HorizontalDivider(color = p.border.copy(alpha = 0.6f))
             Row(
                 modifier = Modifier
                     .fillMaxWidth()

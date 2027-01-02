@@ -556,8 +556,11 @@ class MainActivity : ComponentActivity() {
                         runCatching { File(it).canonicalPath }.getOrNull()
                     } else it
                 }
-                val privateRoots = listOf(dataDir, createDeviceProtectedStorageContext().dataDir)
-                    .map { it.canonicalPath }
+                val privateRoots = buildList {
+                    add(dataDir.canonicalPath)
+                    add(createDeviceProtectedStorageContext().dataDir.canonicalPath)
+                    add("/data/data/$packageName")
+                }.distinct()
                 externalVideoSource(uri.scheme, path, privateRoots)?.let { source ->
                     // Gallery entries stay readable; other grants end unless they can be persisted.
                     val remember = !uri.scheme.equals(ContentResolver.SCHEME_CONTENT, ignoreCase = true) ||

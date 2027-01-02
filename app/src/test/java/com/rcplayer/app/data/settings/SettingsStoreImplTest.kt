@@ -231,6 +231,7 @@ class SettingsStoreImplTest {
                 doubleTapSeekSeconds = 120,
                 longPressSpeed = 4.0f,
                 seekSensitivity = GestureSensitivity.HIGH,
+                seekSensitivityPercent = 200,
             ),
             reopened,
         )
@@ -238,10 +239,36 @@ class SettingsStoreImplTest {
         store.setAudioBoostDb(-3)
         store.setDoubleTapSeekSeconds(0)
         store.setLongPressSpeed(0.5f)
+        store.setSeekSensitivityPercent(999)
+        assertEquals(300, store.settingsFlow.first().seekSensitivityPercent)
+        assertEquals(GestureSensitivity.HIGH, store.settingsFlow.first().seekSensitivity)
+        store.setSeekSensitivityPercent(10)
         val clampedLow = SettingsStoreImpl(persistence).settingsFlow.first()
         assertEquals(0, clampedLow.audioBoostDb)
         assertEquals(1, clampedLow.doubleTapSeekSeconds)
         assertEquals(1.0f, clampedLow.longPressSpeed)
+        assertEquals(25, clampedLow.seekSensitivityPercent)
+        assertEquals(GestureSensitivity.LOW, clampedLow.seekSensitivity)
+    }
+
+    @Test fun legacySeekSensitivityPresetMigratesToMatchingPercentage() = runTest {
+        persistence.edit { it[stringPreferencesKey("seek_sensitivity")] = GestureSensitivity.LOW.name }
+        val loaded = SettingsStoreImpl(persistence).settingsFlow.first()
+        assertEquals(GestureSensitivity.LOW, loaded.seekSensitivity)
+        assertEquals(50, loaded.seekSensitivityPercent)
+    }
+
+    @Test fun decoderEngineAndLoggingTogglesSurviveReopening() = runTest {
+        store.setFfmpegVideoDecoderEnabled(false)
+        store.setFfmpegAudioDecoderEnabled(false)
+        store.setFfmpegReaderFallbackEnabled(false)
+        store.setEngineLoggingEnabled(true)
+
+        val reopened = SettingsStoreImpl(persistence).settingsFlow.first()
+        assertEquals(false, reopened.ffmpegVideoDecoderEnabled)
+        assertEquals(false, reopened.ffmpegAudioDecoderEnabled)
+        assertEquals(false, reopened.ffmpegReaderFallbackEnabled)
+        assertEquals(true, reopened.engineLoggingEnabled)
     }
 
     @Test fun tmdbArtworkReportsDisabledWhenSecretIsMissingAfterRestart() = runTest {

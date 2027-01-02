@@ -143,7 +143,15 @@ internal fun computeEnhanceDimensions(
     )
 }
 
-private data class EnhanceTexture(val id: Int, val width: Int, val height: Int, val fbo: Int)
+private class EnhanceTexture(var id: Int, var width: Int, var height: Int, var fbo: Int) {
+    fun set(id: Int, width: Int, height: Int, fbo: Int): EnhanceTexture {
+        this.id = id
+        this.width = width
+        this.height = height
+        this.fbo = fbo
+        return this
+    }
+}
 private data class EnhanceProgram(val id: Int) {
     private val locations = mutableMapOf<String, Int>()
     fun location(name: String): Int = locations.getOrPut(name) { glGetUniformLocation(id, name) }
@@ -174,6 +182,8 @@ private class EnhanceShaderProgram(
     // drawFrame is serialized on Media3's GL thread, so these query buffers can be reused.
     private val viewportState = IntArray(4)
     private val integerState = IntArray(1)
+    private val originalTexture = EnhanceTexture(0, 0, 0, 0)
+    private val destinationTexture = EnhanceTexture(0, 0, 0, 0)
     private val targets = mutableListOf<EnhanceTexture>()
     private var gsrProgram: EnhanceProgram? = null
     private var finishProgram: EnhanceProgram? = null
@@ -225,7 +235,7 @@ private class EnhanceShaderProgram(
             val savedFbo = integer(GL_FRAMEBUFFER_BINDING)
             glGetIntegerv(GL_VIEWPORT, viewportState, 0)
             val savedActiveTex = integer(GL_ACTIVE_TEXTURE)
-            val original = EnhanceTexture(inputTexId, input.width, input.height, 0)
+            val original = originalTexture.set(inputTexId, input.width, input.height, 0)
             val passSharpness = resolveEnhancePassSharpness(
                 upscale = upscale,
                 casSharpness = sharpnessProvider(),
@@ -258,7 +268,7 @@ private class EnhanceShaderProgram(
                     original
                 }
 
-                draw(checkNotNull(finishProgram), EnhanceTexture(0, output.width, output.height, savedFbo)) {
+                draw(checkNotNull(finishProgram), destinationTexture.set(0, output.width, output.height, savedFbo)) {
                     bind("uInput", 0, source)
                     bind("uOriginal", 1, original)
                     glUniform2f(location("uTexelSize"), 1f / source.width, 1f / source.height)

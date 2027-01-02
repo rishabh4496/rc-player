@@ -113,4 +113,66 @@ class PlayerGestureMathTest {
         assertEquals("1.0× SPEED", formatSpeedBoostLabel(0.5f))
         assertEquals("4.0× SPEED", formatSpeedBoostLabel(6.0f))
     }
+
+    @Test fun incrementalHorizontalSeekRespondsToFingerSpeedAndSensitivity() {
+        // Same 100 px drag: slow movement gives fine control, fast swipe covers far more time.
+        val slow = PlayerGestureMath.incrementalHorizontalSeekDeltaMs(
+            stepDx = 100f, dtMs = 1_000L, width = 1_000f, sensitivityPercent = 100, durationMs = 600_000L,
+        )
+        val medium = PlayerGestureMath.incrementalHorizontalSeekDeltaMs(
+            stepDx = 100f, dtMs = 200L, width = 1_000f, sensitivityPercent = 100, durationMs = 600_000L,
+        )
+        val fast = PlayerGestureMath.incrementalHorizontalSeekDeltaMs(
+            stepDx = 100f, dtMs = 50L, width = 1_000f, sensitivityPercent = 100, durationMs = 600_000L,
+        )
+        assertTrue("slow ($slow) < medium ($medium)", slow < medium)
+        assertTrue("medium ($medium) < fast ($fast)", medium < fast)
+        assertTrue("slow drag stays fine (< 4s)", slow in 2_000.0..4_500.0)
+        assertTrue("fast drag accelerates strongly (> 25s)", fast > 25_000.0)
+
+        // Adjusting sensitivity scales the delta proportionally (50% vs 100% vs 200%).
+        val fineSens = PlayerGestureMath.incrementalHorizontalSeekDeltaMs(
+            stepDx = 100f, dtMs = 200L, width = 1_000f, sensitivityPercent = 50, durationMs = 600_000L,
+        )
+        val highSens = PlayerGestureMath.incrementalHorizontalSeekDeltaMs(
+            stepDx = 100f, dtMs = 200L, width = 1_000f, sensitivityPercent = 200, durationMs = 600_000L,
+        )
+        assertEquals(medium * 0.5, fineSens, 1.0)
+        assertEquals(medium * 2.0, highSens, 1.0)
+
+        // Backward swipe is symmetric.
+        val backward = PlayerGestureMath.incrementalHorizontalSeekDeltaMs(
+            stepDx = -100f, dtMs = 200L, width = 1_000f, sensitivityPercent = 100, durationMs = 600_000L,
+        )
+        assertEquals(-medium, backward, 1.0)
+    }
+
+    @Test fun holdSeekStepAcceleratesOverTimeAndScalesWithSensitivity() {
+        val atStart = PlayerGestureMath.holdSeekStepMs(0L, sensitivityPercent = 100, durationMs = 3_600_000L)
+        val atOneSec = PlayerGestureMath.holdSeekStepMs(1_000L, sensitivityPercent = 100, durationMs = 3_600_000L)
+        val atTwoSec = PlayerGestureMath.holdSeekStepMs(2_000L, sensitivityPercent = 100, durationMs = 3_600_000L)
+        val atThreeSec = PlayerGestureMath.holdSeekStepMs(3_000L, sensitivityPercent = 100, durationMs = 3_600_000L)
+        val atTenSec = PlayerGestureMath.holdSeekStepMs(10_000L, sensitivityPercent = 100, durationMs = 3_600_000L)
+
+        assertEquals(2_000L, atStart)
+        assertEquals(6_500L, atOneSec)
+        assertEquals(20_000L, atTwoSec)
+        assertEquals(42_500L, atThreeSec)
+        assertEquals(90_000L, atTenSec)
+
+        // Sensitivity scales the curve cleanly (50% halves, 200% doubles).
+        assertEquals(10_000L, PlayerGestureMath.holdSeekStepMs(2_000L, sensitivityPercent = 50, durationMs = 3_600_000L))
+        assertEquals(40_000L, PlayerGestureMath.holdSeekStepMs(2_000L, sensitivityPercent = 200, durationMs = 3_600_000L))
+
+        // Short clips cap each tick so holding stays controllable.
+        assertEquals(9_000L, PlayerGestureMath.holdSeekStepMs(3_000L, sensitivityPercent = 100, durationMs = 60_000L))
+    }
+
+    @Test fun rapidKeyboardTapsAccelerateAfterSecondTap() {
+        assertEquals(10_000L, PlayerGestureMath.rapidKeyTapSeekDeltaMs(1, 10_000L, 100))
+        assertEquals(10_000L, PlayerGestureMath.rapidKeyTapSeekDeltaMs(2, 10_000L, 100))
+        assertEquals(15_000L, PlayerGestureMath.rapidKeyTapSeekDeltaMs(3, 10_000L, 100))
+        assertEquals(20_000L, PlayerGestureMath.rapidKeyTapSeekDeltaMs(4, 10_000L, 100))
+        assertEquals(40_000L, PlayerGestureMath.rapidKeyTapSeekDeltaMs(4, 10_000L, 200))
+    }
 }

@@ -21,7 +21,7 @@ class SmbRepositoryImpl(
             val wanted = adapter.listDirectory(config, relativePath).getOrThrow()
                 .filter { entry ->
                     if (entry.isDirectory) entry.name != "." && entry.name != ".."
-                    else entry.name.substringAfterLast('.', missingDelimiterValue = "").lowercase() in extensions ||
+                    else fileExtension(entry.name) in VIDEO_EXTENSIONS ||
                         isSubtitleFile(entry.name)
                 }
             attachSidecars(wanted, { it.isDirectory }, { it.name }) { video, subtitle ->
@@ -62,7 +62,6 @@ class SmbRepositoryImpl(
     }
 
     companion object {
-        private val extensions = setOf("mp4", "mkv", "webm", "mov", "avi", "ts", "m2ts", "m4v", "3gp", "flv", "wmv")
         private val hdr = Regex("hdr|dolby|hlg|10bit|(?:^|[^a-z])dv(?:$|[^a-z])")
 
         fun parseSmbUri(uri: String): Pair<String, String>? {

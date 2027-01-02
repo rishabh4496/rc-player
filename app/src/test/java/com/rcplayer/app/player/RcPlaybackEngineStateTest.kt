@@ -191,36 +191,29 @@ class RcPlaybackEngineStateTest {
         val hardwareOnly = listOf(codecs[0])
         val softwareOnly = listOf(codecs[1])
 
-        assertEquals(
-            codecs,
-            filterDecoderCandidates(DecoderMode.AUTO, false, "video/avc", codecs, { it.hardware }, { it.software }),
-        )
-        assertEquals(
-            hardwareOnly,
-            filterDecoderCandidates(DecoderMode.HARDWARE, false, "video/avc", codecs, { it.hardware }, { it.software }),
-        )
-        assertEquals(
-            softwareOnly,
+        fun filter(mode: DecoderMode, isAudio: Boolean, ffmpeg: Boolean, failedBefore: Boolean = false) =
             filterDecoderCandidates(
-                DecoderMode.SOFTWARE_FFMPEG,
-                false,
-                "video/avc",
-                codecs,
-                { it.hardware },
-                { it.software },
-            ),
+                mode, isAudio, codecs, { it.hardware }, { it.software }, ffmpeg, failedBefore,
+            )
+
+        assertEquals(codecs, filter(DecoderMode.AUTO, isAudio = false, ffmpeg = true))
+        assertEquals(hardwareOnly, filter(DecoderMode.HARDWARE, isAudio = false, ffmpeg = true))
+        // Software mode uses FFmpeg where it can, and Android's software decoder otherwise.
+        assertEquals(emptyList<Codec>(), filter(DecoderMode.SOFTWARE_FFMPEG, isAudio = false, ffmpeg = true))
+        assertEquals(softwareOnly, filter(DecoderMode.SOFTWARE_FFMPEG, isAudio = false, ffmpeg = false))
+        assertEquals(emptyList<Codec>(), filter(DecoderMode.SOFTWARE_FFMPEG, isAudio = true, ffmpeg = true))
+        // A track Android's decoder failed on goes to FFmpeg, if FFmpeg has a decoder for it.
+        assertEquals(emptyList<Codec>(), filter(DecoderMode.AUTO, false, ffmpeg = true, failedBefore = true))
+        assertEquals(codecs, filter(DecoderMode.AUTO, false, ffmpeg = false, failedBefore = true))
+        assertEquals(emptyList<Codec>(), filter(DecoderMode.HARDWARE, true, ffmpeg = true, failedBefore = true))
+        assertEquals(hardwareOnly, filter(DecoderMode.HARDWARE, false, ffmpeg = true, failedBefore = true))
+        // A weak Android software decoder gives way to FFmpeg only when there is no hardware one.
+        fun weak(candidates: List<Codec>) = filterDecoderCandidates(
+            DecoderMode.AUTO, false, candidates, { it.hardware }, { it.software },
+            ffmpegDecodes = true, weakSoftwareDecoder = true,
         )
-        assertEquals(
-            emptyList<Codec>(),
-            filterDecoderCandidates(
-                DecoderMode.SOFTWARE_FFMPEG,
-                true,
-                "audio/eac3",
-                codecs,
-                { it.hardware },
-                { it.software },
-            ),
-        )
+        assertEquals(codecs, weak(codecs))
+        assertEquals(emptyList<Codec>(), weak(softwareOnly))
     }
 
     @Test fun aiAndRemasterStayInactiveUntilFirstFrameDrawCallbackMatchesCurrentGeneration() {

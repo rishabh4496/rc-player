@@ -8,7 +8,12 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 
@@ -22,34 +27,59 @@ class GitHubReleaseFeed(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : ReleaseFeed {
     override suspend fun releases(): List<AppRelease> = withContext(ioDispatcher) {
-        val connection = URL(url).openConnection() as HttpURLConnection
-        try {
-            connection.connectTimeout = 10_000
-            connection.readTimeout = 15_000
-            connection.setRequestProperty("Accept", "application/vnd.github+json")
-            connection.setRequestProperty("User-Agent", "RCPlayer-Android")
-            when (val code = connection.responseCode) {
-                200 -> parseReleases(connection.inputStream.use { input ->
-                    val out = ByteArrayOutputStream()
-                    val buffer = ByteArray(16 * 1024)
-                    while (true) {
-                        val count = input.read(buffer)
-                        if (count < 0) break
-                        if (out.size() + count > MAX_BYTES) throw IOException("The release list is too large")
-                        out.write(buffer, 0, count)
-                    }
-                    out.toString("UTF-8")
-                })
-                403, 429 -> throw IOException("GitHub is limiting requests right now. Try again in a while.")
-                else -> throw IOException("Could not read the release list (HTTP $code)")
+        var target = URL(url)
+        repeat(MAX_REDIRECTS + 1) {
+            currentCoroutineContext().ensureActive()
+            val connection = target.openConnection() as HttpURLConnection
+            val cancelHook = currentCoroutineContext().job.invokeOnCompletion { cause ->
+                if (cause != null) {
+                    CoroutineScope(ioDispatcher).launch { runCatching { connection.disconnect() } }
+                }
             }
-        } finally {
-            connection.disconnect()
+            try {
+                connection.instanceFollowRedirects = false
+                connection.connectTimeout = 10_000
+                connection.readTimeout = 15_000
+                connection.setRequestProperty("Accept", "application/vnd.github+json")
+                connection.setRequestProperty("User-Agent", "RCPlayer-Android")
+                when (val code = connection.responseCode) {
+                    301, 302, 303, 307, 308 -> {
+                        val location = connection.getHeaderField("Location")
+                            ?: throw IOException("Release list redirect had no address")
+                        val next = URL(target, location)
+                        if (target.protocol.equals("https", ignoreCase = true) &&
+                            !next.protocol.equals("https", ignoreCase = true)
+                        ) {
+                            throw IOException("Refusing non-HTTPS release list redirect")
+                        }
+                        target = next
+                    }
+                    200 -> return@withContext parseReleases(connection.inputStream.use { input ->
+                        val out = ByteArrayOutputStream()
+                        val buffer = ByteArray(16 * 1024)
+                        while (true) {
+                            currentCoroutineContext().ensureActive()
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            if (out.size() + count > MAX_BYTES) throw IOException("The release list is too large")
+                            out.write(buffer, 0, count)
+                        }
+                        out.toString("UTF-8")
+                    })
+                    403, 429 -> throw IOException("GitHub is limiting requests right now. Try again in a while.")
+                    else -> throw IOException("Could not read the release list (HTTP $code)")
+                }
+            } finally {
+                cancelHook.dispose()
+                connection.disconnect()
+            }
         }
+        throw IOException("The release list redirected too many times")
     }
 
     private companion object {
         const val MAX_BYTES = 4 * 1024 * 1024
+        const val MAX_REDIRECTS = 3
     }
 }
 

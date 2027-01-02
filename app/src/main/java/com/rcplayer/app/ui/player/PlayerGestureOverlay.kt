@@ -74,6 +74,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 
 private enum class GestureMode {
     PENDING_DOWN,
@@ -270,15 +271,18 @@ fun PlayerGestureOverlay(
                     val downId = down.id
                     val startX = down.position.x
                     val startY = down.position.y
-                    val startPosition = currentPosition().coerceAtLeast(0L)
                     val verticalZone = PlayerGestureMath.verticalSwipeZone(startX, size.width.toFloat())
                     val tapZone = PlayerGestureMath.doubleTapZone(startX, size.width.toFloat())
                     val longPressAllowed = effectiveGestures && gestureSettings.longPressSpeedEnabled && gesturePlaying &&
                         tapZone == PlayerGestureMath.GestureZone.CENTER
                     val longPressDeadlineMs = System.currentTimeMillis() + viewConfiguration.longPressTimeoutMillis
                     var latestPosition = down.position
-                    var targetPosition = startPosition
-                    var lastEmittedScrubMs = startPosition
+                    var targetPosition = 0L
+                    var scrubPositionDouble = 0.0
+                    var lastScrubX = startX
+                    var lastScrubUptimeMs = down.uptimeMillis
+                    var smoothedScrubSpeed = 0f
+                    var lastEmittedScrubMs = 0L
                     var startBrightness = gestureSessionBrightness
                         ?: window?.attributes?.screenBrightness?.takeIf { it >= 0f }
                         ?: readSystemBrightnessFraction(context)
@@ -441,15 +445,26 @@ fun PlayerGestureOverlay(
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 currentOnScrubStart()
                                 scrubActive = true
+                                val liveStart = currentPosition().coerceAtLeast(0L)
                                 val fineScrub = fineScrubFraction(dy, minSweepPx)
-                                targetPosition = PlayerGestureMath.horizontalSeekTargetMs(
-                                    startPosition,
-                                    dx,
-                                    size.width.toFloat(),
-                                    gestureSettings.seekSensitivity,
-                                    currentDuration,
-                                    fineScrub,
+                                val widthPx = size.width.toFloat().coerceAtLeast(1f)
+                                val initialDtMs = (change.uptimeMillis - down.uptimeMillis).coerceAtLeast(16L)
+                                val initialSpeed = (abs(dx) / widthPx / (initialDtMs / 1_000f)).coerceIn(0f, 6f)
+                                smoothedScrubSpeed = initialSpeed
+                                val initialDelta = PlayerGestureMath.incrementalHorizontalSeekDeltaMs(
+                                    stepDx = dx,
+                                    dtMs = initialDtMs,
+                                    width = widthPx,
+                                    sensitivityPercent = gestureSettings.seekSensitivityPercent,
+                                    durationMs = currentDuration,
+                                    fineScrubFraction = fineScrub,
+                                    smoothedSpeedScreensPerSec = smoothedScrubSpeed,
                                 )
+                                scrubPositionDouble = (liveStart.toDouble() + initialDelta)
+                                    .coerceIn(0.0, currentDuration.toDouble())
+                                targetPosition = scrubPositionDouble.roundToLong().coerceIn(0L, currentDuration)
+                                lastScrubX = latestPosition.x
+                                lastScrubUptimeMs = change.uptimeMillis
                                 lastEmittedScrubMs = targetPosition
                                 currentOnScrubUpdate(targetPosition)
                             }
@@ -501,17 +516,60 @@ fun PlayerGestureOverlay(
                             when (mode) {
                                 GestureMode.HORIZONTAL_SEEK -> {
                                     val fineScrub = fineScrubFraction(dy, minSweepPx)
-                                    targetPosition = PlayerGestureMath.horizontalSeekTargetMs(
-                                        startPosition,
-                                        dx,
-                                        size.width.toFloat(),
-                                        gestureSettings.seekSensitivity,
-                                        currentDuration,
-                                        fineScrub,
-                                    )
-                                    if (abs(targetPosition - lastEmittedScrubMs) >= 40L) {
-                                        lastEmittedScrubMs = targetPosition
-                                        currentOnScrubUpdate(targetPosition)
+                                    val widthPx = size.width.toFloat().coerceAtLeast(1f)
+                                    val stepDx = latestPosition.x - lastScrubX
+                                    val dtMs = (change.uptimeMillis - lastScrubUptimeMs).coerceAtLeast(1L)
+                                    lastScrubX = latestPosition.x
+                                    lastScrubUptimeMs = change.uptimeMillis
+                                    if (stepDx != 0f) {
+                                        val instantSpeed = (abs(stepDx) / widthPx / (dtMs / 1_000f)).coerceIn(0f, 6f)
+                                        smoothedScrubSpeed = if (smoothedScrubSpeed == 0f) {
+                                            instantSpeed
+                                        } else {
+                                            0.65f * smoothedScrubSpeed + 0.35f * instantSpeed
+                                        }
+                                        val stepDelta = PlayerGestureMath.incrementalHorizontalSeekDeltaMs(
+                                            stepDx = stepDx,
+                                            dtMs = dtMs,
+                                            width = widthPx,
+                                            sensitivityPercent = gestureSettings.seekSensitivityPercent,
+                                            durationMs = currentDuration,
+                                            fineScrubFraction = fineScrub,
+                                            smoothedSpeedScreensPerSec = smoothedScrubSpeed,
+                                        )
+                                        scrubPositionDouble = (scrubPositionDouble + stepDelta)
+                                            .coerceIn(0.0, currentDuration.toDouble())
+                                        targetPosition = scrubPositionDouble.roundToLong().coerceIn(0L, currentDuration)
+                                        if (abs(targetPosition - lastEmittedScrubMs) >= 40L ||
+                                            (targetPosition != lastEmittedScrubMs && (targetPosition == 0L || targetPosition == currentDuration))
+                                        ) {
+                                            lastEmittedScrubMs = targetPosition
+                                            currentOnScrubUpdate(targetPosition)
+                                        }
+                                    }
+                                }
+                                GestureMode.LONG_PRESS_SPEED -> {
+                                    if (gestureSettings.seekGestureEnabled && currentDuration > 0L &&
+                                        abs(dx) > viewConfiguration.touchSlop * 2.5f &&
+                                        PlayerGestureMath.isHorizontalSeek(dx, dy)
+                                    ) {
+                                        if (speedBoostActive) {
+                                            currentOnSpeedBoostEnd()
+                                            speedBoostActive = false
+                                        }
+                                        readout = readout.copy(kind = HudKind.NONE)
+                                        mode = GestureMode.HORIZONTAL_SEEK
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        currentOnScrubStart()
+                                        scrubActive = true
+                                        val liveStart = currentPosition().coerceAtLeast(0L)
+                                        scrubPositionDouble = liveStart.toDouble()
+                                        targetPosition = liveStart
+                                        lastScrubX = latestPosition.x
+                                        lastScrubUptimeMs = change.uptimeMillis
+                                        smoothedScrubSpeed = 0f
+                                        lastEmittedScrubMs = liveStart
+                                        currentOnScrubUpdate(liveStart)
                                     }
                                 }
                                 GestureMode.VERTICAL_BRIGHTNESS -> {

@@ -367,10 +367,22 @@ class LibraryViewModel(
     }
 
     fun playVideo(item: VideoItem, allVideos: List<VideoItem>) {
-        val ordered = if (EpisodeOrdering.parseEpisodeKey(item.title) != null) {
-            EpisodeOrdering.orderForNextEpisode(allVideos)
+        val targetFolder = normalizeFolderPath(item.folderPath)
+        val sameFolder: (VideoItem) -> Boolean = { candidate ->
+            candidate.sourceType == item.sourceType &&
+                candidate.smbShareId == item.smbShareId &&
+                normalizeFolderPath(candidate.folderPath) == targetFolder
+        }
+        val libraryMatches = this.allVideos.value.filter(sameFolder)
+        val folderVideos = if (libraryMatches.any { it.id == item.id }) {
+            BrowserPresentationOrdering.sortVideos(libraryMatches, state.value.presentation)
         } else {
-            allVideos
+            allVideos.filter(sameFolder)
+        }
+        val ordered = if (EpisodeOrdering.parseEpisodeKey(item.title) != null) {
+            EpisodeOrdering.orderForNextEpisode(folderVideos)
+        } else {
+            folderVideos
         }
         val index = ordered.indexOfFirst { it.id == item.id }
         if (index < 0) playlistController.setQueue(listOf(item))

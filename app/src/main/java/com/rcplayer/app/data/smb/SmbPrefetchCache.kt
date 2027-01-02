@@ -15,9 +15,13 @@ class SmbPrefetchCache(
 
     private val entries = LinkedHashMap<String, Prefix>(4, 0.75f, true)
     private var totalBytes = 0L
+    private var generation = 0L
 
     suspend fun prefetch(uri: String, openHandle: () -> SmbFileHandle): Boolean = withContext(Dispatchers.IO) {
-        if (synchronized(entries) { entries.containsKey(uri) }) return@withContext true
+        val cacheGeneration = synchronized(entries) {
+            if (entries.containsKey(uri)) return@withContext true
+            generation
+        }
         val prefix = try {
             openHandle().use { handle ->
                 val length = handle.length
@@ -40,6 +44,7 @@ class SmbPrefetchCache(
         }
         ensureActive()
         synchronized(entries) {
+            if (cacheGeneration != generation) return@withContext false
             totalBytes -= entries.put(uri, prefix)?.bytes?.size ?: 0
             totalBytes += prefix.bytes.size
             val oldest = entries.values.iterator()
@@ -71,6 +76,7 @@ class SmbPrefetchCache(
     }
 
     fun clear() = synchronized(entries) {
+        generation++
         entries.clear()
         totalBytes = 0
     }

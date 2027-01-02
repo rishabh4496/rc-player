@@ -105,6 +105,31 @@ class DlnaCastProtocolTest {
         val ass = buildDidlLite(video, "http://127.0.0.1:8090/cast/abc/video", "http://127.0.0.1:8090/cast/abc/subtitle.ass")
         assertTrue(ass.contains("protocolInfo=\"http-get:*:text/x-ssa:*\""))
         assertTrue(ass.contains("<sec:CaptionInfoEx sec:type=\"ass\">"))
+
+        val sup = buildDidlLite(video, "http://127.0.0.1:8090/cast/abc/video", "http://127.0.0.1:8090/cast/abc/subtitle.sup")
+        assertFalse(sup.contains("text/srt"))
+        assertFalse(sup.contains("CaptionInfo"))
+        assertNull(subtitleFormatFor("movie.sup"))
+        assertNull(subtitleFormatFor("subtitle.bin", byteArrayOf('P'.code.toByte(), 'G'.code.toByte(), 0, 1)))
+    }
+
+    @Test fun parsesNamespacedAndAttributedTransportStateAndRejectsCrossHostRenderer() {
+        assertEquals(
+            "PLAYING",
+            parseTransportState(
+                """<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body>
+                    <u:GetTransportInfoResponse xmlns:u="urn:schemas-upnp-org:service:AVTransport:1">
+                      <u:CurrentTransportState dt="str">PLAYING</u:CurrentTransportState>
+                    </u:GetTransportInfoResponse></s:Body></s:Envelope>""",
+            ),
+        )
+        val crossHostXml = """
+            <root xmlns="urn:schemas-upnp-org:device-1-0"><device>
+              <friendlyName>Rogue TV</friendlyName><serviceList>
+              <service><serviceType>urn:schemas-upnp-org:service:AVTransport:1</serviceType>
+              <controlURL>http://192.168.1.1:80/admin</controlURL></service></serviceList></device></root>
+        """.trimIndent()
+        assertNull(parseRendererDescription("http://192.168.1.8:1400/device.xml", crossHostXml))
     }
 
     @Test fun castMediaServerServesLocalSubtitleSidecarWithHeadRangeAndTokenIsolation() {

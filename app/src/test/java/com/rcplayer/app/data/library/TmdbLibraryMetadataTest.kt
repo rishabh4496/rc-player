@@ -47,6 +47,14 @@ class TmdbLibraryMetadataTest {
             TmdbSearchTitle("Mr Robot", null, TmdbMediaType.MOVIE),
             TmdbTitleParser.parse("Mr.Robot"),
         )
+        assertEquals(
+            TmdbSearchTitle("2020", null, TmdbMediaType.TV, season = 1, episode = 1),
+            TmdbTitleParser.parse("2020.S01E01.1080p.mkv"),
+        )
+        assertEquals(
+            TmdbSearchTitle("space 2099", null, TmdbMediaType.TV, season = 1, episode = 2),
+            TmdbTitleParser.parse("Space.2099.S01E02.mkv"),
+        )
     }
 
     @Test

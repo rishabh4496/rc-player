@@ -23,6 +23,7 @@ import com.rcplayer.app.core.model.AiModelCatalog
 import com.rcplayer.app.core.model.AiModelRuntime
 import com.rcplayer.app.core.model.HdrModePreference
 import com.rcplayer.app.core.model.MediaSourceType
+import com.rcplayer.app.core.model.NaturalNameOrder
 import com.rcplayer.app.core.model.NetworkHostProfile
 import com.rcplayer.app.core.model.NetworkProtocol
 import com.rcplayer.app.core.model.SmbShareConfig
@@ -56,8 +57,10 @@ import com.rcplayer.app.data.smb.SmbRepositoryImpl
 import com.rcplayer.app.data.smb.SmbjClientAdapter
 import com.rcplayer.app.data.subtitles.OnlineSubtitleSearchClient
 import com.rcplayer.app.platform.RcShortcutsManager
+import com.rcplayer.app.player.AndroidDecoderCapabilityInspector
 import com.rcplayer.app.player.AndroidHdrCapabilityChecker
 import com.rcplayer.app.player.CastingService
+import com.rcplayer.app.player.PlaybackEngineLogger
 import com.rcplayer.app.player.RcMediaSessionService
 import com.rcplayer.app.player.RcPlaybackEngine
 import com.rcplayer.app.player.ResumePolicy
@@ -208,6 +211,8 @@ class AppContainer(appContext: Context) {
     )
     val thumbnailProvider = ThumbnailCacheManager(context, dataSourceFactory = unifiedDataSourceFactory)
     val hdrCapabilityChecker = AndroidHdrCapabilityChecker(context)
+    val decoderCapabilityInspector = AndroidDecoderCapabilityInspector()
+    val engineLogger = PlaybackEngineLogger()
     val aiModelManager = AiModelManagerImpl(context, appScope)
     val onlineSubtitleSearchService = OnlineSubtitleSearchClient(context)
     val apkInstaller = ApkInstaller(context)
@@ -235,6 +240,7 @@ class AppContainer(appContext: Context) {
         hdrChecker = hdrCapabilityChecker,
         isNextPrefetchedProvider = { uri -> uri != null && networkPrefetchCache.hasCachedPrefix(uri) },
         customMediaDataSourceFactory = prefetchingDataSourceFactory,
+        engineLogger = engineLogger,
     )
 
     val libraryViewModel = LibraryViewModel(
@@ -289,6 +295,8 @@ class AppContainer(appContext: Context) {
         scope = appScope,
         aiModelManager = aiModelManager,
         savedHostsCountFlow = networkProfileStore.profilesFlow.map { it.size },
+        decoderCapabilityInspector = decoderCapabilityInspector,
+        engineLogger = engineLogger,
     )
 
     private var lastLoadedQueueSignature: List<String> = emptyList()
@@ -347,6 +355,20 @@ class AppContainer(appContext: Context) {
                     playbackEngine.setEqPreset(audioSettings.eqPreset, audioSettings.eqBands)
                     playbackEngine.setAudioBoostDb(audioSettings.audioBoostDb)
                 }
+        }
+        appScope.launch {
+            settingsStore.settingsFlow
+                .map { Triple(it.ffmpegVideoDecoderEnabled, it.ffmpegAudioDecoderEnabled, it.ffmpegReaderFallbackEnabled) }
+                .distinctUntilChanged()
+                .collect { (ffVideo, ffAudio, ffReader) ->
+                    playbackEngine.setDecoderOptions(ffVideo, ffAudio, ffReader)
+                }
+        }
+        appScope.launch {
+            settingsStore.settingsFlow
+                .map { it.engineLoggingEnabled }
+                .distinctUntilChanged()
+                .collect(engineLogger::setEnabled)
         }
         appScope.launch {
             settingsStore.settingsFlow
@@ -561,6 +583,25 @@ class AppContainer(appContext: Context) {
         if (remember) unsavedItemIds.remove(uri) else unsavedItemIds.add(uri)
         // Opening the same link again should play it, even if it is still loaded and paused.
         lastLoadedQueueSignature = emptyList()
+        if (sourceType == MediaSourceType.LOCAL) {
+            val localVideos = mediaLibraryRepository.localVideosFlow.value
+            val matched = localVideos.firstOrNull { it.uri == uri || it.id == uri }
+            if (matched != null) {
+                val targetFolder = matched.folderPath.orEmpty().trim().trimEnd('/', '\\')
+                val siblings = localVideos
+                    .filter {
+                        it.sourceType == matched.sourceType &&
+                            it.smbShareId == matched.smbShareId &&
+                            it.folderPath.orEmpty().trim().trimEnd('/', '\\') == targetFolder
+                    }
+                    .sortedWith(compareBy(NaturalNameOrder) { it.title })
+                val index = siblings.indexOfFirst { it.id == matched.id }
+                if (index >= 0) {
+                    playlistManager.setQueue(siblings, index)
+                    return
+                }
+            }
+        }
         playlistManager.setQueue(listOf(VideoItem(id = uri, uri = uri, title = title, sourceType = sourceType)), 0)
     }
 

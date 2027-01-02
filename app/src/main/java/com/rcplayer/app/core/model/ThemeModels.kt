@@ -51,10 +51,23 @@ enum class AlwaysMode(val label: String) {
     ALWAYS_OFF("Always Off"),
 }
 
-enum class GestureSensitivity(val label: String, val sweepDurationMs: Long) {
-    LOW("Fine (45s)", 45_000L),
-    NORMAL("Balanced (90s)", 90_000L),
-    HIGH("Fast (180s)", 180_000L),
+enum class GestureSensitivity(
+    val label: String,
+    val sweepDurationMs: Long,
+    val defaultPercent: Int,
+) {
+    LOW("Fine (50%)", 45_000L, 50),
+    NORMAL("Balanced (100%)", 90_000L, 100),
+    HIGH("Fast (200%)", 180_000L, 200),
+    ;
+
+    companion object {
+        fun nearestForPercent(percent: Int): GestureSensitivity = when {
+            percent <= 70 -> LOW
+            percent >= 150 -> HIGH
+            else -> NORMAL
+        }
+    }
 }
 
 data class PlayerSettings(
@@ -77,6 +90,10 @@ data class PlayerSettings(
     val backgroundAudioEnabled: Boolean = false,
     val matchRefreshRate: Boolean = false,
     val decoderMode: DecoderMode = DecoderMode.AUTO,
+    val ffmpegVideoDecoderEnabled: Boolean = true,
+    val ffmpegAudioDecoderEnabled: Boolean = true,
+    val ffmpegReaderFallbackEnabled: Boolean = true,
+    val engineLoggingEnabled: Boolean = false,
     val eqPreset: EqPreset = EqPreset.FLAT,
     val eqBandLevelsMb: List<Int> = EqPreset.FLAT.bandLevelsMb,
     val audioBoostDb: Int = 0,
@@ -107,5 +124,6 @@ data class PlayerSettings(
     val doubleTapSeekSeconds: Int = 10,
     val longPressSpeed: Float = 2.0f,
     val seekSensitivity: GestureSensitivity = GestureSensitivity.NORMAL,
+    val seekSensitivityPercent: Int = 100,
     val tmdbArtworkEnabled: Boolean = false,
 )

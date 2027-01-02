@@ -1,9 +1,14 @@
 package com.rcplayer.app.ui.player
 
 import android.media.AudioManager
+import android.os.SystemClock
 import android.view.InputDevice
 import android.view.KeyEvent
 import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.roundToLong
+
+private const val RAPID_KEY_TAP_WINDOW_MS = 600L
 
 /**
  * Turns key presses into player controls. It runs from the activity, not from Compose: in touch
@@ -16,11 +21,15 @@ internal class PlayerKeyHandler(
     private val isTyping: () -> Boolean,
     private val rotate: () -> Unit,
     private val back: () -> Unit,
+    private val clockMs: () -> Long = { SystemClock.elapsedRealtime() },
 ) {
     private val held = mutableSetOf<Int>()
 
     /** The arrow or skip key now running through the video, if one is held down. */
     private var holdSeekKey: Int? = null
+    private var lastSeekTapDirection = 0
+    private var lastSeekTapAtMs = 0L
+    private var consecutiveSeekTaps = 0
 
     /** Called for every key released, even one that no longer reaches the player. */
     fun endHold(keyCode: Int) {
@@ -69,11 +78,12 @@ internal class PlayerKeyHandler(
                 else -> 0L
             }
             if (tapMs != 0L && !first && event.repeatCount > 0) {
-                // Held: the first press already moved 10 s, now it runs on in 20 s steps.
+                // Held: accelerate smoothly the longer the key stays down.
                 if (holdSeekKey != code) {
                     holdSeekKey = code
+                    consecutiveSeekTaps = 0
                     keyboard.clearScreen()
-                    vm.startHoldSeek(forward = tapMs > 0, alreadySoughtMs = tapMs)
+                    vm.startHoldSeek(forward = tapMs > 0)
                 }
             } else if (shortcut.action.repeats && (first || event.repeatCount % 4 == 0)) {
                 // A held key repeats about 20 times a second; a quarter of that is controllable.
@@ -97,8 +107,8 @@ internal class PlayerKeyHandler(
             }
             KeyAction.PLAY -> if (!isPlaying()) vm.togglePlayPause()
             KeyAction.PAUSE -> if (isPlaying()) vm.togglePlayPause()
-            KeyAction.BACK_10 -> seek(-10_000, "−10 s")
-            KeyAction.FORWARD_10 -> seek(10_000, "+10 s")
+            KeyAction.BACK_10 -> seekTap(forward = false)
+            KeyAction.FORWARD_10 -> seekTap(forward = true)
             KeyAction.BACK_60 -> seek(-60_000, "−1 min")
             KeyAction.FORWARD_60 -> seek(60_000, "+1 min")
             KeyAction.VOLUME_UP -> volume(AudioManager.ADJUST_RAISE)
@@ -149,6 +159,26 @@ internal class PlayerKeyHandler(
         }
     }
 
+    private fun seekTap(forward: Boolean) {
+        val direction = if (forward) 1 else -1
+        val now = clockMs()
+        consecutiveSeekTaps = if (direction == lastSeekTapDirection && now - lastSeekTapAtMs <= RAPID_KEY_TAP_WINDOW_MS) {
+            consecutiveSeekTaps + 1
+        } else {
+            1
+        }
+        lastSeekTapDirection = direction
+        lastSeekTapAtMs = now
+        val sensitivityPercent = vm.uiState.value.gestureSettings.seekSensitivityPercent
+        val stepMs = PlayerGestureMath.rapidKeyTapSeekDeltaMs(
+            consecutiveTaps = consecutiveSeekTaps,
+            baseStepMs = 10_000L,
+            sensitivityPercent = sensitivityPercent,
+        )
+        val signedMs = if (forward) stepMs else -stepMs
+        seek(signedMs, formatKeySeekLabel(signedMs))
+    }
+
     private fun seek(deltaMs: Long, label: String) {
         vm.seekBy(deltaMs)
         vm.keyboard.clearScreen()
@@ -173,4 +203,10 @@ internal class PlayerKeyHandler(
     private fun volume(direction: Int) {
         audio?.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, AudioManager.FLAG_SHOW_UI)
     }
+}
+
+internal fun formatKeySeekLabel(deltaMs: Long): String {
+    val sign = if (deltaMs >= 0L) "+" else "−"
+    val seconds = (abs(deltaMs) / 1_000.0).roundToLong().coerceAtLeast(1L)
+    return "$sign$seconds s"
 }

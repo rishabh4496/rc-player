@@ -62,7 +62,7 @@ object TmdbTitleParser {
             .lastOrNull { it.range.first > 0 && it.value.toInt() <= latestRelease }
         val year = release?.value?.toInt()
         val uncleanTitle = when {
-            episode != null -> episode.showKey.replace(yearPattern, " ")
+            episode != null -> if (release != null) episode.showKey.removeRange(release.range) else episode.showKey
             release != null -> baseName.substring(0, release.range.first)
             else -> baseName
         }
@@ -183,11 +183,20 @@ class TmdbDiskCache(private val directory: File) {
     private fun writeJson(title: TmdbSearchTitle, json: JSONObject) {
         directory.mkdirs()
         val target = cacheFile(title)
-        val temporary = File(directory, "${target.name}.tmp")
-        temporary.writeText(json.toString())
-        if (!temporary.renameTo(target)) {
-            target.writeText(json.toString())
-            temporary.delete()
+        val temporary = File.createTempFile("tmdb-", ".tmp", directory)
+        try {
+            temporary.writeText(json.toString())
+            try {
+                java.nio.file.Files.move(
+                    temporary.toPath(),
+                    target.toPath(),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                )
+            } catch (_: Exception) {
+                target.writeText(json.toString())
+            }
+        } finally {
+            if (temporary.exists()) temporary.delete()
         }
     }
 

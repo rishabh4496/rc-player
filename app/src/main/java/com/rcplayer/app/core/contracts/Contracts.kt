@@ -59,6 +59,10 @@ interface SettingsStore {
     suspend fun setBackgroundAudioEnabled(enabled: Boolean) {}
     suspend fun setMatchRefreshRate(enabled: Boolean) {}
     suspend fun setDecoderMode(mode: DecoderMode) {}
+    suspend fun setFfmpegVideoDecoderEnabled(enabled: Boolean) {}
+    suspend fun setFfmpegAudioDecoderEnabled(enabled: Boolean) {}
+    suspend fun setFfmpegReaderFallbackEnabled(enabled: Boolean) {}
+    suspend fun setEngineLoggingEnabled(enabled: Boolean) {}
     suspend fun setEqPreset(preset: EqPreset, bandLevelsMb: List<Int> = preset.bandLevelsMb) {}
     suspend fun setAudioDelayMs(delayMs: Int) {}
     suspend fun setSubtitleDelayMs(delayMs: Int) {}
@@ -90,6 +94,7 @@ interface SettingsStore {
     suspend fun setDoubleTapSeekSeconds(seconds: Int) {}
     suspend fun setLongPressSpeed(speed: Float) {}
     suspend fun setSeekSensitivity(sensitivity: GestureSensitivity) {}
+    suspend fun setSeekSensitivityPercent(percent: Int) {}
     fun getTmdbApiKey(): String? = null
     suspend fun setTmdbApiKey(apiKey: String?) {}
     suspend fun saveSmbShare(config: SmbShareConfig)
@@ -190,6 +195,11 @@ interface PlaybackEngine {
     fun setAbLoop(startMs: Long?, endMs: Long?) {}
     fun loadExternalSubtitle(uri: String, mimeType: String? = null) {}
     fun setDecoderMode(mode: DecoderMode) {}
+    fun setDecoderOptions(
+        ffmpegVideoEnabled: Boolean,
+        ffmpegAudioEnabled: Boolean,
+        ffmpegReaderEnabled: Boolean,
+    ) {}
     fun setEqPreset(preset: EqPreset, bandLevelsMb: List<Int> = preset.bandLevelsMb) {}
     fun setAudioDelayMs(delayMs: Int) {}
     fun setSubtitleDelayMs(delayMs: Int) {}

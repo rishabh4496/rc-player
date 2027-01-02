@@ -112,6 +112,13 @@ private class SessionOnlySecretVault(private val legacy: SharedPreferences) : Se
         if (overlay.containsKey(key)) overlay[key] else legacy.getString(key, null)
 
     @Synchronized override fun write(puts: Map<String, String>, removes: List<String>): Boolean {
+        if (removes.isNotEmpty() || puts.isNotEmpty()) {
+            val editor = legacy.edit()
+            removes.forEach { editor.remove(it) }
+            // Never leave stale plaintext on disk when a key is overwritten in memory.
+            puts.keys.forEach { editor.remove(it) }
+            editor.commit()
+        }
         removes.forEach { overlay[it] = null }
         overlay.putAll(puts)
         return true
@@ -142,7 +149,7 @@ class DataStoreSettingsPersistence(context: Context) : SettingsPersistence {
         val pending = fallback.all
         if (pending.isNotEmpty()) {
             val editor = encrypted.edit()
-            pending.forEach { (key, value) -> editor.putString(key, value as String) }
+            pending.forEach { (key, value) -> (value as? String)?.let { editor.putString(key, it) } }
             check(editor.commit()) { "Failed to migrate SMB credentials" }
             check(fallback.edit().clear().commit()) { "Failed to clear migrated SMB credentials" }
         }
@@ -202,6 +209,10 @@ private val subtitleSize = stringPreferencesKey("subtitle_size")
 private val backgroundAudioEnabled = booleanPreferencesKey("background_audio_enabled")
 private val matchRefreshRateKey = booleanPreferencesKey("match_refresh_rate")
 private val decoderModeKey = stringPreferencesKey("decoder_mode")
+private val ffmpegVideoDecoderEnabledKey = booleanPreferencesKey("ffmpeg_video_decoder_enabled")
+private val ffmpegAudioDecoderEnabledKey = booleanPreferencesKey("ffmpeg_audio_decoder_enabled")
+private val ffmpegReaderFallbackEnabledKey = booleanPreferencesKey("ffmpeg_reader_fallback_enabled")
+private val engineLoggingEnabledKey = booleanPreferencesKey("engine_logging_enabled")
 private val eqPresetKey = stringPreferencesKey("eq_preset")
 private val eqBandLevelsKey = stringPreferencesKey("eq_band_levels_mb")
 private val audioDelayKey = intPreferencesKey("audio_delay_ms")
@@ -232,6 +243,7 @@ private val longPressSpeedEnabledKey = booleanPreferencesKey("long_press_speed_e
 private val doubleTapSeekSecondsKey = intPreferencesKey("double_tap_seek_seconds")
 private val longPressSpeedKey = floatPreferencesKey("long_press_speed")
 private val seekSensitivityKey = stringPreferencesKey("seek_sensitivity")
+private val seekSensitivityPercentKey = intPreferencesKey("seek_sensitivity_percent")
 private val tmdbArtworkEnabledKey = booleanPreferencesKey("tmdb_artwork_enabled")
 private const val POSITION = "position:"
 
@@ -265,6 +277,9 @@ class SettingsStoreImpl(private val persistence: SettingsPersistence) : Settings
     override val settingsFlow = persistence.data.ignoringPlaybackPositions().map { prefs ->
         val defaults = PlayerSettings()
         val resolvedEqPreset = prefs[eqPresetKey].enumOr(defaults.eqPreset)
+        val resolvedSeekSensitivity = prefs[seekSensitivityKey].enumOr(defaults.seekSensitivity)
+        val resolvedSeekSensitivityPercent = (prefs[seekSensitivityPercentKey] ?: resolvedSeekSensitivity.defaultPercent)
+            .coerceIn(25, 300)
         val tmdbEnabled = (prefs[tmdbArtworkEnabledKey] ?: defaults.tmdbArtworkEnabled) &&
             runCatching { !persistence.secret("tmdb_api_key").isNullOrBlank() }.getOrDefault(false)
         PlayerSettings(
@@ -288,6 +303,10 @@ class SettingsStoreImpl(private val persistence: SettingsPersistence) : Settings
             backgroundAudioEnabled = prefs[backgroundAudioEnabled] ?: defaults.backgroundAudioEnabled,
             matchRefreshRate = prefs[matchRefreshRateKey] ?: defaults.matchRefreshRate,
             decoderMode = prefs[decoderModeKey].enumOr(defaults.decoderMode),
+            ffmpegVideoDecoderEnabled = prefs[ffmpegVideoDecoderEnabledKey] ?: defaults.ffmpegVideoDecoderEnabled,
+            ffmpegAudioDecoderEnabled = prefs[ffmpegAudioDecoderEnabledKey] ?: defaults.ffmpegAudioDecoderEnabled,
+            ffmpegReaderFallbackEnabled = prefs[ffmpegReaderFallbackEnabledKey] ?: defaults.ffmpegReaderFallbackEnabled,
+            engineLoggingEnabled = prefs[engineLoggingEnabledKey] ?: defaults.engineLoggingEnabled,
             eqPreset = resolvedEqPreset,
             eqBandLevelsMb = prefs[eqBandLevelsKey].intListOr(resolvedEqPreset.bandLevelsMb),
             audioDelayMs = (prefs[audioDelayKey] ?: defaults.audioDelayMs).toSettingsDelayMs(),
@@ -322,7 +341,8 @@ class SettingsStoreImpl(private val persistence: SettingsPersistence) : Settings
             longPressSpeedEnabled = prefs[longPressSpeedEnabledKey] ?: defaults.longPressSpeedEnabled,
             doubleTapSeekSeconds = (prefs[doubleTapSeekSecondsKey] ?: defaults.doubleTapSeekSeconds).coerceIn(1, 120),
             longPressSpeed = (prefs[longPressSpeedKey] ?: defaults.longPressSpeed).coerceIn(1f, 4f),
-            seekSensitivity = prefs[seekSensitivityKey].enumOr(defaults.seekSensitivity),
+            seekSensitivity = resolvedSeekSensitivity,
+            seekSensitivityPercent = resolvedSeekSensitivityPercent,
             tmdbArtworkEnabled = tmdbEnabled,
         )
     }.distinctUntilChanged().flowOn(Dispatchers.IO)
@@ -359,6 +379,14 @@ class SettingsStoreImpl(private val persistence: SettingsPersistence) : Settings
     override suspend fun setMatchRefreshRate(enabled: Boolean) =
         persistence.edit { it[matchRefreshRateKey] = enabled }
     override suspend fun setDecoderMode(mode: DecoderMode) = persistence.edit { it[decoderModeKey] = mode.name }
+    override suspend fun setFfmpegVideoDecoderEnabled(enabled: Boolean) =
+        persistence.edit { it[ffmpegVideoDecoderEnabledKey] = enabled }
+    override suspend fun setFfmpegAudioDecoderEnabled(enabled: Boolean) =
+        persistence.edit { it[ffmpegAudioDecoderEnabledKey] = enabled }
+    override suspend fun setFfmpegReaderFallbackEnabled(enabled: Boolean) =
+        persistence.edit { it[ffmpegReaderFallbackEnabledKey] = enabled }
+    override suspend fun setEngineLoggingEnabled(enabled: Boolean) =
+        persistence.edit { it[engineLoggingEnabledKey] = enabled }
     override suspend fun setEqPreset(preset: EqPreset, bandLevelsMb: List<Int>) = persistence.edit {
         it[eqPresetKey] = preset.name
         it[eqBandLevelsKey] = bandLevelsMb.take(5).let { levels ->
@@ -427,7 +455,16 @@ class SettingsStoreImpl(private val persistence: SettingsPersistence) : Settings
     override suspend fun setLongPressSpeed(speed: Float) =
         persistence.edit { it[longPressSpeedKey] = speed.coerceIn(1f, 4f) }
     override suspend fun setSeekSensitivity(sensitivity: GestureSensitivity) =
-        persistence.edit { it[seekSensitivityKey] = sensitivity.name }
+        persistence.edit {
+            it[seekSensitivityKey] = sensitivity.name
+            it[seekSensitivityPercentKey] = sensitivity.defaultPercent
+        }
+    override suspend fun setSeekSensitivityPercent(percent: Int) =
+        persistence.edit {
+            val clamped = percent.coerceIn(25, 300)
+            it[seekSensitivityPercentKey] = clamped
+            it[seekSensitivityKey] = GestureSensitivity.nearestForPercent(clamped).name
+        }
 
     override fun getTmdbApiKey(): String? = persistence.secret("tmdb_api_key")?.takeIf { it.isNotBlank() }
 
@@ -489,23 +526,30 @@ class SettingsStoreImpl(private val persistence: SettingsPersistence) : Settings
         val blankCredentials = config.username.isBlank() && config.password.isBlank() && config.domain.isBlank()
         var previous: String? = null
         var retired: String? = null
-        persistence.edit { prefs ->
-            val id = config.id
-            previous = prefs[stringPreferencesKey("token:$id")]
-            val preserveUnreadable = previous != null && blankCredentials &&
-                runCatching { persistence.credentials(previous!!) }.getOrNull() == null
-            if (!preserveUnreadable) {
-                persistence.putCredentials(token, SmbCredentials(config.username, config.password, config.domain))
-                prefs[stringPreferencesKey("token:$id")] = token
-                retired = previous
+        var wroteNewToken = false
+        try {
+            persistence.edit { prefs ->
+                val id = config.id
+                previous = prefs[stringPreferencesKey("token:$id")]
+                val preserveUnreadable = previous != null && blankCredentials &&
+                    runCatching { persistence.credentials(previous!!) }.getOrNull() == null
+                if (!preserveUnreadable) {
+                    persistence.putCredentials(token, SmbCredentials(config.username, config.password, config.domain))
+                    wroteNewToken = true
+                    prefs[stringPreferencesKey("token:$id")] = token
+                    retired = previous
+                }
+                if (previous == null) {
+                    prefs[longPreferencesKey(ORDER + id)] = (prefs.longs(ORDER).values.maxOrNull() ?: 0L) + 1
+                }
+                prefs[stringPreferencesKey("display:$id")] = config.displayName
+                prefs[stringPreferencesKey("host:$id")] = config.host
+                prefs[stringPreferencesKey("share:$id")] = config.shareName
+                prefs[intPreferencesKey("port:$id")] = config.port
             }
-            if (previous == null) {
-                prefs[longPreferencesKey(ORDER + id)] = (prefs.longs(ORDER).values.maxOrNull() ?: 0L) + 1
-            }
-            prefs[stringPreferencesKey("display:$id")] = config.displayName
-            prefs[stringPreferencesKey("host:$id")] = config.host
-            prefs[stringPreferencesKey("share:$id")] = config.shareName
-            prefs[intPreferencesKey("port:$id")] = config.port
+        } catch (error: Throwable) {
+            if (wroteNewToken) runCatching { persistence.putCredentials(token, null) }
+            throw error
         }
         retired?.let { persistence.putCredentials(it, null) }
         Unit

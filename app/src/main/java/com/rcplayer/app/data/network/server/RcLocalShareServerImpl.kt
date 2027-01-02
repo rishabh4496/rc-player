@@ -14,6 +14,7 @@ import com.rcplayer.app.core.contracts.LocalShareServer
 import com.rcplayer.app.core.model.LocalShareServerState
 import com.rcplayer.app.core.model.MediaSourceType
 import com.rcplayer.app.core.model.VideoItem
+import com.rcplayer.app.core.model.videoMimeType
 import com.rcplayer.app.data.network.discovery.lanAddress
 import java.io.*
 import java.net.*
@@ -92,31 +93,36 @@ class RcLocalShareServerImpl(
         val address = bindAddressOverride ?: if (app == null) InetAddress.getByName("127.0.0.1")
             else lanAddress() ?: error("No local Wi-Fi address available")
         val socket = try { ServerSocket(port, 32, address) } catch (_: BindException) { ServerSocket(0, 32, address) }
-        val token = ByteArray(32).also(java.security.SecureRandom()::nextBytes)
-            .joinToString("") { "%02x".format(it) }
-        val host = formatHostForUrl(address)
-        val baseUrl = "http://$host:${socket.localPort}/cast/$token"
-        val videoUrl = video?.let { "$baseUrl/video" }
-        val subtitleUrl = subtitle?.let { "$baseUrl/subtitle.${it.extension}" }
-        val active = Session(
-            socket = socket,
-            videos = listOfNotNull(video),
-            castToken = token,
-            castSize = size,
-            rangeOpener = rangeOpener.takeIf { video != null },
-            castSubtitle = subtitle,
-            castSubtitleUrl = subtitleUrl,
-        )
-        session = active
-        thread(name = "RC Player cast HTTP", isDaemon = true) { active.acceptClients() }
-        state.value = LocalShareServerState(
-            isRunning = true,
-            shareUrl = "http://$host:${socket.localPort}",
-            deviceName = "RC Player",
-            port = socket.localPort,
-            sharedVideoCount = if (video != null) 1 else 0,
-        )
-        return CastMediaUrls(videoUrl, subtitleUrl)
+        return try {
+            val token = ByteArray(32).also(java.security.SecureRandom()::nextBytes)
+                .joinToString("") { "%02x".format(it) }
+            val host = formatHostForUrl(address)
+            val baseUrl = "http://$host:${socket.localPort}/cast/$token"
+            val videoUrl = video?.let { "$baseUrl/video" }
+            val subtitleUrl = subtitle?.let { "$baseUrl/subtitle.${it.extension}" }
+            val active = Session(
+                socket = socket,
+                videos = listOfNotNull(video),
+                castToken = token,
+                castSize = size,
+                rangeOpener = rangeOpener.takeIf { video != null },
+                castSubtitle = subtitle,
+                castSubtitleUrl = subtitleUrl,
+            )
+            session = active
+            thread(name = "RC Player cast HTTP", isDaemon = true) { active.acceptClients() }
+            state.value = LocalShareServerState(
+                isRunning = true,
+                shareUrl = "http://$host:${socket.localPort}",
+                deviceName = "RC Player",
+                port = socket.localPort,
+                sharedVideoCount = if (video != null) 1 else 0,
+            )
+            CastMediaUrls(videoUrl, subtitleUrl)
+        } catch (error: Throwable) {
+            if (session?.socket !== socket) runCatching { socket.close() }
+            throw error
+        }
     }
 
     @Synchronized override fun start(videosProvider: () -> List<VideoItem>) {
@@ -301,15 +307,7 @@ class RcLocalShareServerImpl(
     }
 
     private fun stream(out: OutputStream, video: VideoItem, head: Boolean, range: String?, session: Session) {
-        val ext = video.title.substringAfterLast('.', "").lowercase()
-        val mime = when (ext) {
-            "mkv" -> "video/x-matroska"
-            "webm" -> "video/webm"
-            "mov" -> "video/quicktime"
-            "ts", "m2ts" -> "video/mp2t"
-            else -> URLConnection.guessContentTypeFromName(video.title)
-                ?.takeIf { it.startsWith("video/") } ?: "video/mp4"
-        }
+        val mime = videoMimeType(video.title)
         val size = session.castSize ?: video.sizeBytes.takeIf { it > 0 } ?: runCatching {
             app?.contentResolver?.openAssetFileDescriptor(Uri.parse(video.uri), "r")?.use { it.length }
         }.getOrNull()
@@ -342,9 +340,16 @@ class RcLocalShareServerImpl(
                 out.headers(status, count, mime, extra)
                 val buffer = ByteArray(64 * 1024)
                 var remaining = count
+                var zeroReads = 0
                 while (remaining > 0) {
                     val read = it.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
                     if (read < 0) break
+                    if (read == 0) {
+                        if (++zeroReads >= MAX_ZERO_READS) break
+                        Thread.yield()
+                        continue
+                    }
+                    zeroReads = 0
                     out.write(buffer, 0, read)
                     remaining -= read
                 }
@@ -363,9 +368,16 @@ class RcLocalShareServerImpl(
             out.headers(status, count, mime, extra)
             val buffer = ByteArray(64 * 1024)
             var remaining = count
+            var zeroReads = 0
             while (remaining > 0) {
                 val read = it.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
                 if (read < 0) break
+                if (read == 0) {
+                    if (++zeroReads >= MAX_ZERO_READS) break
+                    Thread.yield()
+                    continue
+                }
+                zeroReads = 0
                 out.write(buffer, 0, read)
                 remaining -= read
             }
@@ -429,6 +441,8 @@ private fun pathMatchesCastToken(path: String, expectedToken: String, suffix: St
         expectedToken.toByteArray(Charsets.UTF_8),
     )
 }
+
+private const val MAX_ZERO_READS = 64
 
 private fun isMultiRange(header: String): Boolean =
     header.startsWith("bytes=", ignoreCase = true) && header.contains(',')

@@ -48,7 +48,6 @@ data class PlayerUiState(
 )
 
 private const val AUDIO_SAVE_DEBOUNCE_MS = 250L
-internal const val HOLD_SEEK_STEP_MS = 20_000L
 internal const val HOLD_SEEK_INTERVAL_MS = 200L
 private const val HOLD_SEEK_END_MARGIN_MS = 1_000L
 /** How long the timeline stays by itself after the last seek. */
@@ -355,25 +354,46 @@ class PlayerViewModel(
 
     private var holdSeekJob: Job? = null
     private var holdSeekForward = true
+    private var holdSeekElapsedMs = 0L
 
     /**
-     * Runs through the video in [HOLD_SEEK_STEP_MS] steps until [stopHoldSeek], drawing each picture
-     * on the way. [alreadySoughtMs] is how far the press moved before it became a hold: the first
-     * step completes it to a full one.
+     * Runs through the video with progressive acceleration until [stopHoldSeek], drawing each
+     * picture on the way. Starts gentle and speeds up the longer the key or button is held,
+     * scaled by the user's seek sensitivity setting.
      */
-    fun startHoldSeek(forward: Boolean, alreadySoughtMs: Long = 0L) {
+    fun startHoldSeek(forward: Boolean) {
+        val reversingDirection = holdSeekJob?.isActive == true && holdSeekForward != forward
         holdSeekForward = forward
+        if (reversingDirection) {
+            holdSeekElapsedMs = 0L
+            return
+        }
         if (holdSeekJob?.isActive == true || state.value.playback.currentItem == null) return
         holdSeekJob = null
+        holdSeekElapsedMs = 0L
         state.update { it.copy(isHoldSeeking = true) }
         beginScrub(thumbnails = false)
         var target = state.value.scrubPositionMs ?: return
-        var step = (HOLD_SEEK_STEP_MS - abs(alreadySoughtMs)).coerceAtLeast(0L)
+        var lastDirection = holdSeekForward
         holdSeekJob = scope.launch {
+            var firstTick = true
             // Null once the video has changed under the hold.
             while (state.value.scrubPositionMs != null) {
+                if (holdSeekForward != lastDirection) {
+                    lastDirection = holdSeekForward
+                    holdSeekElapsedMs = 0L
+                } else if (!firstTick) {
+                    holdSeekElapsedMs += HOLD_SEEK_INTERVAL_MS
+                }
+                firstTick = false
                 val cast = castState.value
                 val duration = if (cast.isCasting) cast.durationMs else state.value.playback.durationMs
+                val sensitivityPercent = state.value.gestureSettings.seekSensitivityPercent
+                val step = PlayerGestureMath.holdSeekStepMs(
+                    elapsedHoldMs = holdSeekElapsedMs,
+                    sensitivityPercent = sensitivityPercent,
+                    durationMs = duration,
+                )
                 target = if (holdSeekForward) {
                     // Stop just short of the end, so letting go does not skip to the next video.
                     val end = if (duration > 0) duration - HOLD_SEEK_END_MARGIN_MS else Long.MAX_VALUE
@@ -381,7 +401,6 @@ class PlayerViewModel(
                 } else {
                     maxOf(target - step, 0L)
                 }
-                step = HOLD_SEEK_STEP_MS
                 updateScrub(target)
                 delay(HOLD_SEEK_INTERVAL_MS)
             }
@@ -392,6 +411,7 @@ class PlayerViewModel(
     fun stopHoldSeek() {
         val job = holdSeekJob ?: return
         holdSeekJob = null
+        holdSeekElapsedMs = 0L
         job.cancel()
         if (!state.value.isHoldSeeking) return
         state.value.scrubPositionMs?.let(::finishScrub)
@@ -699,6 +719,22 @@ class PlayerViewModel(
 
     fun setSubtitleSize(preset: SubtitleSizePreset) {
         scope.launch { settingsStore.setSubtitleSize(preset) }
+    }
+
+    fun setSeekSensitivityPercent(percent: Int) {
+        val clamped = percent.coerceIn(
+            PlayerGestureMath.MIN_SEEK_SENSITIVITY_PERCENT,
+            PlayerGestureMath.MAX_SEEK_SENSITIVITY_PERCENT,
+        )
+        state.update {
+            it.copy(
+                gestureSettings = it.gestureSettings.copy(
+                    seekSensitivityPercent = clamped,
+                    seekSensitivity = GestureSensitivity.nearestForPercent(clamped),
+                ),
+            )
+        }
+        scope.launch { settingsStore.setSeekSensitivityPercent(clamped) }
     }
 
     fun setBackgroundAudioEnabled(enabled: Boolean) {

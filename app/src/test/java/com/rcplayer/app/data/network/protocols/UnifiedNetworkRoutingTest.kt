@@ -160,4 +160,61 @@ class UnifiedNetworkRoutingTest {
         assertNull(parseProfileUriWithQuery("rcftp://id/movie.mp4?token=abc"))
         assertNull(parseProfileUriWithQuery("rcsftp://id/movie.mp4?token=abc"))
     }
+
+    @Test fun safeRedirectHttpDataSourceStripsCredentialsAcrossOriginRedirects() {
+        val loopback = InetAddress.getByName("127.0.0.1")
+        ServerSocket(0, 2, loopback).use { originServer ->
+            ServerSocket(0, 2, loopback).use { targetServer ->
+                originServer.soTimeout = 5000
+                targetServer.soTimeout = 5000
+                val originHeaders = CompletableFuture.supplyAsync {
+                    originServer.accept().use { socket ->
+                        val reader = socket.getInputStream().bufferedReader()
+                        val lines = generateSequence { reader.readLine() }.takeWhile { it.isNotEmpty() }.toList()
+                        socket.getOutputStream().write(
+                            ("HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:${targetServer.localPort}/video.mp4\r\n" +
+                                "Content-Length: 0\r\nConnection: close\r\n\r\n").toByteArray(),
+                        )
+                        lines
+                    }
+                }
+                val targetHeaders = CompletableFuture.supplyAsync {
+                    targetServer.accept().use { socket ->
+                        val reader = socket.getInputStream().bufferedReader()
+                        val lines = generateSequence { reader.readLine() }.takeWhile { it.isNotEmpty() }.toList()
+                        socket.getOutputStream().write(
+                            ("HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nabcd").toByteArray(),
+                        )
+                        lines
+                    }
+                }
+                val ds = SafeRedirectHttpDataSource()
+                try {
+                    assertEquals(
+                        4L,
+                        ds.openUrl(
+                            startUrl = java.net.URL("http://127.0.0.1:${originServer.localPort}/start.mp4"),
+                            headers = mapOf(
+                                "Authorization" to "Basic secret",
+                                "X-Plex-Token" to "plex-secret",
+                                "X-Custom" to "keep-me",
+                            ),
+                        ),
+                    )
+                    val buf = ByteArray(4)
+                    assertEquals(4, ds.read(buf, 0, 4))
+                    assertEquals("abcd", String(buf))
+                } finally {
+                    ds.close()
+                }
+                val first = originHeaders.get(5, TimeUnit.SECONDS)
+                val second = targetHeaders.get(5, TimeUnit.SECONDS)
+                assertTrue(first.any { it.equals("Authorization: Basic secret", ignoreCase = true) })
+                assertTrue(first.any { it.equals("X-Plex-Token: plex-secret", ignoreCase = true) })
+                assertFalse(second.any { it.startsWith("Authorization:", ignoreCase = true) })
+                assertFalse(second.any { it.startsWith("X-Plex-Token:", ignoreCase = true) })
+                assertTrue(second.any { it.equals("X-Custom: keep-me", ignoreCase = true) })
+            }
+        }
+    }
 }

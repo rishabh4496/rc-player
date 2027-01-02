@@ -3,10 +3,16 @@ package com.rcplayer.app.ui.player
 import com.rcplayer.app.core.model.GestureSensitivity
 import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.pow
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 
 /** Pure calculations shared by the player gesture recognizer and its unit tests. */
 object PlayerGestureMath {
+    const val MIN_SEEK_SENSITIVITY_PERCENT = 25
+    const val DEFAULT_SEEK_SENSITIVITY_PERCENT = 100
+    const val MAX_SEEK_SENSITIVITY_PERCENT = 300
+
     enum class GestureZone { LEFT, CENTER, RIGHT }
 
     data class VolumeBoostValue(
@@ -84,6 +90,81 @@ object PlayerGestureMath {
         if (durationMs <= 0L) return startPositionMs.coerceAtLeast(0L)
         return (startPositionMs + horizontalSeekDeltaMs(dx, width, sensitivity, durationMs, fineScrubFraction))
             .coerceIn(0L, durationMs)
+    }
+
+    /**
+     * Maps finger horizontal speed (in screen widths per second) to a seek-rate multiplier.
+     * Slow movement gives fine precision (~0.25×), steady dragging sits near 1.0×, and fast
+     * swipes accelerate smoothly up to 5.0×.
+     */
+    fun touchSeekVelocityMultiplier(screensPerSecond: Float): Float {
+        val speed = screensPerSecond.coerceIn(0f, 6f)
+        return (0.25 + 1.75 * speed.toDouble().pow(1.15)).toFloat().coerceAtMost(5.0f)
+    }
+
+    /**
+     * Incremental signed seek delta for a single touch move sample, scaling with both the user's
+     * adjustable [sensitivityPercent] (25–300%) and finger velocity so slow drags allow fine
+     * control while fast swipes cover large spans smoothly.
+     */
+    fun incrementalHorizontalSeekDeltaMs(
+        stepDx: Float,
+        dtMs: Long,
+        width: Float,
+        sensitivityPercent: Int,
+        durationMs: Long,
+        fineScrubFraction: Float = 0f,
+        smoothedSpeedScreensPerSec: Float? = null,
+    ): Double {
+        if (width <= 0f || durationMs <= 0L || stepDx == 0f) return 0.0
+        val sensitivityScale = sensitivityPercent
+            .coerceIn(MIN_SEEK_SENSITIVITY_PERCENT, MAX_SEEK_SENSITIVITY_PERCENT) / 100.0
+        val speed = smoothedSpeedScreensPerSec
+            ?: (abs(stepDx) / width / (dtMs.coerceAtLeast(1L) / 1_000f))
+        val velocityGain = touchSeekVelocityMultiplier(speed).toDouble()
+        val precisionScale = 1.0 - 0.85 * fineScrubFraction.coerceIn(0f, 1f).toDouble()
+        val baseSweepMs = GestureSensitivity.NORMAL.sweepDurationMs.toDouble()
+        val delta = (stepDx.toDouble() / width.toDouble()) * baseSweepMs * sensitivityScale * velocityGain * precisionScale
+        return delta.coerceIn(-durationMs.toDouble(), durationMs.toDouble())
+    }
+
+    /**
+     * Progressive per-tick step for held seek (keyboard arrows / J-L or held on-screen skip
+     * buttons). Starts gentle (~2 s per tick at 100%) and accelerates smoothly the longer the
+     * control is held (~6.5 s at 1 s, ~20 s at 2 s, ~42.5 s at 3 s, capped cleanly and scaled by
+     * [sensitivityPercent]). Short videos cap each tick to 15% of duration so they stay controllable.
+     */
+    fun holdSeekStepMs(
+        elapsedHoldMs: Long,
+        sensitivityPercent: Int = DEFAULT_SEEK_SENSITIVITY_PERCENT,
+        durationMs: Long = 0L,
+    ): Long {
+        val elapsedSec = elapsedHoldMs.coerceAtLeast(0L) / 1_000.0
+        val baseStepMs = (2_000.0 + 4_500.0 * elapsedSec * elapsedSec).coerceAtMost(90_000.0)
+        val sensitivityScale = sensitivityPercent
+            .coerceIn(MIN_SEEK_SENSITIVITY_PERCENT, MAX_SEEK_SENSITIVITY_PERCENT) / 100.0
+        val scaled = (baseStepMs * sensitivityScale).roundToLong().coerceAtLeast(500L)
+        if (durationMs <= 0L) return scaled
+        val durationCap = maxOf(2_000L, (durationMs * 0.15).roundToLong())
+        return scaled.coerceAtMost(durationCap)
+    }
+
+    /**
+     * Computes the seek jump for repeated rapid taps on keyboard forward/backward keys. The first
+     * two taps stay at [baseStepMs] for predictable single/double taps; further rapid taps in the
+     * same direction accelerate progressively and scale with [sensitivityPercent].
+     */
+    fun rapidKeyTapSeekDeltaMs(
+        consecutiveTaps: Int,
+        baseStepMs: Long,
+        sensitivityPercent: Int = DEFAULT_SEEK_SENSITIVITY_PERCENT,
+    ): Long {
+        val base = baseStepMs.coerceAtLeast(1_000L)
+        if (consecutiveTaps <= 2) return base
+        val sensitivityScale = sensitivityPercent
+            .coerceIn(MIN_SEEK_SENSITIVITY_PERCENT, MAX_SEEK_SENSITIVITY_PERCENT) / 100.0
+        val ramp = 1.0 + 0.5 * (consecutiveTaps - 2).coerceAtMost(8)
+        return (base * ramp * sensitivityScale).roundToLong().coerceAtLeast(base / 2L)
     }
 
     /** Positive dy lowers brightness; a value below zero requests Android automatic brightness. */

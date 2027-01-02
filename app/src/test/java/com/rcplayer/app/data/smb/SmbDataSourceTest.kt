@@ -155,13 +155,21 @@ class SmbDataSourceTest {
         }
         val localStream = SmbStream({ config }, localAdapter, null)
         localStream.open("smb://nas/old.mkv", 0, -1)
-        val oldRead = Thread { runCatching { localStream.read(ByteArray(1), 0, 1) } }.apply { start() }
+        val oldReadStarted = CountDownLatch(1)
+        val oldRead = Thread {
+            oldReadStarted.countDown()
+            runCatching { localStream.read(ByteArray(1), 0, 1) }
+        }.apply { start() }
         assertTrue(started.await(2, TimeUnit.SECONDS))
+        assertTrue(oldReadStarted.await(2, TimeUnit.SECONDS))
+        awaitCondition { oldRead.state == Thread.State.WAITING || oldRead.state == Thread.State.TIMED_WAITING }
 
         val beforeSeek = System.nanoTime()
         localStream.open("smb://nas/new.mkv", 3, -1)
         val seekMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - beforeSeek)
         assertTrue("seek waited for old SMB read: ${seekMs}ms", seekMs < 1_000)
+        oldRead.join(1_000)
+        assertFalse(oldRead.isAlive)
         awaitCondition { oldHandle.closed }
         assertTrue(oldHandle.closed)
         val newBytes = ByteArray(1)
@@ -169,7 +177,6 @@ class SmbDataSourceTest {
         assertEquals(3.toByte(), newBytes[0])
         localStream.close()
         finishRead.countDown()
-        oldRead.join(1_000)
     }
 
     @Test fun producerClosesHandleAfterReachingEof() {

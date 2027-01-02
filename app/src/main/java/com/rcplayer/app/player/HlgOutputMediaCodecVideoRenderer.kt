@@ -13,6 +13,7 @@ import androidx.media3.common.util.ExperimentalApi
 import androidx.media3.effect.SingleInputVideoGraph
 import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.FormatHolder
+import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.video.MediaCodecVideoRenderer
 import androidx.media3.exoplayer.video.PlaybackVideoGraphWrapper
 import androidx.media3.exoplayer.video.VideoFrameReleaseControl
@@ -26,13 +27,54 @@ internal class HlgOutputMediaCodecVideoRenderer(
         return super.onInputFormatChanged(formatHolder)
     }
 
+    /** The effect pipeline draws to the screen itself and stays connected to it once it has. */
+    private var usesEffects = false
+    private var videoOutput: Any? = null
+    private var videoOutputResolution: Any? = null
+
+    /** True while this renderer is off and has let go of the screen for the software decoder. */
+    private var outputReleased = false
+
     override fun handleMessage(messageType: Int, message: Any?) {
-        if (messageType == MESSAGE_RECONFIGURE_COLOR_TRANSFER) {
-            // The output transfer request is only read when MediaCodec is configured.
-            releaseCodec()
-            return
+        when (messageType) {
+            MESSAGE_RECONFIGURE_COLOR_TRANSFER -> {
+                // The output transfer request is only read when MediaCodec is configured.
+                releaseCodec()
+                return
+            }
+            Renderer.MSG_SET_VIDEO_EFFECTS -> usesEffects = true
+            Renderer.MSG_SET_VIDEO_OUTPUT -> {
+                videoOutput = message
+                if (outputReleased) return
+            }
+            Renderer.MSG_SET_VIDEO_OUTPUT_RESOLUTION -> {
+                videoOutputResolution = message
+                if (outputReleased) return
+            }
         }
         super.handleMessage(messageType, message)
+    }
+
+    /**
+     * A Surface takes one producer at a time. The effect pipeline keeps its EGL surface after the
+     * renderer is disabled, so the software decoder could not draw on the same screen. Clearing the
+     * output is what makes Media3 destroy it, and it does so before returning.
+     */
+    override fun onDisabled() {
+        super.onDisabled()
+        if (usesEffects && videoOutput != null) {
+            super.handleMessage(Renderer.MSG_SET_VIDEO_OUTPUT, null)
+            outputReleased = true
+        }
+    }
+
+    override fun onEnabled(joining: Boolean, mayRenderStartOfStream: Boolean) {
+        super.onEnabled(joining, mayRenderStartOfStream)
+        if (!outputReleased) return
+        outputReleased = false
+        val output = videoOutput ?: return
+        super.handleMessage(Renderer.MSG_SET_VIDEO_OUTPUT, output)
+        videoOutputResolution?.let { super.handleMessage(Renderer.MSG_SET_VIDEO_OUTPUT_RESOLUTION, it) }
     }
 
     /**

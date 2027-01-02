@@ -5,6 +5,24 @@ section as the release notes. Format: "## <version> (<yyyy-mm-dd>)", then "### <
 groups of "- " points. Newest first.
 -->
 
+## 0.8.0 (2027-01-03)
+
+### New
+- Built-in FFmpeg 9.0.1 multi-decoder and demuxer for difficult and legacy formats including TS, M2TS, MTS, MKV, MP4, AVI, WMV, ASF, FLV, VOB, RM/RMVB, OGV and raw streams (25 video decoders and 20 audio decoders, automatic fallback and broadcast deinterlacing).
+- Decoders & Engine Logging manager in the Lab tab: inspect built-in FFmpeg and hardware codec inventories, toggle FFmpeg video/audio/demuxer engines individually, and view a live diagnostic console.
+- Velocity-sensitive touch scrubbing and progressive accelerating hold-to-seek for on-screen buttons, keyboard and handheld controllers, plus a 25%–300% Seek Sensitivity slider in Settings.
+- Flat 8-tool horizontal full-screen toolbar (`Speed · Audio · Subs · Resize · Compare · Picture · AI · Playlist`) with the redundant More popup removed and Keyboard Shortcuts moved into Settings.
+- Folder-scoped Playlist inside the player (lists only videos from the current folder) and wider, comfortably spaced landscape transport controls.
+
+### Fixed
+- Native FFmpeg stability and safety: zeroed audio decoder input padding, reset resampler state across seeks/flushes, eliminated a lock-ordering deadlock and interrupted-release race in the software video decoder, cleaned up worker threads on decoder init failure, and rejected malformed zero-length NAL packets.
+- Preloaded next-item decoder fallback errors no longer cut off and skip the currently playing video.
+- Eliminated per-frame GL texture wrapper allocations on the AI/enhancement render thread and accurately labeled shader CPU submission timing.
+- Touch scrubbing now starts from the live playback position after a finger dwell, `Ctrl + ←/→` no longer auto-repeats at 5 minutes per second, Quad-view dividers expose separate horizontal and vertical accessibility sliders, the Engine Log console stays scrolled when full, and removed a stray prefix on sleep timer text.
+- Hardened in-app updater: validates `Content-Range` on partial resumes, recovers cleanly from HTTP 416 or mismatched `.part` files, tightens loopback URL checks, discards corrupt or conflicting-signature APKs, expires stale install flags, and enforces HTTPS-only release feed redirects.
+- Hardened networking and casting: strips credentials across cross-origin HTTP redirects, enforces same-host checks on UPnP/DLNA device descriptions, adds FTP `SIZE` lookup, DLNA directory pagination, single-pass XML entity decoding, immediate socket teardown on cancelled endpoint probes/prefetches, appends BouncyCastle at lowest JCA priority, stops a connecting TV when switching cast targets, parses namespaced TV transport state XML, and skips unsupported binary `.sup` subtitles when casting.
+- Expanded `AndroidManifest.xml` intent filters with container MIME types and all supported video extensions, fixed `SessionOnlySecretVault` credential removal, switched AI model verification to streaming SHA-256, preserved numeric TV show titles like `2020` in TMDB parsing, and fixed SAF subtitle folder persistence.
+
 ## 0.7.1 (2027-01-02)
 
 ### Faster

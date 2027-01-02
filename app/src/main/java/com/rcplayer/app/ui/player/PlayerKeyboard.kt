@@ -10,7 +10,7 @@ import com.rcplayer.app.core.model.TrackOption
 /** A player control reachable from a key. [repeats] ones keep going while the key is held. */
 internal enum class KeyAction(val repeats: Boolean = false) {
     PLAY_PAUSE, PLAY, PAUSE,
-    BACK_10(true), FORWARD_10(true), BACK_60(true), FORWARD_60(true),
+    BACK_10(true), FORWARD_10(true), BACK_60, FORWARD_60,
     VOLUME_UP(true), VOLUME_DOWN(true), MUTE,
     NEXT, PREVIOUS,
     SLOWER, FASTER, NORMAL_SPEED,
@@ -150,11 +150,11 @@ internal class PlayerKeyboard {
     }
 }
 
-/** Shown by F1 or "/", and from the More menu. */
+/** Shown by F1 or "/", and from Settings. */
 internal val KeyboardHelp = listOf(
     "Space, K, OK, Enter" to "Play or pause",
-    "← →  or  J L" to "Back or forward 10 s",
-    "Hold ← →  or  J L" to "Keep going, 20 s at a time",
+    "← →  or  J L" to "Back or forward 10 s (rapid taps accelerate)",
+    "Hold ← →  or  J L" to "Seek faster the longer you hold",
     "Ctrl + ← →" to "Back or forward 1 min",
     "↑ ↓" to "Volume",
     "M" to "Mute",
@@ -167,7 +167,7 @@ internal val KeyboardHelp = listOf(
     "S or C" to "Subtitles",
     "B" to "Audio track",
     "R" to "Repeat",
-    "Q" to "Queue",
+    "Q" to "Playlist",
     "Tab" to "Move between buttons",
     "Esc, Back" to "Go back",
 )

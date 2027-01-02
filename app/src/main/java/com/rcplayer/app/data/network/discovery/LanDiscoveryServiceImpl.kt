@@ -93,8 +93,12 @@ fun parseUpnpDeviceDescription(locationUrl: String, xml: String): DiscoveredHost
         val service = (0 until services.length).asSequence().map { services.item(it) as Element }
             .first { it.field("serviceType").split(':').contains("ContentDirectory") }
         val path = service.field("controlURL").ifEmpty { return null }
-        val base = httpUrl(root.field("URLBase")) ?: location
-        val control = httpUrl(URL(base, path).toString()) ?: return null
+        val base = httpUrl(root.field("URLBase"))
+            ?.takeIf { it.host.equals(location.host, ignoreCase = true) }
+            ?: location
+        val control = httpUrl(URL(base, path).toString())
+            ?.takeIf { it.host.equals(location.host, ignoreCase = true) }
+            ?: return null
         val manufacturer = root.field("manufacturer")
         val modelName = root.field("modelName")
         val typeHint = listOf(manufacturer, modelName).filter { it.isNotBlank() }
@@ -116,6 +120,7 @@ class LanDiscoveryServiceImpl(context: Context) : NetworkDiscoveryService {
     private val scanning = MutableStateFlow(false)
     override val discoveredHostsFlow = hosts.asStateFlow()
     override val isScanningFlow = scanning.asStateFlow()
+    private val scanScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var scan: Job? = null
 
     private class Lan(val network: Network, val address: String, val prefixLength: Int)
@@ -144,7 +149,7 @@ class LanDiscoveryServiceImpl(context: Context) : NetworkDiscoveryService {
     @Synchronized override fun startScan() {
         if (scan != null) return
         hosts.value = emptyList()
-        val job = CoroutineScope(SupervisorJob() + Dispatchers.IO).launch(start = CoroutineStart.LAZY) {
+        val job = scanScope.launch(start = CoroutineStart.LAZY) {
             val owner = coroutineContext.job
             val lan = lanNetwork()
             // Without a Wi-Fi network (this phone is the hotspot) fall back to the interface list.

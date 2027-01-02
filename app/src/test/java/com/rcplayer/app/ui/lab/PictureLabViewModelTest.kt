@@ -101,7 +101,32 @@ internal class MemorySettings : SettingsStore {
         settingsFlow.value = settingsFlow.value.copy(longPressSpeed = speed.coerceIn(1f, 4f))
     }
     override suspend fun setSeekSensitivity(sensitivity: GestureSensitivity) {
-        settingsFlow.value = settingsFlow.value.copy(seekSensitivity = sensitivity)
+        settingsFlow.value = settingsFlow.value.copy(
+            seekSensitivity = sensitivity,
+            seekSensitivityPercent = sensitivity.defaultPercent,
+        )
+    }
+    override suspend fun setSeekSensitivityPercent(percent: Int) {
+        val clamped = percent.coerceIn(25, 300)
+        settingsFlow.value = settingsFlow.value.copy(
+            seekSensitivityPercent = clamped,
+            seekSensitivity = GestureSensitivity.nearestForPercent(clamped),
+        )
+    }
+    override suspend fun setDecoderMode(mode: com.rcplayer.app.core.model.DecoderMode) {
+        settingsFlow.value = settingsFlow.value.copy(decoderMode = mode)
+    }
+    override suspend fun setFfmpegVideoDecoderEnabled(enabled: Boolean) {
+        settingsFlow.value = settingsFlow.value.copy(ffmpegVideoDecoderEnabled = enabled)
+    }
+    override suspend fun setFfmpegAudioDecoderEnabled(enabled: Boolean) {
+        settingsFlow.value = settingsFlow.value.copy(ffmpegAudioDecoderEnabled = enabled)
+    }
+    override suspend fun setFfmpegReaderFallbackEnabled(enabled: Boolean) {
+        settingsFlow.value = settingsFlow.value.copy(ffmpegReaderFallbackEnabled = enabled)
+    }
+    override suspend fun setEngineLoggingEnabled(enabled: Boolean) {
+        settingsFlow.value = settingsFlow.value.copy(engineLoggingEnabled = enabled)
     }
     private var tmdbKey: String? = null
     override fun getTmdbApiKey(): String? = tmdbKey
@@ -422,6 +447,7 @@ class PictureLabViewModelTest {
         vm.setDoubleTapSeekSeconds(500)
         vm.setLongPressSpeed(9f)
         vm.setSeekSensitivity(GestureSensitivity.HIGH)
+        vm.setSeekSensitivityPercent(145)
         vm.selectSubtitleSize(SubtitleSizePreset.EXTRA_LARGE)
         vm.setMatchRefreshRate(true)
         vm.setBackgroundAudioEnabled(true)
@@ -439,7 +465,8 @@ class PictureLabViewModelTest {
         assertFalse(saved.longPressSpeedEnabled)
         assertEquals(120, saved.doubleTapSeekSeconds)
         assertEquals(4f, saved.longPressSpeed)
-        assertEquals(GestureSensitivity.HIGH, saved.seekSensitivity)
+        assertEquals(GestureSensitivity.NORMAL, saved.seekSensitivity)
+        assertEquals(145, saved.seekSensitivityPercent)
         assertEquals(SubtitleSizePreset.EXTRA_LARGE, saved.subtitleSize)
         assertTrue(saved.matchRefreshRate)
         assertTrue(saved.backgroundAudioEnabled)
@@ -450,6 +477,48 @@ class PictureLabViewModelTest {
         runCurrent()
         assertFalse(vm.uiState.value.tmdbArtworkEnabled)
         assertNull(store.getTmdbApiKey())
+    }
+
+    @Test fun decoderLabTogglesAndEngineLoggingPersistAndExport() = runTest {
+        val logger = com.rcplayer.app.player.PlaybackEngineLogger(emitToLogcat = false)
+        val inspector = object : com.rcplayer.app.player.DecoderCapabilityInspector {
+            override fun inspect() = com.rcplayer.app.core.model.DecoderEngineSnapshot(
+                ffmpegAvailable = true,
+                ffmpegVersion = "9.0.1",
+            )
+        }
+        val vm = PictureLabViewModel(
+            settingsStore = store,
+            hdrCapabilityChecker = object : HdrCapabilityChecker {
+                override fun inspectDeviceCapabilities() = DeviceHdrCapabilities()
+            },
+            scope = backgroundScope,
+            aiModelManager = aiManager,
+            decoderCapabilityInspector = inspector,
+            engineLogger = logger,
+        )
+        runCurrent()
+
+        vm.setDecoderMode(com.rcplayer.app.core.model.DecoderMode.SOFTWARE_FFMPEG)
+        vm.setFfmpegVideoDecoderEnabled(false)
+        vm.setFfmpegAudioDecoderEnabled(false)
+        vm.setFfmpegReaderFallbackEnabled(false)
+        vm.setEngineLoggingEnabled(true)
+        logger.info("Video", "Decoder ffmpeg-mpeg2video ready")
+        runCurrent()
+
+        val saved = store.settingsFlow.value
+        assertEquals(com.rcplayer.app.core.model.DecoderMode.SOFTWARE_FFMPEG, saved.decoderMode)
+        assertFalse(saved.ffmpegVideoDecoderEnabled)
+        assertFalse(saved.ffmpegAudioDecoderEnabled)
+        assertFalse(saved.ffmpegReaderFallbackEnabled)
+        assertTrue(saved.engineLoggingEnabled)
+        assertTrue(logger.isEnabled)
+        assertTrue(vm.exportEngineLogs().contains("ffmpeg-mpeg2video"))
+
+        vm.clearEngineLogs()
+        runCurrent()
+        assertTrue(vm.uiState.value.engineLogs.isEmpty())
     }
 
     @Test fun failedDownloadDoesNotAutoActivateAndRetryAutoActivates() = runTest {

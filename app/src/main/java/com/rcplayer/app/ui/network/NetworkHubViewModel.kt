@@ -64,6 +64,7 @@ class NetworkHubViewModel(
     private val tabJobs = mutableMapOf<String, Job>()
     private val lastAutoMergedByProfile = mutableMapOf<String, NetworkHostProfile>()
     private var reconciling = false
+    private var reconcilePending = false
     private var savedSortField: BrowserSortField? = null
     private var savedSortOrder: BrowserSortOrder = BrowserSortOrder.ASCENDING
 
@@ -82,9 +83,14 @@ class NetworkHubViewModel(
                     var changed = false
                     val updatedTabs = current.tabs.map { tab ->
                         val latest = byId[tab.profile.id]
-                        if (latest != null && latest.isFavorite != tab.profile.isFavorite) {
+                        if (latest != null && latest != tab.profile) {
                             changed = true
-                            tab.copy(profile = tab.profile.copy(isFavorite = latest.isFavorite))
+                            tab.copy(
+                                profile = latest,
+                                breadcrumbs = if (latest.displayName != tab.profile.displayName) {
+                                    replaceRootBreadcrumb(tab.breadcrumbs, latest.displayName)
+                                } else tab.breadcrumbs,
+                            )
                         } else tab
                     }
                     if (changed) current.copy(savedProfiles = profiles, profilesLoaded = true).withTabs(updatedTabs, current.activeTabId)
@@ -903,40 +909,50 @@ class NetworkHubViewModel(
     private suspend fun reconcileDiscoveredHosts(
         discoveredHosts: List<DiscoveredHost>,
     ) {
-        if (reconciling) return
+        if (reconciling) {
+            reconcilePending = true
+            return
+        }
         reconciling = true
         try {
-            for (discovered in discoveredHosts) {
-                // Read for every host: the user can edit or delete one while another is being saved.
-                val saved = profileStore.profilesFlow.first()
-                val matched = findMatchingSavedProfile(discovered, saved) ?: continue
-                val result = mergeIfNeeded(matched, discovered) ?: continue
-                val (merged, ipChanged) = result
-                if (lastAutoMergedByProfile[merged.id] == merged) continue
-                try {
-                    profileStore.saveProfile(merged)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    continue
-                }
-                lastAutoMergedByProfile[merged.id] = merged
-                updateTabsForProfile(merged.id) { tab ->
-                    tab.copy(
-                        profile = merged,
-                        activeEndpointHost = merged.host,
-                        breadcrumbs = replaceRootBreadcrumb(tab.breadcrumbs, merged.displayName),
-                        statusNotice = if (ipChanged) "Updated IP → ${merged.host}" else tab.statusNotice,
-                    )
-                }
-                if (ipChanged) {
-                    state.update {
-                        it.copy(lastAutoMergeNotice = "Updated ${merged.displayName} IP → ${merged.host} (credentials preserved)")
+            var hostsToProcess = discoveredHosts
+            while (true) {
+                reconcilePending = false
+                for (discovered in hostsToProcess) {
+                    // Read for every host: the user can edit or delete one while another is being saved.
+                    val saved = profileStore.profilesFlow.first()
+                    val matched = findMatchingSavedProfile(discovered, saved) ?: continue
+                    val result = mergeIfNeeded(matched, discovered) ?: continue
+                    val (merged, ipChanged) = result
+                    if (lastAutoMergedByProfile[merged.id] == merged) continue
+                    try {
+                        profileStore.saveProfile(merged)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        continue
+                    }
+                    lastAutoMergedByProfile[merged.id] = merged
+                    updateTabsForProfile(merged.id) { tab ->
+                        tab.copy(
+                            profile = merged,
+                            activeEndpointHost = merged.host,
+                            breadcrumbs = replaceRootBreadcrumb(tab.breadcrumbs, merged.displayName),
+                            statusNotice = if (ipChanged) "Updated IP → ${merged.host}" else tab.statusNotice,
+                        )
+                    }
+                    if (ipChanged) {
+                        state.update {
+                            it.copy(lastAutoMergeNotice = "Updated ${merged.displayName} IP → ${merged.host} (credentials preserved)")
+                        }
                     }
                 }
+                if (!reconcilePending) break
+                hostsToProcess = state.value.discoveredHosts
             }
         } finally {
             reconciling = false
+            reconcilePending = false
         }
     }
 

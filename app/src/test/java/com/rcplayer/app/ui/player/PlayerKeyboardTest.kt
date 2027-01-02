@@ -70,4 +70,20 @@ class PlayerKeyboardTest {
         assertEquals(second, nextSubtitleTrack(listOf(first.copy(selected = true), second)))
         assertNull(nextSubtitleTrack(listOf(first, second.copy(selected = true))))
     }
+
+    @Test
+    fun keySeekLabelFormatsForwardAndBackwardDeltas() {
+        assertEquals("+10 s", formatKeySeekLabel(10_000L))
+        assertEquals("−10 s", formatKeySeekLabel(-10_000L))
+        assertEquals("+40 s", formatKeySeekLabel(40_000L))
+        assertEquals("−25 s", formatKeySeekLabel(-25_000L))
+    }
+
+    @Test
+    fun minuteJumpsDoNotAutoRepeatWhenHeld() {
+        org.junit.Assert.assertFalse(KeyAction.BACK_60.repeats)
+        org.junit.Assert.assertFalse(KeyAction.FORWARD_60.repeats)
+        org.junit.Assert.assertTrue(KeyAction.BACK_10.repeats)
+        org.junit.Assert.assertTrue(KeyAction.FORWARD_10.repeats)
+    }
 }

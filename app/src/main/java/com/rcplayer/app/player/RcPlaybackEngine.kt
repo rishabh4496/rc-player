@@ -5,6 +5,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -17,6 +18,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackException.*
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Timeline
 import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.common.Tracks
 import androidx.media3.common.VideoFrameProcessingException
@@ -28,6 +30,7 @@ import androidx.media3.datasource.TransferListener
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.DecoderCounters
+import androidx.media3.exoplayer.ExoPlaybackException
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter
@@ -36,6 +39,9 @@ import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.extractor.DefaultExtractorsFactory
+import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory
+import androidx.media3.extractor.ts.TsExtractor
 import androidx.media3.extractor.metadata.Chapter as Media3Chapter
 import androidx.media3.extractor.metadata.id3.ChapterFrame
 import androidx.media3.extractor.metadata.id3.TextInformationFrame
@@ -68,6 +74,9 @@ import com.rcplayer.app.player.ai.NcnnSuperResolutionGlEffect
 import com.rcplayer.app.player.ai.RawFrameCaptureGlEffect
 import com.rcplayer.app.player.ai.SharedRawFrameHolder
 import com.rcplayer.app.player.ai.ParsedMpvShader
+import com.rcplayer.app.player.ffmpeg.FfmpegCodecs
+import com.rcplayer.app.player.ffmpeg.FfmpegLibrary
+import com.rcplayer.app.player.ffmpeg.FfmpegMediaSourceFactory
 import com.rcplayer.app.platform.isHlsLink
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -145,24 +154,64 @@ fun clampAudioBoostDb(db: Int): Int = db.coerceIn(0, 15)
 internal fun <T> filterDecoderCandidates(
     mode: DecoderMode,
     isAudio: Boolean,
-    mimeType: String?,
     decoders: List<T>,
     hardwareAccelerated: (T) -> Boolean,
     softwareOnly: (T) -> Boolean,
-): List<T> = when (mode) {
-    DecoderMode.AUTO -> decoders
-    // Android's audio decoders are software ones, so "hardware only" applies to video alone.
-    DecoderMode.HARDWARE -> if (isAudio) decoders else decoders.filter(hardwareAccelerated)
-    DecoderMode.SOFTWARE_FFMPEG -> when {
-        isAudio && mimeType in ffmpegAudioMimeTypes -> emptyList()
-        else -> decoders.filter(softwareOnly)
+    ffmpegDecodes: Boolean,
+    /** Android's decoder already failed on this track of this file. */
+    failedBefore: Boolean = false,
+    /** Android's own software decoder for this format is a poor substitute for hardware. */
+    weakSoftwareDecoder: Boolean = false,
+): List<T> {
+    // Offering no Android decoder hands the track to the FFmpeg renderer.
+    val useFfmpeg = ffmpegDecodes &&
+        (failedBefore || (weakSoftwareDecoder && decoders.none(hardwareAccelerated)))
+    return when (mode) {
+        DecoderMode.AUTO -> if (useFfmpeg) emptyList() else decoders
+        // Android's audio decoders are software ones, so "hardware only" applies to video alone.
+        DecoderMode.HARDWARE -> when {
+            !isAudio -> decoders.filter(hardwareAccelerated)
+            useFfmpeg -> emptyList()
+            else -> decoders
+        }
+        DecoderMode.SOFTWARE_FFMPEG -> if (ffmpegDecodes) emptyList() else decoders.filter(softwareOnly)
     }
 }
 
-private val ffmpegAudioMimeTypes = setOf(
-    "audio/ac3", "audio/eac3", "audio/eac3-joc", "audio/vnd.dts", "audio/vnd.dts.hd",
-    "audio/vnd.dts.uhd", "audio/true-hd", "audio/flac",
-)
+/**
+ * Android's software MPEG-4 decoder handles only the simplest profile and silently drops the
+ * B-frames of DivX and Xvid files, so without a hardware decoder FFmpeg plays these.
+ */
+private val weakAndroidSoftwareFormats = setOf(MimeTypes.VIDEO_MP4V, MimeTypes.VIDEO_MPEG2)
+
+/** Media3's readers, set up for broadcast recordings that start mid-picture or mix up their timing. */
+@OptIn(UnstableApi::class)
+private fun mediaExtractors(): DefaultExtractorsFactory = DefaultExtractorsFactory()
+    .setTsExtractorFlags(
+        DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES or
+            DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS or
+            DefaultTsPayloadReaderFactory.FLAG_ENABLE_HDMV_DTS_AUDIO_STREAMS,
+    )
+    // The duration and seek positions come from timestamps this far from either end.
+    .setTsExtractorTimestampSearchBytes(10 * TsExtractor.DEFAULT_TIMESTAMP_SEARCH_BYTES)
+    .setConstantBitrateSeekingEnabled(true)
+
+/**
+ * Whether Media3's reader left the file without a picture or sound it should have had. Its transport
+ * and program stream readers drop streams they do not know, so those may be missing audio too.
+ */
+@OptIn(UnstableApi::class)
+internal fun needsFfmpegReader(tracks: Tracks): Boolean {
+    if (tracks.groups.isEmpty()) return false
+    val unsupported = listOf(C.TRACK_TYPE_VIDEO, C.TRACK_TYPE_AUDIO).any { type ->
+        tracks.containsType(type) && !tracks.isTypeSupported(type, /* allowExceedsCapabilities= */ true)
+    }
+    if (unsupported || !tracks.containsType(C.TRACK_TYPE_VIDEO)) return true
+    val mayDropStreams = tracks.groups.any { group ->
+        group.getTrackFormat(0).containerMimeType in setOf(MimeTypes.VIDEO_MP2T, MimeTypes.VIDEO_PS)
+    }
+    return mayDropStreams && !tracks.containsType(C.TRACK_TYPE_AUDIO)
+}
 
 private fun decoderLabel(name: String): String = when {
     name.contains("ffmpeg", ignoreCase = true) -> "SW · FFmpeg"
@@ -577,6 +626,7 @@ class RcPlaybackEngine(
     hdrChecker: HdrCapabilityChecker,
     private val isNextPrefetchedProvider: (String?) -> Boolean = { false },
     customMediaDataSourceFactory: DataSource.Factory? = null,
+    private val engineLogger: PlaybackEngineLogger = PlaybackEngineLogger(),
 ) : PlaybackEngine {
     private val device = hdrChecker.inspectDeviceCapabilities()
     private val resolver = HdrModeResolver()
@@ -623,6 +673,19 @@ class RcPlaybackEngine(
     @Volatile
     private var decoderMode = DecoderMode.AUTO
     @Volatile
+    private var ffmpegVideoEnabled = true
+    @Volatile
+    private var ffmpegAudioEnabled = true
+    @Volatile
+    private var ffmpegReaderEnabled = true
+    private val fallbacks = PlaybackFallbacks()
+    /** The current item's fallback, read by the codec selector on the playback thread. */
+    @Volatile
+    private var itemFallback = PlaybackFallback()
+    /** FFmpeg is decoding the picture, which the GPU effects cannot be applied to. */
+    private var softwareDecoding = false
+    private var silentSinceMs = 0L
+    @Volatile
     private var released: Boolean = false
     private val aiStrength = AtomicReference(0.8f)
     private val vividAmount = AtomicReference(0f)
@@ -656,7 +719,12 @@ class RcPlaybackEngine(
     override fun livePositionMs(itemId: String): Long? =
         exoPlayer.currentPosition.coerceAtLeast(0L).takeIf { exoPlayer.currentMediaItem?.mediaId == itemId }
 
-    private val renderersFactory = object : AudioDelayRenderersFactory(context, audioDelayMs::get) {
+    private val renderersFactory = object : AudioDelayRenderersFactory(
+        context,
+        audioDelayMs::get,
+        { decoderMode != DecoderMode.HARDWARE && ffmpegVideoEnabled },
+        { ffmpegAudioEnabled },
+    ) {
         override fun getCodecAdapterFactory(): MediaCodecAdapter.Factory = HdrMediaCodecAdapterFactory(
             delegate = super.getCodecAdapterFactory(),
             device = device,
@@ -688,16 +756,26 @@ class RcPlaybackEngine(
         setEnableDecoderFallback(true)
         setMediaCodecSelector(MediaCodecSelector { mimeType, requiresSecureDecoder, requiresTunneling ->
             val decoders = MediaCodecUtil.getDecoderInfos(mimeType, requiresSecureDecoder, requiresTunneling)
+            val isAudio = mimeType.startsWith("audio/")
+            val ffmpegAllowedForTrack = if (isAudio) ffmpegAudioEnabled else ffmpegVideoEnabled
             filterDecoderCandidates(
                 decoderMode,
-                mimeType.startsWith("audio/"),
-                mimeType,
+                isAudio,
                 decoders,
                 MediaCodecInfo::hardwareAccelerated,
                 MediaCodecInfo::softwareOnly,
+                ffmpegDecodes = !requiresSecureDecoder &&
+                    ffmpegAllowedForTrack &&
+                    FfmpegLibrary.hasDecoder(FfmpegCodecs.decoderFor(mimeType)),
+                failedBefore = if (isAudio) itemFallback.softwareAudio else itemFallback.softwareVideo,
+                weakSoftwareDecoder = mimeType in weakAndroidSoftwareFormats,
             )
         })
     }
+
+    private val dataSources = customMediaDataSourceFactory
+        ?: RoutingDataSourceFactory(smbDataSourceFactory, DefaultDataSource.Factory(context))
+    private val subtitleParsers = DelayAwareSubtitleParserFactory(subtitleDelayMs::get)
 
     val exoPlayer: ExoPlayer = ExoPlayer.Builder(context, renderersFactory)
         .setAudioAttributes(
@@ -710,10 +788,13 @@ class RcPlaybackEngine(
         // Unplugging headphones or losing Bluetooth pauses instead of switching to the speaker.
         .setHandleAudioBecomingNoisy(true)
         .setMediaSourceFactory(
-            DefaultMediaSourceFactory(
-                customMediaDataSourceFactory
-                    ?: RoutingDataSourceFactory(smbDataSourceFactory, DefaultDataSource.Factory(context)),
-            ).setSubtitleParserFactory(DelayAwareSubtitleParserFactory(subtitleDelayMs::get)),
+            FallbackMediaSourceFactory(
+                DefaultMediaSourceFactory(dataSources, mediaExtractors())
+                    .setSubtitleParserFactory(subtitleParsers),
+                FfmpegMediaSourceFactory(dataSources, subtitleParsers),
+                fallbacks,
+                { ffmpegReaderEnabled },
+            ),
         )
         .setLoadControl(
             DefaultLoadControl.Builder()
@@ -836,7 +917,17 @@ class RcPlaybackEngine(
                 }
             }
 
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                // Some files Media3 plays it cannot seek in (FLV without an index); FFmpeg can.
+                if (playbackState == Player.STATE_READY && !exoPlayer.isCurrentMediaItemSeekable &&
+                    !exoPlayer.isCurrentMediaItemLive
+                ) {
+                    tryFallback(PlaybackFailure.CONTAINER)
+                }
+            }
+
             override fun onTracksChanged(tracks: Tracks) {
+                if (recoverUnplayableTracks(tracks)) return
                 updateTracks(tracks)
                 replaceChaptersFromTracks(tracks)
                 updateMediaStats()
@@ -860,7 +951,9 @@ class RcPlaybackEngine(
                 if (previousItemId != nextItemId) {
                     pendingExternalSubtitleId = null
                     resetSubtitleTrackSelection()
-                    state.update { it.copy(externalSubtitleUri = null, subtitleTracks = emptyList()) }
+                    state.update {
+                        it.copy(externalSubtitleUri = null, subtitleTracks = emptyList(), errorMessage = null)
+                    }
                 }
                 if (scrubbing) finishScrubbing()
                 dropPendingTapSeek()
@@ -876,6 +969,10 @@ class RcPlaybackEngine(
                 }
                 reapplyRequestedSpeed()
                 publishPosition()
+                // The decoder for this item was picked while the previous one still decided the choice.
+                if (useFallbackOf(nextItemId) && reason != Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) {
+                    reloadQueue(exoPlayer.currentMediaItemIndex, exoPlayer.currentPosition)
+                }
                 if (backgrounded) applyWakeMode(currentQueueItem())
                 if (aiInferenceSlow && !standInActive) {
                     aiErrorMessage = null
@@ -890,12 +987,21 @@ class RcPlaybackEngine(
 
             override fun onPlayerError(error: PlaybackException) {
                 val isVideoEffectError = isVideoEffectPlaybackError(error)
+                val inAudio = (error as? ExoPlaybackException)?.let {
+                    it.type == ExoPlaybackException.TYPE_RENDERER && MimeTypes.isAudio(it.rendererFormat?.sampleMimeType)
+                } == true
+                if (!isVideoEffectError && tryFallback(playbackFailure(error.errorCode, inAudio), error)) return
                 lastErrorWasVideoEffect = isVideoEffectError
                 if (isVideoEffectError && effectState.resetFirstFrameConfirmation()) {
                     updateEnhancementState(videoFormat != HdrFormat.SDR)
                 }
+                val formattedError = formatPlaybackError(error.errorCode, error.cause?.message, error)
+                engineLogger.error(
+                    "Playback",
+                    "Error ${error.errorCodeName} (${error.errorCode}): ${error.cause?.message ?: formattedError}",
+                )
                 state.update {
-                    it.copy(errorMessage = formatPlaybackError(error.errorCode, error.cause?.message, error))
+                    it.copy(errorMessage = formattedError)
                 }
                 syncState()
             }
@@ -907,7 +1013,7 @@ class RcPlaybackEngine(
                 initializedTimestampMs: Long,
                 initializationDurationMs: Long,
             ) {
-                // The label describes video decoding; the audio decoder does not replace it.
+                engineLogger.info("Audio", "Decoder $decoderName ready (${initializationDurationMs} ms)")
             }
 
             override fun onVideoDecoderInitialized(
@@ -916,7 +1022,10 @@ class RcPlaybackEngine(
                 initializedTimestampMs: Long,
                 initializationDurationMs: Long,
             ) {
-                state.update { it.copy(activeDecoderLabel = decoderLabel(decoderName)) }
+                val label = decoderLabel(decoderName)
+                engineLogger.info("Video", "Decoder $decoderName [$label] ready (${initializationDurationMs} ms)")
+                state.update { it.copy(activeDecoderLabel = label) }
+                runOnPlayerThread { setSoftwareDecoding(decoderName.startsWith("ffmpeg")) }
             }
 
             override fun onVideoEnabled(eventTime: AnalyticsListener.EventTime, counters: DecoderCounters) {
@@ -940,6 +1049,93 @@ class RcPlaybackEngine(
             }
         })
         syncState()
+    }
+
+    /** Plays the failed item again with the next reader or decoder. False when nothing is left. */
+    private fun tryFallback(
+        failure: PlaybackFailure?,
+        error: PlaybackException? = null,
+        /** Goes back this far, over the part that was heard without being seen. */
+        rewindMs: Long = 0L,
+    ): Boolean {
+        if (failure == null || !FfmpegLibrary.isAvailable()) return false
+        // A decoder that reads ahead can fail on the next item while this one is still showing.
+        val failedPeriod = (error as? ExoPlaybackException)?.mediaPeriodId?.periodUid
+        val timeline = exoPlayer.currentTimeline
+        val index = failedPeriod
+            ?.takeIf { timeline.getIndexOfPeriod(it) != C.INDEX_UNSET }
+            ?.let { timeline.getPeriodByUid(it, Timeline.Period()).windowIndex }
+            ?: exoPlayer.currentMediaItemIndex
+        if (index !in 0 until exoPlayer.mediaItemCount) return false
+        val mediaId = exoPlayer.getMediaItemAt(index).mediaId
+        if (!fallbacks.advance(
+                mediaId = mediaId,
+                failure = failure,
+                softwareVideoAllowed = decoderMode != DecoderMode.HARDWARE && ffmpegVideoEnabled,
+                softwareAudioAllowed = ffmpegAudioEnabled,
+                ffmpegReaderAllowed = ffmpegReaderEnabled,
+            )
+        ) {
+            return false
+        }
+        val currentIndex = exoPlayer.currentMediaItemIndex
+        val currentFailed = index == currentIndex || currentIndex !in 0 until exoPlayer.mediaItemCount
+        val activeFallback = fallbacks.of(mediaId)
+        Log.i("RcPlayback", "Retrying after $failure with $activeFallback (currentFailed=$currentFailed)")
+        engineLogger.fallback(
+            "Fallback",
+            "Retrying after $failure -> reader=${activeFallback.ffmpegReader}, swVideo=${activeFallback.softwareVideo}, swAudio=${activeFallback.softwareAudio}",
+        )
+        if (currentFailed) {
+            useFallbackOf(mediaId)
+            val position = if (index == currentIndex) exoPlayer.currentPosition - rewindMs else 0L
+            reloadQueue(index, position)
+        } else {
+            // A preloaded next item failed: keep the current item playing from its position while
+            // rebuilding the queue so the next item uses its newly advanced fallback when reached.
+            useFallbackOf(exoPlayer.getMediaItemAt(currentIndex).mediaId)
+            reloadQueue(currentIndex, exoPlayer.currentPosition)
+        }
+        return true
+    }
+
+    /** Makes this item's fallback the one in force. True when that changes which decoders are offered. */
+    private fun useFallbackOf(mediaId: String?): Boolean {
+        val previous = itemFallback
+        itemFallback = fallbacks.of(mediaId)
+        return previous.softwareVideo != itemFallback.softwareVideo ||
+            previous.softwareAudio != itemFallback.softwareAudio
+    }
+
+    /** Builds every source and picks every decoder again; replaceMediaItem would keep the old source. */
+    private fun reloadQueue(index: Int, positionMs: Long) {
+        val shouldPlay = exoPlayer.playWhenReady
+        val items = List(exoPlayer.mediaItemCount, exoPlayer::getMediaItemAt)
+        exoPlayer.setMediaItems(items, index, positionMs.coerceAtLeast(0L))
+        reapplyRequestedSpeed()
+        exoPlayer.prepare()
+        exoPlayer.playWhenReady = shouldPlay
+    }
+
+    /** True when the item is being reopened because of the tracks it offered. */
+    private fun recoverUnplayableTracks(tracks: Tracks): Boolean {
+        if (backgrounded || !needsFfmpegReader(tracks)) return false
+        if (tryFallback(PlaybackFailure.NO_PLAYABLE_TRACK)) return true
+        if (decoderMode == DecoderMode.HARDWARE && tracks.containsType(C.TRACK_TYPE_VIDEO) &&
+            !tracks.isTypeSupported(C.TRACK_TYPE_VIDEO, true)
+        ) {
+            state.update {
+                it.copy(errorMessage = "This video needs software decoding. Set Decoder to Auto.")
+            }
+        }
+        return false
+    }
+
+    private fun setSoftwareDecoding(software: Boolean) {
+        if (softwareDecoding == software) return
+        softwareDecoding = software
+        // Back on a hardware decoder, the effects are built again so they report in afresh.
+        updateVideoEffects(forceRebuild = !software && effectState.appliedPlan.hasEffects)
     }
 
     private fun updateSpatialAudio() {
@@ -997,10 +1193,39 @@ class RcPlaybackEngine(
         }
     }
 
+    /**
+     * What is wrong when the sound plays but not one picture comes out, or null while all is well.
+     * A broadcast without full key frames does this in two ways: Media3's reader holds every
+     * picture back waiting for one, or the hardware decoder takes the pictures and never answers.
+     */
+    private fun missingPicture(counters: DecoderCounters): PlaybackFailure? {
+        // The dropped count includes input thrown away to catch up, which is no sign of life.
+        val decoded = counters.renderedOutputBufferCount + counters.skippedOutputBufferCount +
+            counters.droppedBufferCount - counters.droppedInputBufferCount
+        if (decoded > 0 || !exoPlayer.isPlaying || backgrounded || !hostVisible) {
+            silentSinceMs = 0L
+            return null
+        }
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (silentSinceMs == 0L) silentSinceMs = now
+        return when {
+            now - silentSinceMs <= SILENT_VIDEO_TIMEOUT_MS -> null
+            counters.queuedInputBufferCount == 0 -> PlaybackFailure.NO_PLAYABLE_TRACK
+            !softwareDecoding -> PlaybackFailure.DECODER
+            else -> null
+        }
+    }
+
     private fun updateProgress() {
         exoPlayer.videoDecoderCounters?.let {
             it.ensureUpdated()
             lateFrames = it.droppedBufferCount
+            val missing = missingPicture(it)
+            val unseenMs = android.os.SystemClock.elapsedRealtime() - silentSinceMs
+            if (missing != null && tryFallback(missing, rewindMs = unseenMs)) {
+                silentSinceMs = 0L
+                return
+            }
         }
         judgedFps = exoPlayer.videoFormat?.frameRate
             ?.takeIf { it > 0f && exoPlayer.isPlaying && exoPlayer.playbackParameters.speed <= 1.01f }
@@ -1271,6 +1496,12 @@ class RcPlaybackEngine(
             return@runOnPlayerThread
         }
         val mediaItems = queue.map(::toMediaItem)
+        val startItem = queue[startIndex.coerceIn(queue.indices)]
+        useFallbackOf(startItem.id)
+        engineLogger.info(
+            "Source",
+            "Load '${startItem.title}' (${startItem.sourceType.name}) · mode=${decoderMode.label}, ffVid=$ffmpegVideoEnabled, ffAud=$ffmpegAudioEnabled, ffDemux=$ffmpegReaderEnabled",
+        )
         exoPlayer.setMediaItems(mediaItems, startIndex.coerceIn(queue.indices), startPositionMs.coerceAtLeast(0))
         updateVideoEffects()
         reapplyRequestedSpeed()
@@ -1541,6 +1772,7 @@ class RcPlaybackEngine(
     override fun selectQueueIndex(index: Int) = runOnPlayerThread {
         if (index !in queue.indices) return@runOnPlayerThread
         dropPendingTapSeek()
+        if (useFallbackOf(queue[index].id)) reloadQueue(index, 0L)
         lastErrorWasVideoEffect = false
         state.update { it.copy(errorMessage = null) }
         exoPlayer.seekToDefaultPosition(index)
@@ -1588,11 +1820,37 @@ class RcPlaybackEngine(
     override fun setDecoderMode(mode: DecoderMode) = runOnPlayerThread {
         if (decoderMode == mode) return@runOnPlayerThread
         decoderMode = mode
+        engineLogger.info("Config", "Decoder mode -> ${mode.label}")
+        reapplyDecoderConfiguration()
+    }
+
+    override fun setDecoderOptions(
+        ffmpegVideoEnabled: Boolean,
+        ffmpegAudioEnabled: Boolean,
+        ffmpegReaderEnabled: Boolean,
+    ) = runOnPlayerThread {
+        val changed = this.ffmpegVideoEnabled != ffmpegVideoEnabled ||
+            this.ffmpegAudioEnabled != ffmpegAudioEnabled ||
+            this.ffmpegReaderEnabled != ffmpegReaderEnabled
+        if (!changed) return@runOnPlayerThread
+        this.ffmpegVideoEnabled = ffmpegVideoEnabled
+        this.ffmpegAudioEnabled = ffmpegAudioEnabled
+        this.ffmpegReaderEnabled = ffmpegReaderEnabled
+        fallbacks.clear()
+        itemFallback = PlaybackFallback()
+        engineLogger.info(
+            "Config",
+            "FFmpeg engines -> video=$ffmpegVideoEnabled, audio=$ffmpegAudioEnabled, reader=$ffmpegReaderEnabled",
+        )
+        reapplyDecoderConfiguration()
+    }
+
+    private fun reapplyDecoderConfiguration() {
         lastErrorWasVideoEffect = false
         // The player is prepared again below, so the previous decoder's error no longer applies.
-        state.update { it.copy(decoderMode = mode, errorMessage = null) }
-        if (queue.isEmpty()) return@runOnPlayerThread
-        val index = exoPlayer.currentMediaItemIndex.takeIf { it in queue.indices } ?: return@runOnPlayerThread
+        state.update { it.copy(decoderMode = decoderMode, errorMessage = null) }
+        if (queue.isEmpty()) return
+        val index = exoPlayer.currentMediaItemIndex.takeIf { it in queue.indices } ?: return
         val position = exoPlayer.currentPosition.coerceAtLeast(0L)
         val shouldPlay = exoPlayer.playWhenReady
         exoPlayer.stop()
@@ -1977,6 +2235,12 @@ class RcPlaybackEngine(
         forceRebuild: Boolean = false,
     ) {
         val hdrBlocked = videoFormat != HdrFormat.SDR
+        if (softwareDecoding) {
+            // Effects only reach Android's decoders, so whatever is installed stays unused.
+            effectState.resetFirstFrameConfirmation()
+            updateEnhancementState(hdrBlocked)
+            return
+        }
         val standIn = activeStandIn()
         val activeModel = standIn?.first ?: requestedAiModel?.takeIf {
             if (it.runtime == AiModelRuntime.NCNN) requestedNativeModelFiles.size == 2 else parsedAiShader != null
@@ -2075,8 +2339,9 @@ class RcPlaybackEngine(
             it.copy(
                 hdrUiState = hdrUiState,
                 activeAiModelId = runningId.takeIf { active },
-                aiStandInName = standIn?.first?.shortName.takeIf { !hdrBlocked },
+                aiStandInName = standIn?.first?.shortName.takeIf { !hdrBlocked && !softwareDecoding },
                 aiStatusBadge = when {
+                    softwareDecoding -> "AI · OFF"
                     !hdrBlocked && (model != null || standIn != null) &&
                         enhancementPausedForSpeed(requestedSpeed, (standIn?.first ?: model)?.runtime) -> "AI · PAUSED FOR SPEED"
                     !hdrBlocked && standIn != null -> "AI · LIVE · ${standIn.first.shortName}"
@@ -2094,10 +2359,12 @@ class RcPlaybackEngine(
                 sharpnessPercent = sharpnessPercent,
                 upscaleEnabled = upscaleEnabled,
                 comparisonDivider = comparisonDivider.get(),
-                enhancementsBlockedReason = if (hdrBlocked) {
-                    "This track is HDR: Vivid, Sharpen, Upscale, AI and SDR→HDR Remaster stay off so the HDR source is untouched."
-                } else {
-                    null
+                enhancementsBlockedReason = when {
+                    softwareDecoding ->
+                        "This video is decoded in software, so Vivid, Sharpen, Upscale, AI, Remaster and comparison are off."
+                    hdrBlocked ->
+                        "This track is HDR: Vivid, Sharpen, Upscale, AI and SDR→HDR Remaster stay off so the HDR source is untouched."
+                    else -> null
                 },
             )
         }
@@ -2182,6 +2449,7 @@ class RcPlaybackEngine(
 
     private companion object {
         const val VIVID_AMOUNT = 1.0f
+        const val SILENT_VIDEO_TIMEOUT_MS = 2_500L
         const val POSITION_REFRESH_INTERVAL_MS = 50L
         const val STATS_REFRESH_INTERVAL_MS = 1_000L
         const val SCRUB_SEEK_INTERVAL_MS = 60L

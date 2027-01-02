@@ -201,7 +201,7 @@ internal fun FoldPosturePlayerScreen(
                     ) {
                         Text("Up next", Modifier.weight(1f), palette.textPrimary, fontWeight = FontWeight.SemiBold)
                         TextButton(onClick = viewModel::toggleQueueDrawer, enabled = !state.isControlsLocked) {
-                            Text("Queue · ${state.queue.items.size}")
+                            Text("Playlist · ${state.queue.items.size}")
                         }
                     }
                     state.queue.nextItem?.let { next ->

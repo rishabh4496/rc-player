@@ -8,11 +8,14 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
+import java.util.Locale
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 interface UpdatePackageStore {
@@ -21,6 +24,9 @@ interface UpdatePackageStore {
 
     /** Fetches the APK, continuing a partial download. [onBytes] gets the total so far. */
     suspend fun download(release: AppRelease, onBytes: (Long) -> Unit): File
+
+    /** Removes any downloaded or partial package for [release]. */
+    suspend fun delete(release: AppRelease) = Unit
 
     /** Removes packages that are no newer than what is installed. */
     suspend fun prune(installed: AppVersion)
@@ -53,6 +59,13 @@ class HttpUpdatePackageStore(
         apk
     }
 
+    override suspend fun delete(release: AppRelease) = withContext(ioDispatcher) {
+        val apk = target(release)
+        apk.delete()
+        File(directory, apk.name + ".part").delete()
+        Unit
+    }
+
     override suspend fun prune(installed: AppVersion) = withContext(ioDispatcher) {
         directory.listFiles()?.forEach { file ->
             val version = AppVersion.parse(file.name.removePrefix("rc-player-").removeSuffix(".part").removeSuffix(".apk"))
@@ -63,12 +76,18 @@ class HttpUpdatePackageStore(
 
     private suspend fun fetch(start: URL, partial: File, expected: Long, onBytes: (Long) -> Unit) {
         var url = start
-        repeat(MAX_REDIRECTS) {
+        var redirects = 0
+        var resetPartialOnce = false
+        while (redirects < MAX_REDIRECTS) {
             requireSecure(url)
             val have = partial.length()
             val connection = url.openConnection() as HttpURLConnection
-            // Cancelling must not wait for a stalled read to time out.
-            val hook = currentCoroutineContext().job.invokeOnCompletion { runCatching { connection.disconnect() } }
+            // Cancelling must not wait for a stalled read to time out or block the cancelling UI thread.
+            val hook = currentCoroutineContext().job.invokeOnCompletion { cause ->
+                if (cause != null) {
+                    CoroutineScope(ioDispatcher).launch { runCatching { connection.disconnect() } }
+                }
+            }
             try {
                 connection.instanceFollowRedirects = false
                 connection.connectTimeout = 12_000
@@ -76,11 +95,33 @@ class HttpUpdatePackageStore(
                 connection.setRequestProperty("User-Agent", "RCPlayer-Android")
                 if (have > 0) connection.setRequestProperty("Range", "bytes=$have-")
                 when (val code = connection.responseCode) {
-                    301, 302, 303, 307, 308 -> url = URL(
-                        url,
-                        connection.getHeaderField("Location") ?: throw IOException("Download redirect had no address"),
-                    )
+                    301, 302, 303, 307, 308 -> {
+                        redirects++
+                        url = URL(
+                            url,
+                            connection.getHeaderField("Location") ?: throw IOException("Download redirect had no address"),
+                        )
+                    }
+                    416 -> {
+                        if (have > 0 && !resetPartialOnce) {
+                            resetPartialOnce = true
+                            partial.delete()
+                            continue
+                        }
+                        throw IOException("Download failed (HTTP 416)")
+                    }
                     200, 206 -> {
+                        if (code == 206 && have > 0) {
+                            val rangeStart = parseContentRangeStart(connection.getHeaderField("Content-Range"))
+                            if (rangeStart != have) {
+                                if (!resetPartialOnce) {
+                                    resetPartialOnce = true
+                                    partial.delete()
+                                    continue
+                                }
+                                throw IOException("Server returned an unexpected byte range for the update download")
+                            }
+                        }
                         val resumed = code == 206 && have > 0
                         var written = if (resumed) have else 0L
                         connection.inputStream.use { input ->
@@ -115,10 +156,27 @@ class HttpUpdatePackageStore(
     }
 
     private fun requireSecure(url: URL) {
-        val loopback = url.host == "localhost" || url.host.startsWith("127.")
-        if (url.protocol != "https" && !(url.protocol == "http" && loopback)) {
+        val host = url.host.lowercase(Locale.ROOT)
+        val loopback = host == "localhost" || host == "::1" || host == "[::1]" || isIpv4Loopback(host)
+        if (!url.protocol.equals("https", ignoreCase = true) && !(url.protocol.equals("http", ignoreCase = true) && loopback)) {
             throw IOException("Updates must be downloaded over HTTPS")
         }
+    }
+
+    private fun isIpv4Loopback(host: String): Boolean {
+        val parts = host.split('.')
+        if (parts.size != 4 || parts[0] != "127") return false
+        return parts.all { part ->
+            part.isNotEmpty() && part.all(Char::isDigit) && (part.toIntOrNull() ?: -1) in 0..255
+        }
+    }
+
+    private fun parseContentRangeStart(header: String?): Long? {
+        val value = header?.trim() ?: return null
+        if (!value.startsWith("bytes ", ignoreCase = true)) return null
+        val range = value.substring(6).trim().substringBefore('/')
+        val start = range.substringBefore('-', missingDelimiterValue = "").trim()
+        return start.toLongOrNull()
     }
 
     private suspend fun matches(file: File, release: AppRelease): Boolean {

@@ -1,6 +1,7 @@
 package com.rcplayer.app.platform
 
 import com.rcplayer.app.core.model.MediaSourceType
+import com.rcplayer.app.core.model.VIDEO_EXTENSIONS
 import com.rcplayer.app.core.model.VideoItem
 import java.io.ByteArrayOutputStream
 import java.io.IOException
@@ -20,8 +21,7 @@ private const val HEX_DIGITS = "0123456789ABCDEF"
 private val webSchemes = setOf("http", "https")
 
 /** Extensions a playlist may queue: the app's video formats plus HLS streams. */
-private val playlistEntryExtensions =
-    setOf("mp4", "mkv", "webm", "mov", "avi", "ts", "m2ts", "m4v", "3gp", "flv", "wmv", "m3u8")
+private val playlistEntryExtensions = VIDEO_EXTENSIONS + "m3u8"
 
 /** True when the link's path ends in `.m3u8`, an HLS stream. A query string does not hide it. */
 fun isHlsLink(link: String): Boolean = linkPath(link)?.endsWith(".m3u8", ignoreCase = true) == true
@@ -202,7 +202,7 @@ private fun fetchPlaylistText(playlist: URI): Pair<URI, String> {
             connection.setRequestProperty("Accept", "*/*")
             when (val code = connection.responseCode) {
                 HttpURLConnection.HTTP_OK -> return current to connection.inputStream.use(::readPlaylistText)
-                in 300..399 -> {
+                301, 302, 303, 307, 308 -> {
                     current = connection.getHeaderField("Location")
                         ?.let { resolveSameOriginRedirect(playlist, current, it) }
                         ?: throw PlaylistFetchException(

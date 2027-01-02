@@ -96,6 +96,10 @@ internal class FtpConnection : Closeable {
         }
     }
 
+    fun fileSize(path: String): Long? = runCatching {
+        client.getSize(path)?.trim()?.toLongOrNull()?.takeIf { it >= 0L }
+    }.getOrNull()
+
     fun retrieve(path: String, position: Long): java.io.InputStream {
         client.restartOffset = position
         return client.retrieveFileStream(path) ?: throw IOException("FTP download failed: ${client.replyString}")
@@ -113,10 +117,11 @@ internal fun sftpLiteral(path: String) = path.replace("\\", "\\\\").replace("*",
 
 // SSH uses the full BouncyCastle in place of Android's trimmed "BC" provider. Building that provider
 // costs about 100 ms of CPU, so it happens on the first SFTP connection, off the main thread.
+// Appended at the end of the JCA list so AndroidKeyStore and Conscrypt keep priority for TLS/Keystore.
 private val fullBouncyCastle by lazy {
     runCatching {
         Security.removeProvider(BouncyCastleProvider.PROVIDER_NAME)
-        Security.insertProviderAt(BouncyCastleProvider(), 1)
+        Security.addProvider(BouncyCastleProvider())
     }
 }
 

@@ -114,6 +114,30 @@ class WebDavHttpAndDlnaClientTest {
         assertEquals("$root/play?x=1&y=2", entries.last().streamUri)
         assertEquals(entries, dlna.listDirectory(host.copy(controlUrl = "$root/browse"), "a&b").getOrThrow())
     }
+
+    @Test fun dlnaPaginatesResultsAndDecodesNumericXmlEntities() = runBlocking {
+        server.createContext("/paged") {
+            val body = it.requestBody.bufferedReader().readText()
+            val start = Regex("""<StartingIndex>(\d+)</StartingIndex>""").find(body)?.groupValues?.get(1)?.toInt() ?: 0
+            val didl = if (start == 0) {
+                """<DIDL-Lite><item id="1"><dc:title>Bob&#x27;s Film &#8212; Pt 1</dc:title>
+                    <res size="10" protocolInfo="http-get:*:video/mp4:*">$root/v1.mp4</res></item></DIDL-Lite>"""
+            } else {
+                """<DIDL-Lite><item id="2"><dc:title>Pt 2 &amp;#39;Literal</dc:title>
+                    <res size="20" protocolInfo="http-get:*:video/mp4:*">$root/v2.mp4</res></item></DIDL-Lite>"""
+            }
+            val escaped = didl.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+            it.reply(
+                "<s:Envelope><s:Body><u:BrowseResponse><Result>$escaped</Result>" +
+                    "<NumberReturned>1</NumberReturned><TotalMatches>2</TotalMatches>" +
+                    "</u:BrowseResponse></s:Body></s:Envelope>",
+            )
+        }
+        val entries = DlnaProtocolClient().listDirectory(
+            profile(NetworkProtocol.DLNA).copy(controlUrl = "$root/paged"),
+        ).getOrThrow()
+        assertEquals(listOf("Bob's Film — Pt 1", "Pt 2 &#39;Literal"), entries.map { it.name })
+    }
 }
 
 class JellyfinPlexProtocolClientTest {

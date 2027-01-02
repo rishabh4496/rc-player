@@ -66,6 +66,78 @@ val prepareNcnnAndroidSdk by tasks.registering {
     }
 }
 
+// FFmpeg is built from its release archive for the formats Android cannot play. The build
+// directory lives under the Gradle home because FFmpeg's build does not accept paths with spaces.
+val ffmpegVersion = "9.0.1"
+val ffmpegSha256 = "cf38e0e28c7e5605942c4a77755349b0145804a397af37eb1fb4c77cb237f635"
+val ffmpegScript = rootProject.file("ffmpeg/build-ffmpeg.sh")
+val ffmpegNdk = "30.0.16248370"
+val ffmpegAbis = listOf("arm64-v8a", "armeabi-v7a", "x86", "x86_64")
+val ffmpegKey = MessageDigest.getInstance("SHA-256")
+    .digest((ffmpegVersion + ffmpegNdk + ffmpegScript.readText().replace("\r", "")).toByteArray())
+    .take(8).joinToString("") { "%02x".format(it) }
+val ffmpegHome = gradle.gradleUserHomeDir.resolve("rcplayer-ffmpeg")
+val ffmpegRoot = ffmpegHome.resolve("$ffmpegVersion-$ffmpegKey")
+val prepareFfmpeg by tasks.registering {
+    val done = ffmpegRoot.resolve("done")
+    val sdk = providers.provider { android.sdkDirectory }
+    outputs.upToDateWhen { done.isFile }
+    doLast {
+        if (done.isFile) return@doLast
+        val archive = ffmpegHome.resolve("ffmpeg-$ffmpegVersion.tar.xz")
+        if (!archive.isFile) {
+            ffmpegHome.mkdirs()
+            val partial = archive.resolveSibling(archive.name + ".part")
+            val connection = URL("https://ffmpeg.org/releases/ffmpeg-$ffmpegVersion.tar.xz").openConnection().apply {
+                connectTimeout = 30_000
+                readTimeout = 60_000
+            }
+            connection.getInputStream().use { input -> partial.outputStream().use { input.copyTo(it) } }
+            if (!partial.renameTo(archive)) throw GradleException("Could not save the FFmpeg archive")
+        }
+        val digest = MessageDigest.getInstance("SHA-256").digest(archive.readBytes())
+            .joinToString("") { "%02x".format(it) }
+        if (digest != ffmpegSha256) {
+            archive.delete()
+            throw GradleException("FFmpeg SHA-256 verification failed")
+        }
+        val windows = System.getProperty("os.name").startsWith("Windows")
+        // Windows has its own bash.exe that starts WSL, so Git's is named explicitly.
+        val bash = providers.environmentVariable("RC_BASH").orNull
+            ?: if (windows) "C:/Program Files/Git/bin/bash.exe" else "bash"
+        if (windows && !file(bash).isFile) {
+            throw GradleException("Building FFmpeg needs Git for Windows, or set RC_BASH to a bash.exe")
+        }
+        val source = ffmpegHome.resolve("ffmpeg-$ffmpegVersion")
+        source.deleteRecursively()
+        val log = ffmpegHome.resolve("build.log")
+        // Java garbles quotation marks in arguments on Windows, so the commands use none and
+        // rely on the working directory.
+        fun run(vararg command: String) {
+            val process = ProcessBuilder(*command)
+                .directory(ffmpegHome)
+                .redirectErrorStream(true)
+                .redirectOutput(log)
+                .apply { environment()["CHERE_INVOKING"] = "1" }
+                .start()
+            if (process.waitFor() != 0) {
+                throw GradleException(
+                    "FFmpeg build failed, see $log\n" + log.readLines().takeLast(25).joinToString("\n"),
+                )
+            }
+        }
+        fun slashed(file: File) = file.absolutePath.replace('\\', '/')
+        // A relative name keeps tar from reading "C:" as a remote host.
+        run(bash, "-lc", "tar -xf ffmpeg-$ffmpegVersion.tar.xz")
+        run(
+            bash, "-l", slashed(ffmpegScript), slashed(source),
+            slashed(sdk.get().resolve("ndk/$ffmpegNdk")), slashed(ffmpegRoot), *ffmpegAbis.toTypedArray(),
+        )
+        source.deleteRecursively()
+        done.writeText(ffmpegKey)
+    }
+}
+
 android {
     namespace = "com.rcplayer.app"
     compileSdk = 36
@@ -75,8 +147,8 @@ android {
         applicationId = "com.rcplayer.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 28
-        versionName = "0.7.1"
+        versionCode = 29
+        versionName = "0.8.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -87,6 +159,7 @@ android {
         externalNativeBuild {
             cmake {
                 arguments += "-DNCNN_SDK_ROOT=${ncnnSdkRoot.get().asFile.absolutePath}"
+                arguments += "-DFFMPEG_ROOT=${ffmpegRoot.absolutePath.replace('\\', '/')}"
                 cppFlags += "-std=c++17"
             }
         }
@@ -100,6 +173,7 @@ android {
     }
 
     sourceSets.getByName("main").jniLibs.srcDir(ncnnRuntimeJniLibs)
+    sourceSets.getByName("main").jniLibs.srcDir(ffmpegRoot.resolve("lib"))
 
     val keystorePropsFile = rootProject.file("keystore.properties")
     val keystoreProps = Properties().apply {
@@ -172,8 +246,8 @@ android {
 }
 
 tasks.configureEach {
-    if (name.startsWith("configureCMake")) dependsOn(prepareNcnnAndroidSdk)
-    if (name.startsWith("merge") && name.endsWith("JniLibFolders")) dependsOn(prepareNcnnAndroidSdk)
+    if (name.startsWith("configureCMake") || name.startsWith("buildCMake")) dependsOn(prepareNcnnAndroidSdk, prepareFfmpeg)
+    if (name.startsWith("merge") && name.endsWith("JniLibFolders")) dependsOn(prepareNcnnAndroidSdk, prepareFfmpeg)
 }
 
 composeCompiler {
@@ -204,7 +278,6 @@ dependencies {
     implementation(libs.androidx.media3.effect)
     implementation(libs.androidx.media3.session)
     implementation(libs.universal.chardet)
-    implementation(libs.jellyfin.media3.ffmpeg)
     implementation(libs.coil.compose)
     implementation(libs.coil.video)
     // Coil reads web images only with a network module; TMDB posters need it.

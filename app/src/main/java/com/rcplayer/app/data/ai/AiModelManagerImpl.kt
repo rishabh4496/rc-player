@@ -47,8 +47,10 @@ class HttpUrlConnectionModelFetcher : ModelHttpFetcher {
             ensureActive()
             val connection = target.openConnection() as? HttpURLConnection
                 ?: throw IOException("Expected an HTTP or HTTPS model URL")
-            val cancelHook = currentCoroutineContext().job.invokeOnCompletion {
-                runCatching { connection.disconnect() }
+            val cancelHook = currentCoroutineContext().job.invokeOnCompletion { cause ->
+                if (cause != null) {
+                    CoroutineScope(Dispatchers.IO).launch { runCatching { connection.disconnect() } }
+                }
             }
             try {
                 connection.instanceFollowRedirects = false
@@ -160,6 +162,29 @@ class AiModelManagerImpl(
     private fun AiModelSpec.files() = artifacts.map { it.file() }
     private fun AiModelSpec.installed() = AiModelStatus(this, INSTALLED, 1f, files().first().absolutePath)
 
+    private fun AiModelArtifact.matchesFile(source: File): Boolean {
+        if (!source.isFile || source.length() == 0L) return false
+        if (sizeBytes > 0 && source.length() != sizeBytes) return false
+        val digest = MessageDigest.getInstance("SHA-256")
+        var total = 0L
+        try {
+            source.inputStream().use { input ->
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    digest.update(buffer, 0, count)
+                    total += count
+                }
+            }
+        } catch (_: IOException) {
+            return false
+        }
+        if (total == 0L || (sizeBytes > 0 && total != sizeBytes)) return false
+        val hash = digest.digest().joinToString("") { "%02x".format(it) }
+        return hash == sha256
+    }
+
     private fun AiModelArtifact.verifiedBytes(source: File): ByteArray? {
         if (!source.isFile || source.length() == 0L) return null
         if (sizeBytes > 0 && source.length() != sizeBytes) return null
@@ -177,7 +202,7 @@ class AiModelManagerImpl(
         val before = synchronized(this) { revisions.toMap() }
         // Hashed outside the lock: download, cancel and delete are called from the main thread.
         val verified = catalog.filter { spec ->
-            spec.artifacts.all { it.verifiedBytes(it.file()) != null }
+            spec.artifacts.all { it.matchesFile(it.file()) }
         }.mapTo(mutableSetOf()) { it.id }
         synchronized(this) {
             val current = statuses.value.associateBy { it.spec.id }
@@ -243,7 +268,7 @@ class AiModelManagerImpl(
                         }
                     }
                     job.ensureActive()
-                    if (artifact.verifiedBytes(temp) == null) {
+                    if (!artifact.matchesFile(temp)) {
                         throw IOException("SHA-256 verification failed for ${artifact.fileName}")
                     }
                     synchronized(this) {
@@ -262,9 +287,11 @@ class AiModelManagerImpl(
                 publish(spec.installed())
             }
         } catch (cancelled: CancellationException) {
-            spec.artifacts.forEach {
-                it.partial().delete()
-                it.file().delete()
+            synchronized(this) {
+                spec.artifacts.forEach {
+                    it.partial().delete()
+                    it.file().delete()
+                }
             }
             throw cancelled
         } catch (error: Exception) {
@@ -309,14 +336,14 @@ class AiModelManagerImpl(
         val spec = statuses.value.find { it.spec.id == modelId && it.isInstalled }?.spec ?: return null
         val files = spec.files()
         return files.takeIf { candidates ->
-            spec.artifacts.zip(candidates).all { (artifact, file) -> artifact.verifiedBytes(file) != null }
+            spec.artifacts.zip(candidates).all { (artifact, file) -> artifact.matchesFile(file) }
         }
     }
 
     override fun readInstalledShader(modelId: String): String? {
-        val spec = catalog.firstOrNull { it.id == modelId }?.takeIf { it.runtime == AiModelRuntime.GLSL_SHADER }
-            ?: return null
-        val file = getInstalledFile(modelId) ?: return null
-        return spec.artifacts.first().verifiedBytes(file)?.toString(Charsets.UTF_8)
+        val status = statuses.value.find { it.spec.id == modelId && it.isInstalled } ?: return null
+        val spec = status.spec.takeIf { it.runtime == AiModelRuntime.GLSL_SHADER } ?: return null
+        val artifact = spec.artifacts.firstOrNull() ?: return null
+        return artifact.verifiedBytes(artifact.file())?.toString(Charsets.UTF_8)
     }
 }

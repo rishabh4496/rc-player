@@ -8,11 +8,14 @@ import java.net.InetSocketAddress
 import java.net.Socket
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class HostEndpointResolverImpl(
     private val probeReachable: suspend (host: String, port: Int, timeoutMs: Int) -> Boolean = ::tcpConnectProbe,
@@ -129,17 +132,24 @@ private fun isIpLiteral(value: String): Boolean {
     return ':' in clean && clean.all { it.isDigit() || it in 'a'..'f' || it in 'A'..'F' || it == ':' }
 }
 
-private suspend fun tcpConnectProbe(host: String, port: Int, timeoutMs: Int): Boolean = runInterruptible(Dispatchers.IO) {
-    try {
-        Socket().use { socket ->
-            socket.connect(InetSocketAddress(host, port), timeoutMs)
-            true
+private suspend fun tcpConnectProbe(host: String, port: Int, timeoutMs: Int): Boolean = withContext(Dispatchers.IO) {
+    val socket = Socket()
+    val hook = currentCoroutineContext().job.invokeOnCompletion { cause ->
+        if (cause != null) {
+            CoroutineScope(Dispatchers.IO).launch { runCatching { socket.close() } }
         }
+    }
+    try {
+        socket.connect(InetSocketAddress(host, port), timeoutMs)
+        true
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (_: IOException) {
         false
     } catch (_: IllegalArgumentException) {
         false
+    } finally {
+        hook.dispose()
+        runCatching { socket.close() }
     }
 }

@@ -280,4 +280,29 @@ class LibraryViewModelTest {
         assertEquals(0, playlist.queueFlow.value.currentIndex)
         assertEquals("2", playlist.peekNext()?.id)
     }
+
+    @Test fun playVideoAndResumeKeepPlaylistStrictlyInsideVideoFolder() = runTest {
+        val anime1 = first.copy(id = "a1", title = "Ep1.mkv", folderPath = "/storage/Movies/Anime/")
+        val anime2 = first.copy(id = "a2", title = "Ep2.mkv", folderPath = "/storage/Movies/Anime")
+        val download1 = first.copy(id = "d1", title = "Clip.mp4", folderPath = "/storage/Download")
+        val dcim1 = first.copy(id = "c1", title = "Cam.mp4", folderPath = "/storage/DCIM/Camera")
+        library.localVideosFlow.value = listOf(anime1, download1, anime2, dcim1)
+        val vm = libraryVm()
+        testScheduler.runCurrent()
+
+        // Playing from All Videos (mixed folders) must only include the Anime folder.
+        vm.playVideo(anime1, vm.uiState.value.localVideos)
+        assertEquals(listOf("a1", "a2"), playlist.queueFlow.value.items.map { it.id })
+        assertEquals(0, playlist.queueFlow.value.currentIndex)
+
+        // Playing a single search hit still pulls all siblings from that same folder only.
+        vm.playVideo(anime2, listOf(anime2))
+        assertEquals(listOf("a1", "a2"), playlist.queueFlow.value.items.map { it.id })
+        assertEquals(1, playlist.queueFlow.value.currentIndex)
+
+        // Resuming from Continue Watching stays strictly in the Download folder.
+        vm.resumeVideo(download1.copy(lastPositionMs = 3_000L))
+        assertEquals(listOf("d1"), playlist.queueFlow.value.items.map { it.id })
+        assertEquals(0, playlist.queueFlow.value.currentIndex)
+    }
 }

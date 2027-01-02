@@ -108,10 +108,15 @@ class UnifiedNetworkRepository(
         }
         fun uriFor(path: String, streamUri: String? = null): String = when {
             scheme != null -> {
-                val base = "$scheme://${encode(profile.id)}/${encodePath(path)}"
-                val rawQuery = if (scheme == "rchttp" && streamUri != null) {
-                    runCatching { URI(streamUri).rawQuery }.getOrNull()?.takeIf { it.isNotEmpty() }
-                } else null
+                val cleanPath = if (profile.protocol == PLEX && '?' in path) path.substringBefore('?') else path
+                val base = "$scheme://${encode(profile.id)}/${encodePath(cleanPath)}"
+                val rawQuery = when {
+                    scheme == "rchttp" && streamUri != null ->
+                        runCatching { URI(streamUri).rawQuery }.getOrNull()?.takeIf { it.isNotEmpty() }
+                    profile.protocol == PLEX && '?' in path ->
+                        path.substringAfter('?').takeIf { it.isNotEmpty() }
+                    else -> null
+                }
                 if (rawQuery != null) "$base?$rawQuery" else base
             }
             else -> streamUri?.let { raw -> rewriteUrlHost(raw, profile.host) ?: raw }
@@ -159,8 +164,7 @@ internal fun encodePath(path: String) = path.trimStart('/').split('/').joinToStr
 internal fun NetworkHostProfile.remotePath(path: String) =
     "/" + listOf(basePath.trim('/'), path.trimStart('/')).filter { it.isNotEmpty() }.joinToString("/")
 
-private val videos = setOf("mp4", "mkv", "webm", "mov", "avi", "ts", "m2ts", "m4v", "3gp", "flv", "wmv")
-internal fun String.isVideo() = substringAfterLast('.', "").lowercase() in videos
+internal fun String.isVideo() = fileExtension(this) in VIDEO_EXTENSIONS
 
 internal suspend fun browse(block: () -> List<NetworkEntry>): Result<List<NetworkEntry>> =
     networkCall {

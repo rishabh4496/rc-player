@@ -57,8 +57,16 @@ Copyright (c) 2013-2021 John B. See licenses/mpv-prescalers-LGPL-3.0.txt.
 
 FSRCNN shader is licensed under GPL-3.0. See licenses/FSRCNN-GPL-3.0.txt.
 
-Audio decoding uses FFmpeg through the Jellyfin Media3 FFmpeg decoder, licensed
-under GPL-3.0. Source: https://github.com/jellyfin/jellyfin-androidx-media
+Software decoding and the fallback file reader use FFmpeg 9.0.1, built with
+--enable-version3 and licensed under LGPL-3.0, with one build fix in
+libswscale/format.c made by the build script. The source is at
+https://ffmpeg.org/releases/ffmpeg-9.0.1.tar.xz and the build script is
+ffmpeg/build-ffmpeg.sh in the RC Player source. The licence text is in
+licenses/mpv-prescalers-LGPL-3.0.txt.
+
+The Media3 FFmpeg renderers and their native code are adapted from NextLib
+v1.11.1-0.19.0 by Anil Kumar Beesetti and contributors, licensed under GPL-3.0.
+Source: https://github.com/anilbeesetti/nextlib
 
 Neural upscaling runs on Tencent ncnn (BSD-3-Clause) with Real-ESRGAN
 (BSD-3-Clause) and Real-CUGAN (MIT) models. See the matching files in licenses/.

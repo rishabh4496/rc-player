@@ -9,6 +9,9 @@
     native <methods>;
 }
 
+# --- FFmpeg glue: native code calls back into these by name ---
+-keep class com.rcplayer.app.player.ffmpeg.** { *; }
+
 # --- SMBJ / DCERPC / BouncyCastle / JSch / Commons-Net ---
 -keep class com.hierynomus.** { *; }
 -keep class net.engio.mbassy.** { *; }
@@ -30,11 +33,9 @@
 -dontwarn org.ietf.jgss.**
 -dontwarn java.lang.management.**
 
-# --- Media3 & Jellyfin FFmpeg extension ---
+# --- Media3 ---
 -keep class androidx.media3.** { *; }
--keep class org.jellyfin.media3.** { *; }
 -dontwarn androidx.media3.**
--dontwarn org.jellyfin.media3.**
 
 # --- Coil 3 video frame decoder & service loader ---
 -keep class coil3.** { *; }

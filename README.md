@@ -14,7 +14,7 @@ Native Android video player built with **Kotlin**, **Jetpack Compose**, **Androi
 - **MX Player / MPV / VLC / Next Player Pro Playback Engine (Media3 `1.11.2` + FFmpeg):**
   - **Background Audio `MediaSessionService`:** Foreground `mediaPlayback` service with lock-screen & notification controls.
   - **5-Band Audio Equalizer + Audio Booster (+15 dB) + Spatial Audio Detection:** Presets (`Flat`, `Cinema`, `Voice`, `Bass`, `Night DRC`), 5-band sliders, `LoudnessEnhancer`, and Android 13+ Spatializer status.
-  - **HW / HW+ / SW FFmpeg Decoder Selector:** Bundled `org.jellyfin.media3:media3-ffmpeg-decoder:1.9.0+1` (`libffmpegJNI.so`) for **AC-3, E-AC-3, DTS, TrueHD, and FLAC** audio decoding.
+  - **Hardware first, FFmpeg behind it:** An FFmpeg 9.0.1 build ([ffmpeg/build-ffmpeg.sh](ffmpeg/build-ffmpeg.sh)) decodes what the device cannot (for example MPEG-2, VC-1, WMV, DivX 3, RealVideo, AC-3, DTS, TrueHD) and reads containers Media3 cannot (192-byte `.m2ts`/`.mts`, WMV/ASF, RealMedia, MXF). The build downloads the pinned FFmpeg source on first use and needs Git Bash on Windows.
   - **Pro Touch Gestures:** Left-side Brightness (auto-restored on exit), right-side Volume, horizontal Gesture Scrubbing with lift-to-fine precision, double-tap ±10s, hold-for-2.0× Speed Boost, and Pinch-to-Zoom (`Fit ↔ Zoom`).
   - **Subtitle Power Pack:** Text color swatches, background opacity, edge outline, vertical offset, external `.srt`/`.vtt`/`.ass` picker, and opt-in online subtitle search & gzip download client.
   - **Sleep Timer, Repeat Mode, A-B Loop, Picture-in-Picture (`PiP`), and Media Stats (`i`).**

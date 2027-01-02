@@ -283,13 +283,16 @@ class LocalLibraryRepositoryImpl(
 
     override suspend fun grantLocalSubtitleFolder(uri: Uri, item: VideoItem): String? = withContext(Dispatchers.IO) {
         if (item.sourceType != MediaSourceType.LOCAL) return@withContext null
-        runCatching {
+        val persisted = runCatching {
             contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            true
+        }.getOrDefault(false)
+        if (persisted) {
+            val saved = localSubtitleTreeUris().map(Uri::toString).toMutableSet().apply { add(uri.toString()) }
+            preferences.edit()
+                .putString(KEY_LOCAL_SUBTITLE_TREES, LibraryPersistenceCodec.encodeStringList(saved.toList()))
+                .apply()
         }
-        val saved = localSubtitleTreeUris().map(Uri::toString).toMutableSet().apply { add(uri.toString()) }
-        preferences.edit()
-            .putString(KEY_LOCAL_SUBTITLE_TREES, LibraryPersistenceCodec.encodeStringList(saved.toList()))
-            .apply()
         runCatching { LocalSubtitleTreeLookup(contentResolver, uri).find(item) }.getOrNull()
     }
 

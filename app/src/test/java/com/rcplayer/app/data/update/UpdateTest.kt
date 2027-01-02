@@ -120,11 +120,16 @@ class UpdateControllerTest {
         var ready: File? = null
         var gate: CompletableDeferred<File>? = null
         var failure: Exception? = null
+        var deleted = mutableListOf<AppVersion>()
         override suspend fun downloaded(release: AppRelease) = ready
         override suspend fun download(release: AppRelease, onBytes: (Long) -> Unit): File {
             failure?.let { throw it }
             onBytes(release.sizeBytes)
             return gate?.await() ?: File("app.apk")
+        }
+        override suspend fun delete(release: AppRelease) {
+            deleted += release.version
+            ready = null
         }
         override suspend fun prune(installed: AppVersion) = Unit
     }
@@ -299,6 +304,20 @@ class UpdateControllerTest {
         assertTrue(installer.installed.isEmpty())
     }
 
+    @Test fun conflictingInstallDiscardsBadPackageAndReturnsToAvailable() = runTest {
+        store.ready = File("app.apk")
+        val updates = controller()
+        updates.check()
+        advanceUntilIdle()
+        updates.install()
+        advanceUntilIdle()
+        updates.onInstallFailed("Signed with a different key", discardPackage = true)
+        advanceUntilIdle()
+        assertEquals(UpdatePhase.AVAILABLE, updates.state.value.phase)
+        assertEquals(listOf(v("0.7.0")), store.deleted)
+        assertNull(store.ready)
+    }
+
     @Test fun failuresAreShownAndCanBeRetried() = runTest {
         feedError = IOException("GitHub is limiting requests right now.")
         val updates = controller()
@@ -368,12 +387,47 @@ class UpdatePackageStoreTest {
     }
 
     @Test fun aPartialDownloadContinuesWhereItStopped() = serve(
-        listOf("HTTP/1.1 206 Partial Content\r\nContent-Length: 6" to content.copyOfRange(4, 10)),
+        listOf("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 4-9/10\r\nContent-Length: 6" to content.copyOfRange(4, 10)),
     ) { url, requests ->
         File(folder.root, "rc-player-0.7.0.apk.part").writeBytes(content.copyOfRange(0, 4))
         val apk = HttpUpdatePackageStore(folder.root).download(published(url)) {}
         assertArrayEquals(content, apk.readBytes())
         assertTrue(requests.single().contains("Range: bytes=4-"))
+    }
+
+    @Test fun stalePartialDownloadRecoversFromHttp416AndMismatchedContentRange() = serve(
+        listOf(
+            "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Length: 0" to ByteArray(0),
+            "HTTP/1.1 200 OK\r\nContent-Length: 10" to content,
+        ),
+    ) { url, requests ->
+        File(folder.root, "rc-player-0.7.0.apk.part").writeBytes(content.copyOfRange(0, 4))
+        val apk = HttpUpdatePackageStore(folder.root).download(published(url)) {}
+        assertArrayEquals(content, apk.readBytes())
+        assertEquals(2, requests.size)
+        assertTrue(requests[0].contains("Range: bytes=4-"))
+        assertFalse(requests[1].any { it.startsWith("Range:") })
+    }
+
+    @Test fun mismatched206ContentRangeRestartsCleanlyFromZero() = serve(
+        listOf(
+            "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-9/10\r\nContent-Length: 10" to content,
+            "HTTP/1.1 200 OK\r\nContent-Length: 10" to content,
+        ),
+    ) { url, requests ->
+        File(folder.root, "rc-player-0.7.0.apk.part").writeBytes(content.copyOfRange(0, 4))
+        val apk = HttpUpdatePackageStore(folder.root).download(published(url)) {}
+        assertArrayEquals(content, apk.readBytes())
+        assertEquals(2, requests.size)
+    }
+
+    @Test fun nonLoopbackHttpHostStartingWith127IsRejected() = runBlocking {
+        try {
+            HttpUpdatePackageStore(folder.root).download(published("http://127.example.com/app.apk")) {}
+            fail("expected non-loopback HTTP host to be rejected")
+        } catch (expected: IOException) {
+            assertTrue(expected.message.orEmpty().contains("HTTPS"))
+        }
     }
 
     @Test fun aWrongFileIsDeleted() = serve(

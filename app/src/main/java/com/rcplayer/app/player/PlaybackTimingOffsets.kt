@@ -16,6 +16,7 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
+import androidx.media3.exoplayer.audio.AudioRendererEventListener
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.audio.ForwardingAudioSink
@@ -24,6 +25,8 @@ import androidx.media3.exoplayer.video.VideoRendererEventListener
 import androidx.media3.extractor.text.CuesWithTiming
 import androidx.media3.extractor.text.DefaultSubtitleParserFactory
 import androidx.media3.extractor.text.SubtitleParser
+import com.rcplayer.app.player.ffmpeg.FfmpegAudioRenderer
+import com.rcplayer.app.player.ffmpeg.FfmpegVideoRenderer
 import java.nio.ByteBuffer
 import java.nio.charset.Charset
 import java.nio.charset.CodingErrorAction
@@ -72,6 +75,8 @@ internal fun shiftSubtitleCueTiming(cues: CuesWithTiming, delayMs: Int): CuesWit
 internal open class AudioDelayRenderersFactory(
     context: Context,
     private val delayMsProvider: () -> Int,
+    private val softwareVideoAllowed: () -> Boolean = { true },
+    private val softwareAudioAllowed: () -> Boolean = { true },
 ) : DefaultRenderersFactory(context) {
     @Volatile
     internal var hlgOutputRenderer: HlgOutputMediaCodecVideoRenderer? = null
@@ -99,6 +104,17 @@ internal open class AudioDelayRenderersFactory(
             out,
         )
 
+        // Last, so it only gets what the hardware decoders cannot play.
+        out.add(
+            FfmpegVideoRenderer(
+                allowedVideoJoiningTimeMs,
+                eventHandler,
+                eventListener,
+                MAX_DROPPED_VIDEO_FRAME_COUNT_TO_NOTIFY,
+                softwareVideoAllowed,
+            ),
+        )
+
         // Preserve Media3's extension-renderer order and replace only its core MediaCodec renderer.
         val coreRendererIndex = (firstRendererIndex until out.size)
             .firstOrNull { out[it].javaClass == MediaCodecVideoRenderer::class.java }
@@ -115,6 +131,29 @@ internal open class AudioDelayRenderersFactory(
             hlgOutputRenderer = renderer
             out[coreRendererIndex] = renderer
         }
+    }
+
+    override fun buildAudioRenderers(
+        context: Context,
+        extensionRendererMode: Int,
+        mediaCodecSelector: MediaCodecSelector,
+        enableDecoderFallback: Boolean,
+        audioSink: AudioSink,
+        eventHandler: Handler,
+        eventListener: AudioRendererEventListener,
+        out: ArrayList<Renderer>,
+    ) {
+        super.buildAudioRenderers(
+            context,
+            extensionRendererMode,
+            mediaCodecSelector,
+            enableDecoderFallback,
+            audioSink,
+            eventHandler,
+            eventListener,
+            out,
+        )
+        out.add(FfmpegAudioRenderer(eventHandler, eventListener, audioSink, softwareAudioAllowed))
     }
 
     override fun buildAudioSink(

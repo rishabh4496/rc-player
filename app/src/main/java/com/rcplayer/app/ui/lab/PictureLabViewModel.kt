@@ -7,13 +7,18 @@ import com.rcplayer.app.core.model.AiEnhancementUiState
 import com.rcplayer.app.core.model.AiModelCatalog
 import com.rcplayer.app.core.model.AiModelInstallState
 import com.rcplayer.app.core.model.AiModelStatus
+import com.rcplayer.app.core.model.DecoderEngineSnapshot
+import com.rcplayer.app.core.model.DecoderMode
 import com.rcplayer.app.core.model.DeviceHdrCapabilities
+import com.rcplayer.app.core.model.EngineLogEntry
 import com.rcplayer.app.core.model.HdrModePreference
 import com.rcplayer.app.core.model.OrientationPreference
 import com.rcplayer.app.core.model.PlayerSettings
 import com.rcplayer.app.core.model.RcThemeId
 import com.rcplayer.app.core.model.RcUiStyle
 import com.rcplayer.app.core.model.SubtitleSizePreset
+import com.rcplayer.app.player.DecoderCapabilityInspector
+import com.rcplayer.app.player.PlaybackEngineLogger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -38,7 +43,13 @@ data class SettingsLabUiState(
     val aiState: AiEnhancementUiState,
     val savedSharesCount: Int,
     val tmdbArtworkEnabled: Boolean = false,
+    val decoderSnapshot: DecoderEngineSnapshot = DecoderEngineSnapshot(),
+    val engineLogs: List<EngineLogEntry> = emptyList(),
 )
+
+private object EmptyDecoderCapabilityInspector : DecoderCapabilityInspector {
+    override fun inspect(): DecoderEngineSnapshot = DecoderEngineSnapshot()
+}
 
 private object EmptyAiModelManager : AiModelManager {
     override val modelsFlow: StateFlow<List<AiModelStatus>> =
@@ -57,11 +68,14 @@ class PictureLabViewModel(
     private val scope: CoroutineScope,
     private val aiModelManager: AiModelManager = EmptyAiModelManager,
     private val savedHostsCountFlow: Flow<Int> = settingsStore.savedSharesFlow.map { it.size },
+    private val decoderCapabilityInspector: DecoderCapabilityInspector = EmptyDecoderCapabilityInspector,
+    private val engineLogger: PlaybackEngineLogger = PlaybackEngineLogger(emitToLogcat = false),
 ) {
     private val downloadsStartedHere = mutableSetOf<String>()
     private val activeAiModelMutation = Mutex()
     private var sharpnessPersistJob: Job? = null
     private val device = hdrCapabilityChecker.inspectDeviceCapabilities()
+    private val decoderSnapshotFlow = MutableStateFlow(DecoderEngineSnapshot())
     private val modes = listOf(HdrModePreference.AUTO, HdrModePreference.HDR_REMASTER)
     private val summary = if (device.supportsAnyHdr) {
         "Supported · " + device.effectiveSupportedHdrFormats.joinToString { it.label }
@@ -81,7 +95,9 @@ class PictureLabViewModel(
         settingsStore.settingsFlow,
         savedHostsCountFlow,
         aiModelManager.modelsFlow,
-    ) { settings, savedHostsCount, models ->
+        decoderSnapshotFlow,
+        engineLogger.entries,
+    ) { settings, savedHostsCount, models, decoderSnapshot, engineLogs ->
         val selectedInstalled = if (settings.aiAlwaysOn) {
             settings.activeAiModelId?.let { id ->
                 models.firstOrNull { it.spec.id == id && it.isInstalled }
@@ -99,6 +115,8 @@ class PictureLabViewModel(
             settings = settings,
             savedSharesCount = savedHostsCount,
             tmdbArtworkEnabled = settings.tmdbArtworkEnabled,
+            decoderSnapshot = decoderSnapshot,
+            engineLogs = engineLogs,
             aiState = AiEnhancementUiState(
                 models = models,
                 activeModelId = selectedId,
@@ -111,6 +129,10 @@ class PictureLabViewModel(
     }.stateIn(scope, SharingStarted.Eagerly, initial)
 
     init {
+        scope.launch(kotlinx.coroutines.Dispatchers.Default) {
+            decoderSnapshotFlow.value = runCatching { decoderCapabilityInspector.inspect() }
+                .getOrDefault(DecoderEngineSnapshot())
+        }
         scope.launch {
             aiModelManager.modelsFlow.collect { models ->
                 val finished = downloadsStartedHere.filter { id ->
@@ -271,6 +293,50 @@ class PictureLabViewModel(
 
     fun setSeekSensitivity(sensitivity: com.rcplayer.app.core.model.GestureSensitivity) {
         scope.launch { settingsStore.setSeekSensitivity(sensitivity) }
+    }
+
+    fun setSeekSensitivityPercent(percent: Int) {
+        scope.launch { settingsStore.setSeekSensitivityPercent(percent.coerceIn(25, 300)) }
+    }
+
+    fun setDecoderMode(mode: DecoderMode) {
+        scope.launch { settingsStore.setDecoderMode(mode) }
+    }
+
+    fun setFfmpegVideoDecoderEnabled(enabled: Boolean) {
+        scope.launch { settingsStore.setFfmpegVideoDecoderEnabled(enabled) }
+    }
+
+    fun setFfmpegAudioDecoderEnabled(enabled: Boolean) {
+        scope.launch { settingsStore.setFfmpegAudioDecoderEnabled(enabled) }
+    }
+
+    fun setFfmpegReaderFallbackEnabled(enabled: Boolean) {
+        scope.launch { settingsStore.setFfmpegReaderFallbackEnabled(enabled) }
+    }
+
+    fun setEngineLoggingEnabled(enabled: Boolean) {
+        engineLogger.setEnabled(enabled)
+        scope.launch { settingsStore.setEngineLoggingEnabled(enabled) }
+    }
+
+    fun clearEngineLogs() {
+        engineLogger.clear()
+    }
+
+    fun exportEngineLogs(): String {
+        val snap = uiState.value.decoderSnapshot
+        val settings = uiState.value.settings
+        val header = buildString {
+            append("RC Player Engine Log · mode=${settings.decoderMode.label}")
+            append(" · ffVideo=${settings.ffmpegVideoDecoderEnabled}")
+            append(" · ffAudio=${settings.ffmpegAudioDecoderEnabled}")
+            append(" · ffReader=${settings.ffmpegReaderFallbackEnabled}")
+            if (snap.ffmpegAvailable) {
+                append(" · FFmpeg ${snap.ffmpegVersion ?: "built-in"}")
+            }
+        }
+        return engineLogger.exportText(header)
     }
 
     fun selectAiModel(modelId: String?) {

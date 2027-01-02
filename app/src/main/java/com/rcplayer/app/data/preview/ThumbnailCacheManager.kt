@@ -13,7 +13,9 @@ import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import com.rcplayer.app.core.model.MediaSourceType
 import com.rcplayer.app.core.contracts.ThumbnailProvider
+import com.rcplayer.app.core.model.VIDEO_EXTENSIONS
 import com.rcplayer.app.core.model.VideoItem
+import com.rcplayer.app.core.model.fileExtension
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
@@ -96,7 +98,10 @@ class ThumbnailCacheManager(
                             synchronized(memory) { if (version == generation) remember(key, bytes) }
                             return@withContext bytes
                         } catch (_: IOException) {
-                            file.delete()
+                            val badLength = file.length()
+                            if (file.delete() && diskBytes >= 0L) {
+                                diskBytes = (diskBytes - badLength).coerceAtLeast(0L)
+                            }
                         }
                     }
                 }
@@ -184,13 +189,10 @@ class ThumbnailCacheManager(
 }
 
 private const val FAILED_EXTRACTION_COOLDOWN_MS = 30_000L
-private val PREVIEWABLE_VIDEO_EXTENSIONS = setOf(
-    "mp4", "mkv", "webm", "mov", "avi", "ts", "m2ts", "m4v", "3gp", "flv", "wmv",
-)
 
 private fun previewElapsedMs(): Long = System.nanoTime() / 1_000_000L
 
-fun isPreviewableVideoName(name: String): Boolean = name.substringAfterLast('.', "").lowercase() in PREVIEWABLE_VIDEO_EXTENSIONS
+fun isPreviewableVideoName(name: String): Boolean = fileExtension(name) in VIDEO_EXTENSIONS
 
 private inline fun <T> safely(block: () -> T): T? = try {
     block()
@@ -269,23 +271,40 @@ class AndroidFrameExtractor(
         private var openCount = 0
         private var closed = false
 
+        @Synchronized
         override fun getSize(): Long {
             if (closed) return C.LENGTH_UNSET.toLong()
-            ensureSource(0L)
+            if (size == C.LENGTH_UNSET.toLong()) ensureSource(0L)
             return size
         }
 
+        @Synchronized
         override fun readAt(position: Long, buffer: ByteArray, offset: Int, requestedSize: Int): Int {
             if (closed || position < 0L || requestedSize <= 0) return -1
             if (Thread.currentThread().isInterrupted || SystemClock.elapsedRealtime() >= deadlineMs ||
                 bytesRead >= maxBytes
             ) return -1
             val active = ensureSource(position) ?: return -1
-            val count = active.read(buffer, offset, minOf(requestedSize.toLong(), maxBytes - bytesRead).toInt())
-            if (count <= 0) return -1
-            bytesRead += count
-            sourcePosition = position + count
-            return count
+            val maxRead = minOf(requestedSize.toLong(), maxBytes - bytesRead).toInt()
+            var zeroReads = 0
+            while (true) {
+                if (closed || Thread.currentThread().isInterrupted || SystemClock.elapsedRealtime() >= deadlineMs) {
+                    return -1
+                }
+                val count = active.read(buffer, offset, maxRead)
+                when {
+                    count < 0 -> return -1
+                    count == 0 -> {
+                        if (++zeroReads >= MAX_ZERO_READS) return -1
+                        Thread.yield()
+                    }
+                    else -> {
+                        bytesRead += count
+                        sourcePosition = position + count
+                        return count
+                    }
+                }
+            }
         }
 
         private fun ensureSource(position: Long): DataSource? {
@@ -315,6 +334,7 @@ class AndroidFrameExtractor(
             previous?.close()
         }
 
+        @Synchronized
         override fun close() {
             closed = true
             closeSource()
@@ -322,6 +342,7 @@ class AndroidFrameExtractor(
 
         private companion object {
             const val MAX_SOURCE_OPENS = 64
+            const val MAX_ZERO_READS = 32
         }
     }
 }

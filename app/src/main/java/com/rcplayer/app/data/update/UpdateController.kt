@@ -210,9 +210,14 @@ class UpdateController(
     }
 
     /** [message] is null when the user declined the system's confirmation. */
-    fun onInstallFailed(message: String?) {
-        if (state.value.release == null) return
-        mutableState.update { it.copy(phase = UpdatePhase.READY_TO_INSTALL, error = message) }
+    fun onInstallFailed(message: String?, discardPackage: Boolean = false) {
+        val release = state.value.release ?: return
+        if (discardPackage) {
+            scope.launch { runCatching { store.delete(release) } }
+            mutableState.update { it.copy(phase = UpdatePhase.AVAILABLE, error = message) }
+        } else {
+            mutableState.update { it.copy(phase = UpdatePhase.READY_TO_INSTALL, error = message) }
+        }
     }
 
     /** "Later": stop announcing this version. It stays on the Updates screen. */

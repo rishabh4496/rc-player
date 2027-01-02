@@ -49,7 +49,7 @@ class CastMediaServer(
             openSubtitleStream(subtitleUri, item)?.let(::readBounded)
         }.getOrNull() ?: return null
         val displayName = resolveSubtitleName(subtitleUri) ?: subtitleUri
-        val format = subtitleFormatFor(displayName, bytes)
+        val format = subtitleFormatFor(displayName, bytes) ?: return null
         return CastSubtitle(format.extension, format.mimeType, bytes)
     }
 

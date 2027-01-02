@@ -29,6 +29,8 @@ private const val PREFERENCES = "rc_update"
 private const val KEY_AUTO_CHECK = "auto_check"
 private const val KEY_DISMISSED = "dismissed_version"
 private const val KEY_INSTALLING = "installing_from_app"
+private const val KEY_INSTALLING_AT = "installing_from_app_at_ms"
+private const val INSTALL_FLAG_TTL_MS = 15 * 60 * 1000L
 private const val KEY_PENDING_INSTALL = "pending_install_version"
 private const val CHANNEL = "updates"
 private const val NOTIFICATION_ID = 4201
@@ -94,7 +96,10 @@ class ApkInstaller(private val context: Context) : PackageInstallGateway {
                 }
                 pendingPrompt = null
                 context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
-                    .edit().putBoolean(KEY_INSTALLING, true).commit()
+                    .edit()
+                    .putBoolean(KEY_INSTALLING, true)
+                    .putLong(KEY_INSTALLING_AT, System.currentTimeMillis())
+                    .commit()
                 val status = PendingIntent.getBroadcast(
                     context,
                     id,
@@ -106,7 +111,8 @@ class ApkInstaller(private val context: Context) : PackageInstallGateway {
             }
         } catch (error: Exception) {
             runCatching { installer.abandonSession(id) }
-            context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).edit().remove(KEY_INSTALLING).apply()
+            context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+                .edit().remove(KEY_INSTALLING).remove(KEY_INSTALLING_AT).apply()
             throw IOException("Could not start the installation: ${error.message}", error)
         }
     }
@@ -166,16 +172,19 @@ class UpdateInstallReceiver : BroadcastReceiver() {
             PackageInstaller.STATUS_SUCCESS -> Unit
             else -> {
                 context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
-                    .edit().remove(KEY_INSTALLING).apply()
+                    .edit().remove(KEY_INSTALLING).remove(KEY_INSTALLING_AT).apply()
                 val reason = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
+                val discardPackage = status == PackageInstaller.STATUS_FAILURE_CONFLICT ||
+                    status == PackageInstaller.STATUS_FAILURE_INVALID
                 container.updateController.onInstallFailed(
-                    when (status) {
+                    message = when (status) {
                         PackageInstaller.STATUS_FAILURE_ABORTED -> null
                         PackageInstaller.STATUS_FAILURE_STORAGE -> "Not enough free space to install the update."
                         PackageInstaller.STATUS_FAILURE_CONFLICT ->
                             "This update cannot replace the installed app. It may be signed with a different key."
                         else -> "Installation failed" + reason?.let { ": $it" }.orEmpty()
                     },
+                    discardPackage = discardPackage,
                 )
             }
         }
@@ -191,8 +200,13 @@ class AppUpdatedReceiver : BroadcastReceiver() {
         if (intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
         val preferences = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
         // An update installed by a computer or a store should not make the app jump to the front.
-        if (!preferences.getBoolean(KEY_INSTALLING, false)) return
-        preferences.edit().remove(KEY_INSTALLING).commit()
+        val startedAt = preferences.getLong(KEY_INSTALLING_AT, 0L)
+        val fresh = startedAt == 0L || (System.currentTimeMillis() - startedAt) in 0L..INSTALL_FLAG_TTL_MS
+        if (!preferences.getBoolean(KEY_INSTALLING, false) || !fresh) {
+            preferences.edit().remove(KEY_INSTALLING).remove(KEY_INSTALLING_AT).apply()
+            return
+        }
+        preferences.edit().remove(KEY_INSTALLING).remove(KEY_INSTALLING_AT).commit()
         val launch = context.packageManager.getLaunchIntentForPackage(context.packageName)
             ?: context.packageManager.getLeanbackLaunchIntentForPackage(context.packageName)
             ?: return

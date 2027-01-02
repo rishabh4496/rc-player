@@ -114,7 +114,7 @@ class DlnaCastController(
 
     /** Sends [video] to the TV, replacing whatever was being cast, then follows the TV until it ends. */
     @Synchronized fun cast(renderer: DlnaRenderer, video: VideoItem, positionMs: Long, subtitleUri: String?) {
-        val previous = mutableState.value.renderer?.takeIf { mutableState.value.isCasting }
+        val previous = mutableState.value.renderer?.takeIf { mutableState.value.isCasting || mutableState.value.isConnecting }
         // Set at once, so a stop or a second tap straight after this one already sees the TV.
         mutableState.update {
             it.copy(

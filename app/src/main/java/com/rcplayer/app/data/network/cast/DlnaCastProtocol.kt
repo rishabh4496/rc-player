@@ -1,6 +1,7 @@
 package com.rcplayer.app.data.network.cast
 
 import com.rcplayer.app.core.model.VideoItem
+import com.rcplayer.app.core.model.videoMimeType
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.io.StringReader
@@ -46,8 +47,12 @@ internal fun parseRendererDescription(location: String, xml: String): DlnaRender
             ?: return null
         val serviceType = service.field("serviceType")
         val controlPath = service.field("controlURL").takeIf { it.isNotBlank() } ?: return null
-        val base = safeHttpUrl(root.field("URLBase")) ?: locationUrl
-        val control = safeHttpUrl(URL(base, controlPath).toString()) ?: return null
+        val base = safeHttpUrl(root.field("URLBase"))
+            ?.takeIf { it.host.equals(locationUrl.host, ignoreCase = true) }
+            ?: locationUrl
+        val control = safeHttpUrl(URL(base, controlPath).toString())
+            ?.takeIf { it.host.equals(locationUrl.host, ignoreCase = true) }
+            ?: return null
         DlnaRenderer(root.field("friendlyName").ifBlank { control.host }, control.toString(), serviceType)
     }.getOrNull()
 }
@@ -78,8 +83,17 @@ internal fun parsePositionInfoResponse(xml: String): DlnaPositionInfo? {
     }.getOrNull()
 }
 
-internal fun parseTransportState(xml: String): String? =
-    Regex("<CurrentTransportState>\\s*([A-Z_]+)\\s*</CurrentTransportState>").find(xml)?.groupValues?.get(1)
+internal fun parseTransportState(xml: String): String? {
+    if ("<!DOCTYPE" in xml.uppercase()) return null
+    return runCatching {
+        val factory = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
+        runCatching { factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
+        val builder = factory.newDocumentBuilder().apply { setEntityResolver { _, _ -> InputSource(StringReader("")) } }
+        val root = builder.parse(InputSource(StringReader(xml))).documentElement
+        root.getElementsByTagNameNS("*", "CurrentTransportState").item(0)
+            ?.textContent?.trim()?.takeIf { it.isNotEmpty() }
+    }.getOrNull()
+}
 
 private fun parseUpnpTime(value: String): Long? {
     val parts = value.split(':')
@@ -162,9 +176,10 @@ internal data class DlnaSubtitleFormat(
     val secType: String,
 )
 
-internal fun subtitleFormatFor(uriOrName: String, contentPreview: ByteArray? = null): DlnaSubtitleFormat {
+internal fun subtitleFormatFor(uriOrName: String, contentPreview: ByteArray? = null): DlnaSubtitleFormat? {
     val clean = uriOrName.substringBefore('?').substringBefore('#')
     val ext = clean.substringAfterLast('.', "").lowercase()
+    if (ext == "sup" || isPgsBinarySubtitle(contentPreview)) return null
     val detected = when (ext) {
         "vtt", "ass", "ssa", "srt" -> ext
         else -> sniffSubtitleExtension(contentPreview) ?: "srt"
@@ -176,6 +191,9 @@ internal fun subtitleFormatFor(uriOrName: String, contentPreview: ByteArray? = n
         else -> DlnaSubtitleFormat("srt", "text/srt", "srt")
     }
 }
+
+private fun isPgsBinarySubtitle(bytes: ByteArray?): Boolean =
+    bytes != null && bytes.size >= 2 && bytes[0] == 'P'.code.toByte() && bytes[1] == 'G'.code.toByte()
 
 private fun sniffSubtitleExtension(bytes: ByteArray?): String? {
     if (bytes == null || bytes.isEmpty()) return null
@@ -192,24 +210,13 @@ private fun sniffSubtitleExtension(bytes: ByteArray?): String? {
 internal fun buildDidlLite(video: VideoItem, uri: String, subtitleUrl: String? = null): String {
     val mime = videoMimeType(video.title)
     val subtitle = subtitleUrl?.takeIf { safeHttpUrl(it) != null }?.let { url ->
-        val format = subtitleFormatFor(url)
+        val format = subtitleFormatFor(url) ?: return@let null
         "<res protocolInfo=\"http-get:*:${format.mimeType}:*\">${xmlEscape(url)}</res>" +
             "<sec:CaptionInfoEx sec:type=\"${format.secType}\">${xmlEscape(url)}</sec:CaptionInfoEx>" +
             "<sec:CaptionInfo sec:type=\"${format.secType}\">${xmlEscape(url)}</sec:CaptionInfo>"
     }.orEmpty()
     val duration = if (video.durationMs > 0) " duration=\"${formatUpnpTime(video.durationMs)}\"" else ""
     return """<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" xmlns:sec="http://www.sec.co.kr/" ><item id="0" parentID="0" restricted="1"><dc:title>${xmlEscape(video.title)}</dc:title><upnp:class>object.item.videoItem</upnp:class><res protocolInfo="http-get:*:$mime:*"$duration>${xmlEscape(uri)}</res>$subtitle</item></DIDL-Lite>"""
-}
-
-internal fun videoMimeType(title: String): String = when (title.substringAfterLast('.', "").lowercase()) {
-    "mkv" -> "video/x-matroska"
-    "webm" -> "video/webm"
-    "mov" -> "video/quicktime"
-    "ts", "m2ts" -> "video/mp2t"
-    "avi" -> "video/x-msvideo"
-    "m4v" -> "video/x-m4v"
-    "mpg", "mpeg" -> "video/mpeg"
-    else -> "video/mp4"
 }
 
 private fun formatUpnpTime(positionMs: Long): String {

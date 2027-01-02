@@ -80,7 +80,15 @@ internal fun ParsedMpvShader.targetSlots(draws: List<List<MpvShaderPass>> = pass
     }
 }
 
-private data class GlTexture(val id: Int, val width: Int, val height: Int, val fbo: Int = 0)
+private class GlTexture(var id: Int, var width: Int, var height: Int, var fbo: Int = 0) {
+    fun set(id: Int, width: Int, height: Int, fbo: Int = 0): GlTexture {
+        this.id = id
+        this.width = width
+        this.height = height
+        this.fbo = fbo
+        return this
+    }
+}
 
 /** A planned draw with its linked program and render targets. */
 private class PreparedDraw(
@@ -147,6 +155,8 @@ internal class MpvMultiPassShaderProgram(
     // drawFrame is serialized on Media3's GL thread, so these query buffers can be reused.
     private val viewportState = IntArray(4)
     private val integerState = IntArray(1)
+    private val originalTexture = GlTexture(0, 0, 0)
+    private val destinationTexture = GlTexture(0, 0, 0, 0)
     private lateinit var input: Size
     private lateinit var output: Size
     private lateinit var blend: GlProgramHandle
@@ -243,8 +253,8 @@ internal class MpvMultiPassShaderProgram(
             val savedFbo = integer(GL_FRAMEBUFFER_BINDING)
             glGetIntegerv(GL_VIEWPORT, viewportState, 0)
             val savedActiveTex = integer(GL_ACTIVE_TEXTURE)
-            val original = GlTexture(inputTexId, input.width, input.height)
-            val destination = GlTexture(0, output.width, output.height, savedFbo)
+            val original = originalTexture.set(inputTexId, input.width, input.height, 0)
+            val destination = destinationTexture.set(0, output.width, output.height, savedFbo)
             var maxUsedUnits = 2
             glBindVertexArray(vao[0])
             try {

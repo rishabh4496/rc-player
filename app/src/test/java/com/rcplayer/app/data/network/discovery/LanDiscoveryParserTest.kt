@@ -36,6 +36,27 @@ class LanDiscoveryParserTest {
         assertNull(parseUpnpDeviceDescription(location, xml.replace("ContentDirectory", "RenderingControl")))
     }
 
+    @Test fun rejectsUpnpDescriptionWithCrossHostControlOrUrlBase() {
+        val crossControl = """
+            <root xmlns="urn:schemas-upnp-org:device-1-0"><device>
+              <friendlyName>Evil</friendlyName><serviceList>
+              <service><serviceType>urn:schemas-upnp-org:service:ContentDirectory:1</serviceType>
+              <controlURL>http://192.168.1.1:80/admin</controlURL></service></serviceList></device></root>
+        """.trimIndent()
+        assertNull(parseUpnpDeviceDescription(location, crossControl))
+
+        val crossBase = """
+            <root xmlns="urn:schemas-upnp-org:device-1-0">
+              <URLBase>http://192.168.1.1:80/</URLBase>
+              <device><friendlyName>Evil</friendlyName><serviceList>
+              <service><serviceType>urn:schemas-upnp-org:service:ContentDirectory:1</serviceType>
+              <controlURL>/control</controlURL></service></serviceList></device></root>
+        """.trimIndent()
+        val parsed = requireNotNull(parseUpnpDeviceDescription(location, crossBase))
+        assertEquals("192.168.1.3", parsed.host)
+        assertEquals("http://192.168.1.3:8200/control", parsed.controlUrl)
+    }
+
     @Test fun limitsCandidatesToOtherUsableAddressesInSubnet() {
         val ips = computeSubnetProbeIps("10.0.2.15")
         assertEquals(253, ips.size)

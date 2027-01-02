@@ -377,7 +377,7 @@ fun PlayerScreen(
                         ) {
                             Text("Up next", Modifier.weight(1f), p.textPrimary, fontWeight = FontWeight.SemiBold)
                             TextButton(onClick = viewModel::toggleQueueDrawer, enabled = !state.isControlsLocked) {
-                                Text("Queue · ${state.queue.items.size}")
+                                Text("Playlist · ${state.queue.items.size}")
                             }
                         }
                         state.queue.nextItem?.let { next ->
@@ -1122,12 +1122,18 @@ private fun ComparisonOverlay(
             }
             ComparisonMode.QUAD_VIEW -> {
                 ComparisonBand(topInset, bandHeight) {
-                    Box(Modifier.offset(x = fullWidth * dividerX - 1.dp).width(2.dp).fillMaxHeight().background(Color.White.copy(alpha = .74f)))
-                    Box(Modifier.offset(y = bandHeight * dividerY - 1.dp).fillMaxWidth().height(2.dp).background(Color.White.copy(alpha = .74f)))
+                    Box(
+                        Modifier.offset(x = fullWidth * dividerX - 1.dp).width(2.dp).fillMaxHeight()
+                            .adjustableDivider("Quad comparison, horizontal", dividerX, xLimit, vertical = false, vm::setComparisonDivider)
+                            .background(Color.White.copy(alpha = .74f)),
+                    )
+                    Box(
+                        Modifier.offset(y = bandHeight * dividerY - 1.dp).fillMaxWidth().height(2.dp)
+                            .adjustableDivider("Quad comparison, vertical", dividerY, .96f, vertical = true, vm::setComparisonDividerY)
+                            .background(Color.White.copy(alpha = .74f)),
+                    )
                     Box(
                         Modifier.offset(x = fullWidth * dividerX - 28.dp, y = bandHeight * dividerY - 28.dp).size(56.dp)
-                            .adjustableDivider("Quad comparison, horizontal", dividerX, xLimit, vertical = false, vm::setComparisonDivider)
-                            .adjustableDivider("Quad comparison, vertical", dividerY, .96f, vertical = true, vm::setComparisonDividerY)
                             .pointerInput(widthPx, bandHeightPx, xLimit) {
                                 var dragX = latestDividerX
                                 var dragY = latestDividerY
@@ -1397,7 +1403,7 @@ private fun Landscape(
                     when {
                         event.type != KeyEventType.KeyDown -> Unit
                         event.nativeKeyEvent.repeatCount == 0 -> vm.seekBy(tapMs)
-                        else -> vm.startHoldSeek(forward = tapMs > 0, alreadySoughtMs = tapMs)
+                        else -> vm.startHoldSeek(forward = tapMs > 0)
                     }
                 }
                 AndroidKeyEvent.KEYCODE_DPAD_CENTER,
@@ -1928,12 +1934,17 @@ private fun Transport(
     val p = RcTheme.palette
     val haptics = LocalHapticFeedback.current
     val overlayStyle = inVideoOverlay || playFocusRequester != null
-    val profileButtonSize = rememberDeviceLayoutProfile().playerControlButtonSize
+    val layout = rememberDeviceLayoutProfile()
+    val isLandscapeOverlay = playFocusRequester != null
+    val profileButtonSize = layout.playerControlButtonSize
     val buttonSize = when {
-        playFocusRequester != null -> (profileButtonSize - 6.dp).coerceAtLeast(60.dp)
+        isLandscapeOverlay && layout.widthDp >= 600 -> (profileButtonSize + 2.dp).coerceAtLeast(70.dp)
+        isLandscapeOverlay -> (profileButtonSize - 4.dp).coerceAtLeast(62.dp)
         inVideoOverlay -> (profileButtonSize - 8.dp).coerceAtLeast(50.dp)
         else -> profileButtonSize
     }
+    val secondarySize = if (isLandscapeOverlay && layout.widthDp >= 600) 54.dp else 48.dp
+    val secondaryIconSize = if (isLandscapeOverlay && layout.widthDp >= 600) 25.dp else 22.dp
     val style = RcTheme.style
     val look = transportLook(style.surface, p)
     @Composable
@@ -1955,7 +1966,7 @@ private fun Transport(
                     enabled = enabled,
                     interactionSource = source,
                     modifier = Modifier
-                        .size(48.dp)
+                        .size(secondarySize)
                         .border(0.75.dp, Color.White.copy(alpha = if (enabled) 0.22f else 0.08f), look.secondaryShape),
                     shape = look.secondaryShape,
                     colors = IconButtonDefaults.filledIconButtonColors(
@@ -1964,7 +1975,7 @@ private fun Transport(
                         disabledContainerColor = look.secondaryContainer.copy(alpha = look.secondaryContainer.alpha / 2f),
                         disabledContentColor = Color.White.copy(alpha = .4f),
                     ),
-                ) { Icon(icon, label, Modifier.size(22.dp)) }
+                ) { Icon(icon, label, Modifier.size(secondaryIconSize)) }
             } else {
                 Action(icon, label, click, enabled, source)
             }
@@ -2001,9 +2012,24 @@ private fun Transport(
             if (holding) holding = false else vm.seekBy(if (forward) 10_000 else -10_000)
         }, source = source, placement = Modifier.faded({ chrome.value }, chromeShown || skipInUse))
     }
-    Row(Modifier.widthIn(max = 420.dp).fillMaxWidth()
-        .heightIn(min = if (overlayStyle) 56.dp else 64.dp).focusGroup(),
-        horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+    val rowModifier = if (isLandscapeOverlay) {
+        Modifier
+            .fillMaxWidth(0.78f)
+            .widthIn(max = 860.dp)
+            .heightIn(min = 72.dp)
+            .focusGroup()
+    } else {
+        Modifier
+            .widthIn(max = 520.dp)
+            .fillMaxWidth()
+            .heightIn(min = if (overlayStyle) 56.dp else 64.dp)
+            .focusGroup()
+    }
+    Row(
+        modifier = rowModifier,
+        horizontalArrangement = if (isLandscapeOverlay) Arrangement.SpaceBetween else Arrangement.SpaceEvenly,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         Skip(Icons.Rounded.Replay10, "Back 10 seconds", forward = false)
         Secondary(Icons.Rounded.SkipPrevious, "Previous", vm::playPrevious, state.queue.hasPrevious || loopsQueue(state))
         var playButtonModifier: Modifier = Modifier.size(buttonSize)
@@ -2213,7 +2239,6 @@ private fun Tools(
 ) {
     val playback = state.playback
     val overflowMenu = LocalOverflowMenuOpen.current
-    var moreOpen by remember { mutableStateOf(false) }
     DisposableEffect(overflowMenu) { onDispose { overflowMenu.value = false } }
     val tools = listOf(
         PlayerTool("speed", "Speed", Icons.Rounded.Speed, playback.speed != 1f),
@@ -2228,18 +2253,13 @@ private fun Tools(
             },
         ),
         PlayerTool("compare", "Compare", Icons.Rounded.CompareArrows, playback.comparisonMode != ComparisonMode.OFF),
-        PlayerTool("more", "More", Icons.Rounded.MoreVert, moreOpen),
-    )
-    val overflowTools = listOf(
         PlayerTool("picture", "Picture", Icons.Rounded.Tune,
             playback.vividEnabled || playback.sharpenEnabled || playback.upscaleEnabled),
         PlayerTool("ai", "AI", Icons.Rounded.AutoAwesome, playback.activeAiModelId != null),
-        PlayerTool("queue", "Queue", Icons.AutoMirrored.Rounded.QueueMusic, state.isQueueDrawerOpen),
-        PlayerTool("keys", "Keyboard", Icons.Rounded.Keyboard, false),
+        PlayerTool("playlist", "Playlist", Icons.AutoMirrored.Rounded.QueueMusic, state.isQueueDrawerOpen),
     )
     FloatingPlayerToolbar(
         tools = tools,
-        overflowTools = overflowTools,
         onToolSelected = { id ->
             if (id.startsWith("resize:")) {
                 vm.setResizeMode(ResizeMode.valueOf(id.removePrefix("resize:")))
@@ -2250,20 +2270,14 @@ private fun Tools(
                     if (playback.comparisonMode == ComparisonMode.OFF) ComparisonMode.SPLIT_VERTICAL else ComparisonMode.OFF,
                     playback.comparisonDivider,
                 )
-                "keys" -> vm.keyboard.helpOpen = true
-                "queue" -> {
+                "playlist" -> {
                     setPerksOpen(false)
                     vm.toggleQueueDrawer()
                 }
                 else -> pick(Picker.valueOf(id.uppercase(Locale.ROOT)))
             }
         },
-        overflowExpanded = moreOpen,
-        onOverflowExpandedChange = {
-            moreOpen = it
-            overflowMenu.value = it
-        },
-        // Either menu keeps the controls on screen.
+        // Choice menus keep the controls on screen.
         onChoicesOpenChange = { overflowMenu.value = it },
         modifier = Modifier.fillMaxWidth().padding(top = if (wide) 2.dp else 8.dp),
     )
@@ -2272,7 +2286,7 @@ private fun Tools(
 internal fun QueueHeading(title: String, count: Int, modifier: Modifier = Modifier) {
     Row(modifier.fillMaxWidth().padding(vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(title, Modifier.weight(1f), RcTheme.palette.textPrimary, fontWeight = FontWeight.Bold)
-        Pill("QUEUE · $count")
+        Pill("PLAYLIST · $count")
     }
 }
 
@@ -2280,7 +2294,7 @@ internal fun LazyListScope.queueRows(state: PlayerUiState, vm: PlayerViewModel, 
     val queue = state.queue
     if (queue.items.isEmpty()) {
         item(key = "empty_queue") {
-            Text("Queue empty", color = RcTheme.palette.textMuted, fontSize = 13.sp)
+            Text("Playlist empty", color = RcTheme.palette.textMuted, fontSize = 13.sp)
         }
         return
     }
@@ -2394,12 +2408,42 @@ private fun LivePanel(
                             }
                             Switch(checked = gesturesEnabled, onCheckedChange = { onToggleGestures() })
                         }
+                        var seekSensitivitySlider by remember(state.gestureSettings.seekSensitivityPercent) {
+                            mutableFloatStateOf(state.gestureSettings.seekSensitivityPercent.toFloat())
+                        }
+                        Column(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text("Seek sensitivity", Modifier.weight(1f), p.textPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    "${seekSensitivitySlider.roundToInt()}%",
+                                    color = p.accent,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                            Slider(
+                                value = seekSensitivitySlider,
+                                onValueChange = { raw ->
+                                    seekSensitivitySlider = ((raw / 5f).roundToInt() * 5).coerceIn(25, 300).toFloat()
+                                },
+                                onValueChangeFinished = {
+                                    vm.setSeekSensitivityPercent(seekSensitivitySlider.roundToInt())
+                                },
+                                valueRange = 25f..300f,
+                            )
+                            Text(
+                                "Scales finger swipe speed and accelerating keyboard / hold seek.",
+                                color = p.textMuted,
+                                fontSize = 11.sp,
+                            )
+                        }
                         Column(Modifier.fillMaxWidth().padding(top = 8.dp)
                             .rcSurface(RcTheme.style.corner(12.dp)).padding(10.dp)) {
                             Text("GESTURE MAP", color = p.accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                             Text("Double tap left / right · seek ${state.gestureSettings.doubleTapSeekSeconds} sec", color = p.textPrimary, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
                             Text("Swipe vertically · brightness / volume", color = p.textPrimary, fontSize = 11.sp)
-                            Text("Swipe horizontally · scrub · pinch / drag · zoom", color = p.textPrimary, fontSize = 11.sp)
+                            Text("Swipe horizontally · velocity-sensitive scrub", color = p.textPrimary, fontSize = 11.sp)
+                            Text("Hold skip or ← / → · accelerates the longer you hold", color = p.textPrimary, fontSize = 11.sp)
                         }
                         Text("MKV chapters", Modifier.padding(top = 14.dp), p.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                         if (playback.chapters.isEmpty()) {
@@ -2460,7 +2504,7 @@ private fun LivePanel(
                             "${stats.audioSampleRateHz / 1_000} kHz".takeIf { stats.audioSampleRateHz > 0 }).joinToString(" · ").ifBlank { "Unknown" })
                         StatRow("Color space", stats.colorSpace ?: playback.hdrUiState.statusBadge)
                         StatRow("Active decoder", "${playback.activeDecoderLabel} · ${playback.decoderMode.label}")
-                        StatRow("GPU shader pass", stats.shaderPassMs?.let { String.format(Locale.ROOT, "%.2f ms", it) } ?: "Unknown")
+                        StatRow("Shader submit", stats.shaderPassMs?.let { String.format(Locale.ROOT, "%.2f ms", it) } ?: "Unknown")
                     }
                     Picker.HDR -> {
                         playback.hdrUiState.availablePreferences.forEach { pref ->
@@ -2889,7 +2933,7 @@ private fun LivePanel(
                         }
                         Option("End of Video", state.sleepTimerEndOfVideo, vm::setSleepTimerEndOfVideo)
                         state.sleepTimerRemainingSec?.let { remaining ->
-                            Text("zz ${shortTimestamp(remaining * 1_000L)} remaining", color = p.accent,
+                            Text("${shortTimestamp(remaining * 1_000L)} remaining", color = p.accent,
                                 modifier = Modifier.padding(start = 10.dp, top = 4.dp))
                         }
                     }

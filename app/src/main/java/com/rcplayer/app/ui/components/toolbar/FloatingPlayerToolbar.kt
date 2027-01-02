@@ -64,15 +64,15 @@ data class PlayerTool(
     val choices: List<PlayerTool> = emptyList(),
 )
 
-/** A floating smoked-glass spatial player dock with an overflow menu for secondary actions. */
+/** A floating smoked-glass spatial player dock for primary playback tools. */
 @Composable
 fun FloatingPlayerToolbar(
     tools: List<PlayerTool>,
-    overflowTools: List<PlayerTool>,
     onToolSelected: (String) -> Unit,
-    overflowExpanded: Boolean,
-    onOverflowExpandedChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
+    overflowTools: List<PlayerTool> = emptyList(),
+    overflowExpanded: Boolean = false,
+    onOverflowExpandedChange: (Boolean) -> Unit = {},
     spacing: Dp = 4.dp,
     onChoicesOpenChange: (Boolean) -> Unit = {},
 ) {
@@ -83,12 +83,12 @@ fun FloatingPlayerToolbar(
     Box(modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
         BoxWithConstraints(
             Modifier
-                .widthIn(max = 520.dp)
+                .widthIn(max = 760.dp)
                 .fillMaxWidth()
                 .rcOverlaySurface(pillShape, backing = 0.72f),
         ) {
-            // Narrow split-screen: keep every tool at a 48dp touch target and scroll instead.
-            val fits = maxWidth >= (48.dp + spacing) * tools.size + 12.dp
+            // Narrow portrait or split-screen: keep every tool at a 48dp touch target and scroll horizontally.
+            val fits = maxWidth >= (52.dp + spacing) * tools.size + 12.dp
             Row(
                 Modifier
                     .then(if (fits) Modifier.fillMaxWidth() else Modifier.horizontalScroll(rememberScrollState()))
@@ -126,7 +126,7 @@ fun FloatingPlayerToolbar(
                             onClick = { onToolSelected(tool.id) },
                         ).semantics { selected = tool.selected }
                     }
-                    Box(if (fits) Modifier.weight(1f) else Modifier.width(56.dp)) {
+                    Box(if (fits) Modifier.weight(1f) else Modifier.width(60.dp)) {
                         Column(
                             Modifier
                                 .fillMaxWidth()

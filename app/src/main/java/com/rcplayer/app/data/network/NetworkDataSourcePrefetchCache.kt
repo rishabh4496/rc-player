@@ -10,10 +10,13 @@ import androidx.media3.datasource.TransferListener
 import java.io.ByteArrayOutputStream
 import java.io.InterruptedIOException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -83,6 +86,11 @@ class NetworkDataSourcePrefetchCache(
         val prefix = try {
             withContext(Dispatchers.IO) {
                     val source = sourceFactory.createDataSource()
+                    val cancelHook = currentCoroutineContext().job.invokeOnCompletion { cause ->
+                        if (cause != null) {
+                            CoroutineScope(Dispatchers.IO).launch { runCatching { source.close() } }
+                        }
+                    }
                     try {
                         var bytes = ByteArray(0)
                         var totalLength: Long? = null
@@ -96,13 +104,20 @@ class NetworkDataSourcePrefetchCache(
                             if (known != null && known <= maxPrefixBytes.toLong()) {
                                 val exact = ByteArray(known.toInt())
                                 var offset = 0
+                                var zeroReads = 0
                                 while (offset < exact.size) {
                                     if (Thread.currentThread().isInterrupted) throw InterruptedIOException("Prefetch cancelled")
                                     val count = source.read(exact, offset, minOf(32 * 1024, exact.size - offset))
                                     when {
                                         count < 0 -> break
-                                        count == 0 -> Thread.yield()
-                                        else -> offset += count
+                                        count == 0 -> {
+                                            if (++zeroReads >= MAX_ZERO_READS) break
+                                            Thread.yield()
+                                        }
+                                        else -> {
+                                            zeroReads = 0
+                                            offset += count
+                                        }
                                     }
                                 }
                                 bytes = if (offset == exact.size) exact else exact.copyOf(offset)
@@ -111,6 +126,7 @@ class NetworkDataSourcePrefetchCache(
                                 val initial = minOf(64 * 1024, limit)
                                 val output = ByteArrayOutputStream(initial)
                                 val chunk = ByteArray(minOf(32 * 1024, limit))
+                                var zeroReads = 0
                                 while (output.size() < limit) {
                                     if (Thread.currentThread().isInterrupted) throw InterruptedIOException("Prefetch cancelled")
                                     val count = source.read(chunk, 0, minOf(chunk.size, limit - output.size()))
@@ -119,8 +135,14 @@ class NetworkDataSourcePrefetchCache(
                                             complete = true
                                             break
                                         }
-                                        count == 0 -> Thread.yield()
-                                        else -> output.write(chunk, 0, count)
+                                        count == 0 -> {
+                                            if (++zeroReads >= MAX_ZERO_READS) break
+                                            Thread.yield()
+                                        }
+                                        else -> {
+                                            zeroReads = 0
+                                            output.write(chunk, 0, count)
+                                        }
                                     }
                                 }
                                 val raw = output.toByteArray()
@@ -130,6 +152,7 @@ class NetworkDataSourcePrefetchCache(
                         }
                         if (bytes.isEmpty()) null else Prefix(bytes, totalLength, complete)
                     } finally {
+                        cancelHook.dispose()
                         runCatching { source.close() }
                     }
             }
@@ -320,5 +343,6 @@ class NetworkDataSourcePrefetchCache(
     private companion object {
         const val MAX_CACHED_ENTRIES = 64
         const val MAX_NEGATIVE_ENTRIES = 256
+        const val MAX_ZERO_READS = 64
     }
 }

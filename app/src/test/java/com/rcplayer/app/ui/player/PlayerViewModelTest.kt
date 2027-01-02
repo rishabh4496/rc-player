@@ -886,48 +886,75 @@ class PlayerViewModelTest {
         assertNull(vm.uiState.value.scrubPositionMs)
     }
 
-    @Test fun holdingForwardRunsInTwentySecondStepsUntilReleased() = runTest {
+    @Test fun holdingForwardAndBackwardAccelerateProgressivelyAndScaleWithSensitivity() = runTest {
         val vm = player()
-        engine.stateFlow.value = engine.stateFlow.value.copy(durationMs = 600_000L)
+        engine.stateFlow.value = engine.stateFlow.value.copy(durationMs = 3_600_000L)
         runCurrent()
         engine.positionMsFlow.value = 100_000L
 
         vm.startHoldSeek(forward = true)
         runCurrent()
-        assertEquals(120_000L, vm.uiState.value.scrubPositionMs)
+        val firstPos = vm.uiState.value.scrubPositionMs!!
+        val firstStep = firstPos - 100_000L
+        assertEquals(2_000L, firstStep)
         assertTrue(vm.uiState.value.isHoldSeeking)
         assertTrue(vm.uiState.value.isSeeking)
         // The timeline is the readout: nothing is put over the picture.
         assertNull(vm.keyboard.message)
 
-        advanceTimeBy(HOLD_SEEK_INTERVAL_MS * 3)
+        // Holding for 2 seconds accelerates far past the initial 2 s step.
+        advanceTimeBy(HOLD_SEEK_INTERVAL_MS * 10)
         runCurrent()
-        assertEquals(180_000L, vm.uiState.value.scrubPositionMs)
+        val posAfterTwoSec = vm.uiState.value.scrubPositionMs!!
+        advanceTimeBy(HOLD_SEEK_INTERVAL_MS)
+        runCurrent()
+        val stepAfterTwoSec = vm.uiState.value.scrubPositionMs!! - posAfterTwoSec
+        assertTrue("step after 2s ($stepAfterTwoSec) should exceed initial step ($firstStep)", stepAfterTwoSec >= 20_000L)
 
         vm.stopHoldSeek()
         advanceTimeBy(HOLD_SEEK_INTERVAL_MS * 3)
         runCurrent()
         assertNull(vm.uiState.value.scrubPositionMs)
         assertFalse(vm.uiState.value.isHoldSeeking)
+
+        // Raising sensitivity to 200% doubles the progressive steps in reverse too.
+        vm.setSeekSensitivityPercent(200)
+        runCurrent()
+        engine.positionMsFlow.value = 500_000L
+        vm.startHoldSeek(forward = false)
+        runCurrent()
+        assertEquals(496_000L, vm.uiState.value.scrubPositionMs)
+        advanceTimeBy(HOLD_SEEK_INTERVAL_MS * 10)
+        runCurrent()
+        val revPosAtTwoSec = vm.uiState.value.scrubPositionMs!!
+        advanceTimeBy(HOLD_SEEK_INTERVAL_MS)
+        runCurrent()
+        val revStepAtTwoSec = revPosAtTwoSec - vm.uiState.value.scrubPositionMs!!
+        assertTrue("reverse step at 200% ($revStepAtTwoSec) should be >= 40s", revStepAtTwoSec >= 40_000L)
+        vm.stopHoldSeek()
     }
 
-    @Test fun holdAfterATapCompletesTheFirstStepAndStopsAtBothEnds() = runTest {
+    @Test fun holdStopsAtBothEndsAndResetsAccelerationWhenReversingDirection() = runTest {
         val vm = player()
         engine.stateFlow.value = engine.stateFlow.value.copy(durationMs = 60_000L)
         runCurrent()
-        // The press already skipped 10 s, to 20 s.
         engine.positionMsFlow.value = 20_000L
 
-        vm.startHoldSeek(forward = true, alreadySoughtMs = 10_000L)
+        vm.startHoldSeek(forward = true)
         runCurrent()
-        assertEquals(30_000L, vm.uiState.value.scrubPositionMs)
+        assertEquals(22_000L, vm.uiState.value.scrubPositionMs)
 
-        advanceTimeBy(HOLD_SEEK_INTERVAL_MS * 5)
+        advanceTimeBy(HOLD_SEEK_INTERVAL_MS * 15)
         runCurrent()
         assertEquals(59_000L, vm.uiState.value.scrubPositionMs)
 
+        // Reversing direction mid-hold resets acceleration back to the gentle initial step.
         vm.startHoldSeek(forward = false)
-        advanceTimeBy(HOLD_SEEK_INTERVAL_MS * 5)
+        advanceTimeBy(HOLD_SEEK_INTERVAL_MS)
+        runCurrent()
+        assertEquals(57_000L, vm.uiState.value.scrubPositionMs)
+
+        advanceTimeBy(HOLD_SEEK_INTERVAL_MS * 20)
         runCurrent()
         assertEquals(0L, vm.uiState.value.scrubPositionMs)
         vm.stopHoldSeek()
