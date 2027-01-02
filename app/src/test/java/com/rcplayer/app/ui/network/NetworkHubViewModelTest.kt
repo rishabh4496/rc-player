@@ -300,6 +300,32 @@ class NetworkHubViewModelTest {
         assertEquals(listOf("192.168.1.14", "192.168.1.27"), failoverServices.calledHosts)
     }
 
+    @Test fun anAddressThatCannotListTheFolderIsNeitherSavedNorShown() = runBlocking {
+        val profile = NetworkHostProfile(
+            id = "multi", displayName = "Studio PC", protocol = NetworkProtocol.SMB,
+            host = "192.168.1.14", port = 445, shareName = "Media",
+            knownHosts = listOf("192.168.1.14", "192.168.1.27"), lastActiveHost = "192.168.1.14",
+        )
+        val services = Services().apply {
+            resultsByHost["192.168.1.14"] = Result.failure(IllegalStateException("Host unreachable"))
+            resultsByHost["192.168.1.27"] = Result.failure(IllegalStateException("Not that server"))
+            resolvedIp = "192.168.1.27"
+            saveProfile(profile)
+        }
+        val vm = NetworkHubViewModel(
+            services, services, services, services, services,
+            { emptyList() }, playlist, scope, Dispatchers.Unconfined, endpointResolver = services,
+        )
+
+        vm.selectProfile(profile)
+
+        val state = vm.uiState.value
+        assertEquals("192.168.1.14", state.savedProfiles.single().host)
+        assertEquals("192.168.1.14", state.activeProfile?.host)
+        assertFalse(state.tabs.single().statusNotice.orEmpty().contains("192.168.1.27"))
+        assertNotNull(state.errorMessage)
+    }
+
     @Test fun manualMergeCombinesKnownHostsAndDeletesDuplicate() = runBlocking {
         val primary = NetworkHostProfile(
             id = "primary",
@@ -613,6 +639,27 @@ class NetworkHubViewModelTest {
         failoverServices.resolvedIp = "192.168.1.40"
         failoverVm.probeAndSwitchActiveIp("dlna-1")
         assertEquals("http://192.168.1.40:8200/ctl?id=1", failoverVm.uiState.value.savedProfiles.single().controlUrl)
+    }
+
+    @Test fun aPinnedPlexFolderKeepsItsRequestAddress() = runBlocking {
+        val plex = NetworkHostProfile("plex-1", "Plex", NetworkProtocol.PLEX, "plex.local")
+        services.saveProfile(plex)
+        services.put("plex-1", "/library/sections/1/all", listOf(first))
+        val bookmark = FavoriteFolderBookmark(
+            id = "plex-1:/library/sections/1/all",
+            hostId = "plex-1",
+            hostDisplayName = "Plex",
+            folderName = "Movies",
+            fullPath = "/library/sections/1/all",
+        )
+        services.saveFavoriteFolder(bookmark)
+
+        vm.openFavoriteFolder(bookmark)
+
+        assertEquals("/library/sections/1/all", state.currentPath)
+        assertEquals(listOf("Plex", "Movies"), state.breadcrumbs)
+        assertEquals(listOf(first), state.entries)
+        assertTrue(state.isActiveFolderFavorited)
     }
 
     @Test fun openFavoriteFolderReconstructsPathBreadcrumbsForNonDlna() = runBlocking {

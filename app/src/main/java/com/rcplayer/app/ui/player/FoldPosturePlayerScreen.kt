@@ -66,6 +66,7 @@ internal fun FoldPosturePlayerScreen(
     comparisonScrollVertical: Boolean,
     onToggleComparisonAxis: () -> Unit,
     onVideoTap: () -> Unit,
+    onGestureSeek: () -> Unit = {},
     onInteraction: () -> Unit = {},
     onPressedChanged: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
@@ -95,7 +96,7 @@ internal fun FoldPosturePlayerScreen(
             var statusHeightPx by remember { mutableIntStateOf(0) }
             val comparisonVisible = state.playback.comparisonMode != ComparisonMode.OFF &&
                 !state.isControlsLocked && picker == null
-            val statusVisible = controlsVisible && !state.isControlsLocked && picker == null
+            val statusVisible = controlsVisible && !state.seekView && !state.isControlsLocked && picker == null
             val density = LocalDensity.current
             val comparisonTopInset = if (statusVisible && statusHeightPx > 0) {
                 with(density) { statusHeightPx.toDp() }
@@ -128,6 +129,7 @@ internal fun FoldPosturePlayerScreen(
                     comparisonTopInset = comparisonTopInset,
                     comparisonBottomInset = comparisonBottomInset,
                     onSingleTap = onVideoTap,
+                    onGestureSeek = onGestureSeek,
                 )
                 PortraitCinemaStatus(
                     state = state,
@@ -146,6 +148,7 @@ internal fun FoldPosturePlayerScreen(
                         onFlipAxis = onToggleComparisonAxis,
                         modifier = Modifier.align(Alignment.BottomCenter)
                             .padding(8.dp)
+                            .faded({ if (state.seekView) 0f else 1f })
                             .onSizeChanged { if (it.height > 0) comparisonHeightPx = it.height },
                     )
                 }
@@ -183,7 +186,8 @@ internal fun FoldPosturePlayerScreen(
                         state = state,
                         vm = viewModel,
                         exoPlayer = exoPlayer,
-                        visible = controlsVisible && state.playback.errorMessage == null && !state.isControlsLocked,
+                        allowed = state.playback.errorMessage == null && !state.isControlsLocked,
+                        open = controlsVisible,
                         pick = showPicker,
                         modifier = Modifier.fillMaxWidth(),
                         scrim = false,

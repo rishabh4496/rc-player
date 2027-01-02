@@ -1,5 +1,6 @@
 package com.rcplayer.app.data.network.protocols
 
+import java.util.concurrent.ConcurrentHashMap
 import com.rcplayer.app.core.model.NetworkAuthMode
 import com.rcplayer.app.core.model.NetworkEntry
 import com.rcplayer.app.core.model.NetworkHostProfile
@@ -9,6 +10,8 @@ import java.net.URI
 import java.net.URLEncoder
 
 class JellyfinProtocolClient {
+    private val userIds = ConcurrentHashMap<Triple<String, URI, String>, String>()
+
     suspend fun prepareProfile(profile: NetworkHostProfile): Result<NetworkHostProfile> = networkCall {
         require(profile.protocol == NetworkProtocol.JELLYFIN)
         profile.requireSecureOrOptedIn()
@@ -40,7 +43,9 @@ class JellyfinProtocolClient {
         require(profile.protocol == NetworkProtocol.JELLYFIN)
         profile.requireSecureOrOptedIn()
         val headers = jellyfinHeaders(profile)
-        val userId = jellyfinUserId(profile, headers)
+        // Asked once per server and token: it costs one or two round trips before every folder.
+        val account = Triple(profile.id, profile.httpUri(""), profile.password)
+        val userId = userIds[account] ?: jellyfinUserId(profile, headers).also { userIds[account] = it }
         val uri = if (path.isBlank()) {
             withQuery(profile.httpUri("/UserViews"), listOf("userId" to userId))
         } else {
@@ -50,7 +55,13 @@ class JellyfinProtocolClient {
                 "Fields" to "Path,MediaSources,RunTimeTicks",
             ))
         }
-        val items = objectValue(httpRequest(uri, headers = headers)).array("Items")
+        val items = try {
+            objectValue(httpRequest(uri, headers = headers)).array("Items")
+        } catch (e: HttpFailure) {
+            // The user may be gone or the token revoked; ask again next time.
+            userIds.remove(account)
+            throw e
+        }
         items.mapNotNull { item -> (item as? Map<*, *>)?.let(::jellyfinEntry) }
     }
 
@@ -110,13 +121,13 @@ class PlexProtocolClient {
         val headers = plexHeaders(profile)
         val requestPath = path.ifBlank { "/library/sections" }
         val container = objectValue(httpRequest(
-            profile.httpUri(requestPath), headers = headers + ("Accept" to "application/json"),
+            profile.httpUri(requestPath.substringBefore('?'), requestPath.substringAfter('?', "")), headers = headers + ("Accept" to "application/json"),
         ))
             .objectValue("MediaContainer") ?: throw IOException("Plex returned an invalid library response.")
         if (path.isBlank()) {
             container.array("Directory").mapNotNull { row -> plexSection(row) }
         } else {
-            val directories = container.array("Directory").mapNotNull { row -> plexDirectory(row) }
+            val directories = container.array("Directory").mapNotNull { row -> plexDirectory(row, requestPath) }
             val videos = container.array("Metadata").mapNotNull { row -> plexMetadata(row) }
             (directories + videos).distinctBy { it.fullPath }
         }
@@ -134,7 +145,7 @@ class PlexProtocolClient {
         return NetworkEntry("section:$key", name, path, true)
     }
 
-    private fun plexDirectory(value: Any?): NetworkEntry? {
+    private fun plexDirectory(value: Any?, parent: String): NetworkEntry? {
         val row = value as? Map<*, *> ?: return null
         val key = row.string("key") ?: return null
         val name = row.string("title")?.takeIf { it.isNotBlank() } ?: return null
@@ -142,7 +153,11 @@ class PlexProtocolClient {
         val path = if (type in setOf("show", "season", "artist", "album")) {
             key.takeIf { it.startsWith("/library/") }
                 ?: "/library/metadata/${urlPart(row.string("ratingKey") ?: key)}/children"
-        } else key
+        } else if (key.startsWith("/")) {
+            key
+        } else {
+            parent.substringBefore('?').trimEnd('/') + "/" + key
+        }
         return NetworkEntry(
             row.string("ratingKey") ?: key, name, path, true,
             dateModifiedEpochMs = (row.long("updatedAt") ?: 0L) * 1_000L,
@@ -226,7 +241,8 @@ private fun jsonString(value: String) = "\"" + value.replace("\\", "\\\\")
 
 private fun urlPart(value: String) = URLEncoder.encode(value, "UTF-8").replace("+", "%20")
 
-private fun withQuery(uri: URI, parameters: List<Pair<String, String>>): URI {
+internal fun withQuery(uri: URI, parameters: List<Pair<String, String>>): URI {
     val query = parameters.joinToString("&") { (key, value) -> "${urlPart(key)}=${urlPart(value)}" }
-    return URI(uri.scheme, uri.authority, uri.path, query, null)
+    // The multi-argument URI constructor would encode the percent signs a second time.
+    return URI("${uri.scheme}://${uri.rawAuthority}${uri.rawPath}?$query")
 }

@@ -94,24 +94,15 @@ internal class FtpConnection : Closeable {
         }
     }
 
-    private var pending = false
-
     fun retrieve(path: String, position: Long): java.io.InputStream {
         client.restartOffset = position
-        val stream = client.retrieveFileStream(path) ?: throw IOException("FTP download failed: ${client.replyString}")
-        pending = true
-        return stream
+        return client.retrieveFileStream(path) ?: throw IOException("FTP download failed: ${client.replyString}")
     }
 
+    // Every connection serves one transfer, so a seek drops it without waiting for the server
+    // to answer for the abandoned download.
     override fun close() {
-        try {
-            if (pending) {
-                pending = false
-                client.completePendingCommand()
-            }
-        } finally {
-            if (client.isConnected) client.disconnect()
-        }
+        if (client.isConnected) client.disconnect()
     }
 }
 

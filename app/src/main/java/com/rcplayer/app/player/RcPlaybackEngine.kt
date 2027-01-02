@@ -986,6 +986,7 @@ class RcPlaybackEngine(
         state.update {
             it.copy(
                 currentItem = currentQueueItem(),
+                currentQueueIndex = exoPlayer.currentMediaItemIndex,
                 isPlaying = exoPlayer.isPlaying,
                 isBuffering = exoPlayer.playbackState == Player.STATE_BUFFERING,
                 positionMs = position,
@@ -1361,13 +1362,13 @@ class RcPlaybackEngine(
         state.update {
             it.copy(
                 currentItem = null,
+                currentQueueIndex = -1,
                 isPlaying = false,
                 isBuffering = false,
                 isScrubbing = false,
                 positionMs = 0L,
                 durationMs = 0L,
                 speed = 1.0f,
-                resizeMode = ResizeMode.FIT,
                 comparisonMode = ComparisonMode.OFF,
                 errorMessage = null,
                 abLoopStartMs = null,
@@ -1610,8 +1611,10 @@ class RcPlaybackEngine(
 
     override fun setAudioDelayMs(delayMs: Int) = runOnPlayerThread {
         val clamped = AudioEffectsController.clampDelayMs(delayMs)
-        audioDelayMs.set(clamped)
+        val changed = audioDelayMs.getAndSet(clamped) != clamped
         state.update { it.copy(audioDelayMs = clamped) }
+        // The delay is put in where audio restarts, so restart it where playback already is.
+        if (changed) repositionInPlace()
     }
 
     override fun setSubtitleDelayMs(delayMs: Int) = runOnPlayerThread {
@@ -1628,10 +1631,18 @@ class RcPlaybackEngine(
                     restartCurrentPlayback()
                 } else {
                     // Repositioning refreshes cues already parsed ahead using the previous offset.
-                    exoPlayer.seekTo(index, exoPlayer.currentPosition.coerceAtLeast(0L))
+                    repositionInPlace()
                 }
             }
         }
+    }
+
+    // A seek to exactly where the player already is does nothing, so this steps back a millisecond.
+    private fun repositionInPlace() {
+        val index = exoPlayer.currentMediaItemIndex
+        if (index !in queue.indices || exoPlayer.currentMediaItem == null) return
+        val position = exoPlayer.currentPosition.coerceAtLeast(0L)
+        exoPlayer.seekTo(index, if (position > 0L) position - 1L else 1L)
     }
 
     override fun setAbLoop(startMs: Long?, endMs: Long?) = runOnPlayerThread {

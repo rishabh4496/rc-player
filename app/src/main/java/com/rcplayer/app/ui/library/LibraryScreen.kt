@@ -120,7 +120,8 @@ import com.rcplayer.app.core.model.BrowserPresentation
 import com.rcplayer.app.core.model.BrowserPresentationOrdering
 import com.rcplayer.app.core.model.BrowserSection
 import com.rcplayer.app.core.model.BrowserViewMode
-import com.rcplayer.app.core.model.SmbShareConfig
+import com.rcplayer.app.core.model.MediaSourceType
+import com.rcplayer.app.core.model.NetworkHostProfile
 import com.rcplayer.app.core.model.VideoItem
 import com.rcplayer.app.data.library.EpisodeOrdering
 import com.rcplayer.app.data.library.TmdbLibraryService
@@ -231,7 +232,7 @@ fun HomeLibraryScreen(
     viewModel: LibraryViewModel,
     tmdbLibraryService: TmdbLibraryService? = null,
     onPickLocalFiles: () -> Unit,
-    onOpenSmbBrowser: (SmbShareConfig?) -> Unit,
+    onOpenNetwork: (NetworkHostProfile?) -> Unit,
     onOpenPlayer: () -> Unit,
     modifier: Modifier = Modifier,
     onOpenLink: (String) -> Unit = {},
@@ -276,7 +277,7 @@ fun HomeLibraryScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    val sections = rememberVideoSections(state.localVideos, state.presentation.groupBy)
+    val sections = state.localSections
     // Restarts once the first videos arrive, so a cold start animates them too.
     val entrance = rememberRcEntrance(state.localVideos.isNotEmpty())
 
@@ -355,9 +356,9 @@ fun HomeLibraryScreen(
                                 modifier = Modifier.rcEnter(entrance, 0),
                                 compact = screenWidthDp < 700,
                                 localCount = state.totalLocalVideoCount,
-                                savedShares = state.savedShares,
+                                savedHostCount = state.savedHosts.size,
                                 onOpenLocal = onPickLocalFiles,
-                                onOpenNetwork = { onOpenSmbBrowser(state.savedShares.firstOrNull()) },
+                                onOpenNetwork = { onOpenNetwork(state.savedHosts.firstOrNull()) },
                                 onImportVideo = onPickLocalFiles,
                                 onOpenLink = { showLinkDialog = true },
                             )
@@ -454,6 +455,18 @@ fun HomeLibraryScreen(
                 }
             }
 
+            state.importErrorMessage?.let { message ->
+                fullRow {
+                    MediaCard(
+                        Modifier.fillMaxWidth(),
+                        interaction = Modifier.clickable(onClick = viewModel::dismissImportError),
+                    ) {
+                        Text(message, color = p.error, fontSize = 13.sp)
+                        Text("Tap to dismiss", color = p.textMuted, fontSize = 12.sp)
+                    }
+                }
+            }
+
             if (!searching && hiddenArtworkCount > 0) {
                 fullRow {
                     MediaCard(
@@ -476,11 +489,16 @@ fun HomeLibraryScreen(
                 val resumeVideo = state.continueWatching
                 if (resumeVideo != null && state.selectedFolder == null) {
                     fullRow {
+                        // Network videos have no file for the image loader to read a frame from.
+                        if (resumeVideo.sourceType != MediaSourceType.LOCAL) {
+                            LaunchedEffect(resumeVideo.id) { viewModel.requestThumbnail(resumeVideo) }
+                        }
                         ContinueWatchingHero(
                             entrance = entrance,
                             video = resumeVideo,
+                            thumbnailBytes = state.thumbnails[resumeVideo.id],
                             onResume = {
-                                viewModel.playVideo(resumeVideo, state.recentVideos)
+                                viewModel.resumeVideo(resumeVideo)
                                 onOpenPlayer()
                             },
                         )
@@ -660,7 +678,7 @@ private fun RemoveVideoDialog(uri: String?, viewModel: LibraryViewModel, onDismi
 @Composable
 private fun QuickSourcesStrip(
     localCount: Int,
-    savedShares: List<SmbShareConfig>,
+    savedHostCount: Int,
     onOpenLocal: () -> Unit,
     onOpenNetwork: () -> Unit,
     onImportVideo: () -> Unit,
@@ -669,7 +687,7 @@ private fun QuickSourcesStrip(
     compact: Boolean = false,
 ) {
     val p = RcTheme.palette
-    val share = savedShares.firstOrNull()
+    val hasHosts = savedHostCount > 0
     Row(
         modifier = modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -688,11 +706,11 @@ private fun QuickSourcesStrip(
         SourcePill(
             compact = compact,
             label = "Network",
-            count = savedShares.size,
+            count = savedHostCount,
             icon = Icons.Rounded.Lan,
-            tint = if (share != null) p.accent else p.textPrimary,
-            highlighted = share != null,
-            showLiveDot = share != null,
+            tint = if (hasHosts) p.accent else p.textPrimary,
+            highlighted = hasHosts,
+            showLiveDot = hasHosts,
             onClick = onOpenNetwork,
         )
         SourcePill(
@@ -715,7 +733,12 @@ private fun QuickSourcesStrip(
 }
 
 @Composable
-private fun ContinueWatchingHero(video: VideoItem, entrance: RcEntrance, onResume: () -> Unit) {
+private fun ContinueWatchingHero(
+    video: VideoItem,
+    thumbnailBytes: ByteArray?,
+    entrance: RcEntrance,
+    onResume: () -> Unit,
+) {
     val p = RcTheme.palette
     val progress = EpisodeOrdering.watchProgressFraction(video).coerceIn(0f, 1f)
     val remainingMs = (video.durationMs - video.lastPositionMs).coerceAtLeast(0L)
@@ -746,6 +769,7 @@ private fun ContinueWatchingHero(video: VideoItem, entrance: RcEntrance, onResum
             PosterVideoThumbnail(
                 videoUri = video.uri,
                 sourceType = video.sourceType,
+                thumbnailBytes = thumbnailBytes,
                 contentDescription = video.title,
                 modifier = Modifier.fillMaxSize(),
             )

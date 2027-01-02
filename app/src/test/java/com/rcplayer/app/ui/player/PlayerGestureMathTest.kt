@@ -113,10 +113,4 @@ class PlayerGestureMathTest {
         assertEquals("1.0× SPEED", formatSpeedBoostLabel(0.5f))
         assertEquals("4.0× SPEED", formatSpeedBoostLabel(6.0f))
     }
-
-    @Test fun seekReadoutFormatsLongVideosWithHours() {
-        assertEquals("01:15:00 (+00:05:00)", formatSeekReadout(70 * 60_000L, 75 * 60_000L))
-        assertEquals("00:59:55 (-01:00:05) · FINE", formatSeekReadout(120 * 60_000L, 3_595_000L, 0.8f))
-        assertEquals("02:30 (+00:30)", formatSeekReadout(120_000L, 150_000L))
-    }
 }

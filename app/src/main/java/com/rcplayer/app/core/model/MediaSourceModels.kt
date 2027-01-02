@@ -95,12 +95,21 @@ data class PlaybackQueue(
         get() = currentIndex > 0 && items.isNotEmpty()
 }
 
-enum class ResizeMode(val label: String) {
-    FIT("Fit"),
-    FILL("Fill (crop)"),
-    ZOOM("Zoom"),
-    CINEMA_21_9("21:9"),
-    STRETCH("Stretch"),
+/**
+ * How the picture is sized on screen. The first four are cycled by the Resize button; the rest
+ * reshape the picture to a fixed [ratio].
+ */
+enum class ResizeMode(val label: String, val shortLabel: String, val ratio: Float? = null) {
+    FIT("Fit to screen", "Fit"),
+    STRETCH("Stretch", "Stretch"),
+    CROP("Crop", "Crop"),
+    ORIGINAL("100% (original size)", "100%"),
+    RATIO_1_1("1:1", "1:1", 1f),
+    RATIO_4_3("4:3", "4:3", 4f / 3f),
+    RATIO_16_9("16:9", "16:9", 16f / 9f),
+    RATIO_18_9("18:9", "18:9", 2f),
+    RATIO_21_9("21:9", "21:9", 21f / 9f),
+    RATIO_235_1("2.35:1", "2.35:1", 2.35f),
 }
 
 enum class ComparisonMode(val label: String) {
@@ -202,6 +211,8 @@ data class OnlineSubtitleCandidate(
 
 data class PlaybackState(
     val currentItem: VideoItem? = null,
+    /** The playing entry's place in the queue, or -1. The same video can be queued twice. */
+    val currentQueueIndex: Int = -1,
     val isPlaying: Boolean = false,
     val isBuffering: Boolean = false,
     val positionMs: Long = 0L,

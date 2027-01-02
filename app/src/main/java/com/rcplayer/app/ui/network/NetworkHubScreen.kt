@@ -1,5 +1,8 @@
 package com.rcplayer.app.ui.network
 
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
+import androidx.compose.ui.graphics.ImageBitmap
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -188,6 +191,12 @@ fun NetworkHubScreen(
         if (!viewModel.uiState.value.isScanning) {
             viewModel.toggleScan()
         }
+    }
+
+    // The scan was started when the sheet opened; stop it rather than let it run in the background.
+    fun closeDiscoverySheet() {
+        showDiscoverySheet = false
+        if (viewModel.uiState.value.isScanning) viewModel.toggleScan()
     }
 
     LaunchedEffect(openDiscoverySheetInitially) {
@@ -421,8 +430,11 @@ fun NetworkHubScreen(
                                 )
                             }
                         }
+                        val sections = remember(sortedVisible, state.presentation.groupBy) {
+                            BrowserPresentationOrdering.groupNetworkEntries(sortedVisible, state.presentation.groupBy)
+                        }
                         BrowserResults(
-                            sections = BrowserPresentationOrdering.groupNetworkEntries(sortedVisible, state.presentation.groupBy),
+                            sections = sections,
                             viewMode = state.presentation.viewMode,
                             keyOf = { it.streamUri?.takeIf(String::isNotBlank) ?: it.fullPath },
                             modifier = Modifier.weight(1f),
@@ -452,11 +464,7 @@ fun NetworkHubScreen(
     if (showDiscoverySheet) {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
-            onDismissRequest = {
-                showDiscoverySheet = false
-                // The scan was started when the sheet opened; stop it rather than let it run in the background.
-                if (viewModel.uiState.value.isScanning) viewModel.toggleScan()
-            },
+            onDismissRequest = ::closeDiscoverySheet,
             sheetState = sheetState,
             containerColor = p.card,
             contentColor = p.textPrimary,
@@ -470,7 +478,7 @@ fun NetworkHubScreen(
                 findMatchingProfile = viewModel::findMatchingSavedProfile,
                 onToggleScan = viewModel::toggleScan,
                 onOpenMatched = { matched ->
-                    showDiscoverySheet = false
+                    closeDiscoverySheet()
                     viewModel.selectProfile(matched)
                 },
                 onSaveHost = { host ->
@@ -478,15 +486,15 @@ fun NetworkHubScreen(
                     val needsTransportConsent = host.protocol == NetworkProtocol.RC_SHARE &&
                         !draft.useHttps && !draft.allowInsecureTransport
                     if (host.protocol.supportsCredentials || needsTransportConsent) {
-                        showDiscoverySheet = false
+                        closeDiscoverySheet()
                         showEditor(draft)
                     } else {
                         viewModel.quickAddDiscoveredHost(host)
-                        showDiscoverySheet = false
+                        closeDiscoverySheet()
                     }
                 },
                 onAddManual = {
-                    showDiscoverySheet = false
+                    closeDiscoverySheet()
                     showEditor(null)
                 },
             )
@@ -499,8 +507,11 @@ fun NetworkHubScreen(
             switchExisting = pickerSwitchesExistingTab,
             onOpenHost = { profile ->
                 showNewTabPicker = false
-                if (pickerSwitchesExistingTab) viewModel.selectProfile(profile)
-                else viewModel.openProfileInNewTab(profile)
+                when {
+                    profile.id in state.credentialReentryProfileIds -> showEditor(profile, edit = true, login = true)
+                    pickerSwitchesExistingTab -> viewModel.selectProfile(profile)
+                    else -> viewModel.openProfileInNewTab(profile)
+                }
             },
             onAddNewHost = {
                 showNewTabPicker = false
@@ -851,18 +862,20 @@ private fun NetworkPreviewIcon(
     loadThumbnail: suspend (VideoItem) -> ByteArray?,
     iconSize: androidx.compose.ui.unit.Dp,
 ) {
-    val bytes by produceState<ByteArray?>(null, item?.id, item?.dateModifiedEpochMs, item?.sizeBytes) {
+    val decoded by produceState<ImageBitmap?>(null, item?.id, item?.dateModifiedEpochMs, item?.sizeBytes) {
         value = if (item == null) null else try {
-            loadThumbnail(item)
+            loadThumbnail(item)?.let { bytes ->
+                withContext(Dispatchers.Default) {
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                }
+            }
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
         } catch (_: Exception) {
             null
         }
     }
-    val bitmap = remember(bytes) {
-        bytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() }
-    }
+    val bitmap = decoded
     if (bitmap == null) {
         Icon(
             imageVector = if (entry.isDirectory) Icons.Rounded.Folder else Icons.Rounded.Videocam,
@@ -1630,7 +1643,13 @@ internal fun HostEditor(
         mutableStateOf(initial?.trustedSshHostKeyFingerprint.orEmpty())
     }
     var username by rememberSaveable { mutableStateOf(initial?.username.orEmpty()) }
-    var password by rememberSaveable { mutableStateOf(initial?.password.orEmpty()) }
+    val stored = savedProfiles.find { it.id == id }
+    // What the editor opened with: discovery can move the host to a new address while it is open.
+    val opened = remember(id) { stored ?: initial }
+    // Not saveable, so it never lands in the saved-state bundle; it is read back from the profile.
+    var password by remember(id, stored?.password) {
+        mutableStateOf(stored?.password ?: initial?.password.orEmpty())
+    }
     var domain by rememberSaveable { mutableStateOf(initial?.domain.orEmpty()) }
     var control by rememberSaveable { mutableStateOf(initial?.controlUrl.orEmpty()) }
     var knownIps by rememberSaveable {
@@ -1987,8 +2006,13 @@ internal fun HostEditor(
                     enabled = valid,
                     modifier = Modifier.heightIn(min = 48.dp),
                     onClick = {
-                        val primaryHost = host.trim()
-                        val mergedKnown = (listOf(primaryHost) + knownIps + listOfNotNull(newAltIp.trim().takeIf { it.isNotEmpty() }))
+                        val primaryHost = valueToSave(host.trim(), opened?.host, stored?.host)
+                        val controlAddress = valueToSave(
+                            control.trim(), opened?.controlUrl.orEmpty(), stored?.controlUrl.orEmpty(),
+                        )
+                        val foundSinceOpen = stored?.knownHosts.orEmpty() - opened?.knownHosts.orEmpty().toSet()
+                        val current = stored ?: initial
+                        val mergedKnown = (listOf(primaryHost) + knownIps + foundSinceOpen + listOfNotNull(newAltIp.trim().takeIf { it.isNotEmpty() }))
                             .map { it.trim() }
                             .filter { it.isNotEmpty() }
                             .distinct()
@@ -2005,13 +2029,13 @@ internal fun HostEditor(
                                 password = if (credentials) password else "",
                                 domain = if (smb) domain.trim() else "",
                                 useHttps = supportsTls && https,
-                                controlUrl = control.trim().takeIf { protocol == NetworkProtocol.DLNA && it.isNotEmpty() },
+                                controlUrl = controlAddress.takeIf { protocol == NetworkProtocol.DLNA && it.isNotEmpty() },
                                 knownHosts = mergedKnown,
-                                deviceFingerprint = initial?.deviceFingerprint,
-                                hostname = initial?.hostname,
-                                macAddress = initial?.macAddress,
+                                deviceFingerprint = current?.deviceFingerprint,
+                                hostname = current?.hostname,
+                                macAddress = current?.macAddress,
                                 lastActiveHost = primaryHost,
-                                isFavorite = initial?.isFavorite ?: false,
+                                isFavorite = current?.isFavorite ?: false,
                                 authMode = authMode,
                                 allowInsecureTransport = allowInsecureTransport,
                                 trustedSshHostKeyFingerprint = trustedSshHostKeyFingerprint.trim()
@@ -2085,6 +2109,10 @@ private fun HostField(label: String, value: String, type: KeyboardType = Keyboar
         ),
     )
 }
+
+/** Keeps a value that changed in storage while the editor was open, unless the user typed another. */
+internal fun valueToSave(typed: String, openedWith: String?, storedNow: String?): String =
+    if (storedNow != null && typed == openedWith) storedNow else typed
 
 private val NullableHostProfileSaver: Saver<NetworkHostProfile?, Any> = listSaver(
     save = { profile ->

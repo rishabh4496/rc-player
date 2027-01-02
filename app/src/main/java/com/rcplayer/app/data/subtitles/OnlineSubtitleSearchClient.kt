@@ -66,7 +66,7 @@ class OnlineSubtitleSearchClient(
     override suspend fun downloadToCache(candidate: OnlineSubtitleCandidate): Result<File> = withContext(ioDispatcher) {
         var temporary: File? = null
         try {
-            val downloaded = readUrl(URL(candidate.downloadUrl), MAX_DOWNLOAD_BYTES)
+            val downloaded = readUrl(preferHttps(URL(candidate.downloadUrl)), MAX_DOWNLOAD_BYTES)
             val content = if (candidate.downloadUrl.substringBefore('?').endsWith(".gz", ignoreCase = true) ||
                 downloaded.startsWithGzipMagic()
             ) {
@@ -132,14 +132,24 @@ class OnlineSubtitleSearchClient(
         }
     }
 
+    // The search API still hands out some plain-HTTP links to files it also serves over HTTPS.
+    private fun preferHttps(url: URL): URL {
+        val host = url.host.lowercase(Locale.ROOT)
+        val opensubtitles = host == "opensubtitles.org" || host.endsWith(".opensubtitles.org")
+        return if (url.protocol == "http" && opensubtitles) URL("https", url.host, url.file) else url
+    }
+
     private fun language3(language: String): String {
         val code = language.trim().substringBefore('-').lowercase(Locale.ROOT)
         if (code.length == 3 && code.all(Char::isLetter)) return code
-        return try {
+        val iso3 = try {
             Locale.forLanguageTag(code).isO3Language.lowercase(Locale.ROOT)
         } catch (_: Exception) {
-            throw IllegalArgumentException("Use a valid two or three letter subtitle language code.")
+            ""
         }
+        // An unknown tag gives an empty code rather than an exception.
+        require(iso3.isNotEmpty()) { "Use a valid two or three letter subtitle language code." }
+        return iso3
     }
 
     private fun Exception.toSubtitleError(): Exception = when (this) {

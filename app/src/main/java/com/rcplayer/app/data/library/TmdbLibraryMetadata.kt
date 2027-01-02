@@ -248,9 +248,11 @@ class TmdbApiClient(
             val waitFor = minimumRequestIntervalMillis - (System.currentTimeMillis() - lastRequestAtMs)
             if (lastRequestAtMs > 0L && waitFor > 0L) delay(waitFor)
             lastRequestAtMs = System.currentTimeMillis()
+            // The request stays inside the lock, so every episode card of one show waits for the
+            // same answer and reads it from the cache instead of asking again.
+            val response = request(title, apiKey) ?: return@withContext null
+            if (!cache.writeIfNotHidden(title, response.metadata)) null else response.metadata
         }
-        val response = request(title, apiKey) ?: return@withContext null
-        if (!cache.writeIfNotHidden(title, response.metadata)) null else response.metadata
     }
 
     fun clearMatch(title: TmdbSearchTitle) = cache.clearMatch(title)

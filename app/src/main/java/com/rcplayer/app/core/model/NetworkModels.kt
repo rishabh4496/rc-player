@@ -59,6 +59,17 @@ data class NetworkHostProfile(
         return false
     }
 
+    /**
+     * Whether [other] reads the same files from the same place, so bytes already fetched through
+     * this profile are still good. Names, favourites and discovery details do not matter.
+     */
+    fun servesSameFilesAs(other: NetworkHostProfile): Boolean =
+        protocol == other.protocol &&
+            host == other.host && lastActiveHost == other.lastActiveHost && port == other.port &&
+            shareName == other.shareName && basePath == other.basePath &&
+            username == other.username && password == other.password && domain == other.domain &&
+            authMode == other.authMode && useHttps == other.useHttps && controlUrl == other.controlUrl
+
     fun withActiveHost(activeIp: String): NetworkHostProfile {
         val clean = activeIp.trim().ifEmpty { host }
         val mergedHosts = (listOf(clean, host) + knownHosts)

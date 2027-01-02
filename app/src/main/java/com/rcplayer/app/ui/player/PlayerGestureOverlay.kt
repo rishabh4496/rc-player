@@ -34,8 +34,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Brightness6
-import androidx.compose.material.icons.rounded.FastForward
-import androidx.compose.material.icons.rounded.FastRewind
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.VolumeUp
@@ -76,7 +74,6 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
-import java.util.Locale
 
 private enum class GestureMode {
     PENDING_DOWN,
@@ -88,15 +85,14 @@ private enum class GestureMode {
     IGNORED,
 }
 
-private enum class HudKind { NONE, SEEK, BRIGHTNESS, VOLUME, SPEED, ZOOM }
+// Seeking has no readout of its own: the timeline shows where it is going.
+private enum class HudKind { NONE, BRIGHTNESS, VOLUME, SPEED, ZOOM }
 
 private data class HudReadout(
     val kind: HudKind = HudKind.NONE,
     val label: String = "",
     val fraction: Float = 0.5f,
     val isBoost: Boolean = false,
-    val badge: String = "",
-    val badgeZone: PlayerGestureMath.GestureZone = PlayerGestureMath.GestureZone.CENTER,
 )
 
 @Composable
@@ -107,7 +103,7 @@ fun PlayerGestureOverlay(
     currentPositionProvider: () -> Long,
     isPlaying: Boolean,
     isWideLayout: Boolean,
-    sessionBrightness: Float?,
+    sessionBrightnessProvider: () -> Float?,
     currentAudioBoostDb: Int,
     zoomScale: Float,
     panX: Float,
@@ -151,7 +147,7 @@ fun PlayerGestureOverlay(
     val currentZoomScale by rememberUpdatedState(zoomScale)
     val currentPanX by rememberUpdatedState(panX)
     val currentPanY by rememberUpdatedState(panY)
-    val currentSessionBrightness by rememberUpdatedState(sessionBrightness)
+    val currentSessionBrightness by rememberUpdatedState(sessionBrightnessProvider)
     val currentAudioBoost by rememberUpdatedState(currentAudioBoostDb)
     val currentPlaying by rememberUpdatedState(isPlaying)
 
@@ -162,7 +158,7 @@ fun PlayerGestureOverlay(
     var pendingTapJob by remember { mutableStateOf<Job?>(null) }
     var pendingTapZone by remember { mutableStateOf(PlayerGestureMath.GestureZone.CENTER) }
     var pendingTapCount by remember { androidx.compose.runtime.mutableIntStateOf(0) }
-    var accumulatedSeekSeconds by remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    var heldTapJob by remember { mutableStateOf<Job?>(null) }
 
     fun showHud() {
         fadeJob?.cancel()
@@ -175,9 +171,17 @@ fun PlayerGestureOverlay(
             delay(750)
             if (!fingerDown) {
                 hudVisible = false
-                readout = readout.copy(kind = HudKind.NONE, badge = "")
+                readout = readout.copy(kind = HudKind.NONE)
             }
         }
+    }
+
+    // Shown late, a swipe or a hold after a tap would bring the controls up in the middle of it.
+    fun dropHeldTap() {
+        val waiting = heldTapJob ?: return
+        waiting.cancel()
+        heldTapJob = null
+        pendingTapCount = 0
     }
 
     fun recordTap(zone: PlayerGestureMath.GestureZone) {
@@ -190,43 +194,41 @@ fun PlayerGestureOverlay(
         if (!sameTapSequence) {
             pendingTapZone = zone
             pendingTapCount = 1
-            accumulatedSeekSeconds = 0
-            // Reveal the HUD on the first tap. The timeout only reserves a second tap
-            // for a double-tap command, so basic controls respond immediately.
-            currentOnSingleTap()
+            if (zone == PlayerGestureMath.GestureZone.CENTER) {
+                currentOnSingleTap()
+            } else {
+                // A side tap may be the start of a double tap seek, which must not flash the
+                // controls. So it waits out the double tap time first.
+                heldTapJob = coroutineScope.launch {
+                    delay(viewConfiguration.doubleTapTimeoutMillis)
+                    heldTapJob = null
+                    currentOnSingleTap()
+                }
+            }
         } else {
             pendingTapCount += 1
+            if (pendingTapCount == 2) {
+                // It is a double tap: drop the single tap, or take it back if it already happened.
+                val waiting = heldTapJob
+                if (waiting != null) {
+                    waiting.cancel()
+                    heldTapJob = null
+                } else {
+                    currentOnSingleTap()
+                }
+            }
             when (zone) {
                 PlayerGestureMath.GestureZone.CENTER -> {
                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     currentOnTogglePlayPause()
                     pendingTapCount = 0
-                    accumulatedSeekSeconds = 0
                 }
                 PlayerGestureMath.GestureZone.LEFT,
                 PlayerGestureMath.GestureZone.RIGHT -> {
-                    val stepSeconds = currentSettings.doubleTapSeekSeconds.coerceAtLeast(1)
-                    accumulatedSeekSeconds += stepSeconds
-                    // Pass only this tap's increment so repeated taps stack linearly (+10s per tap)
-                    // and always match the displayed total badge.
-                    val stepDeltaMs = if (zone == PlayerGestureMath.GestureZone.LEFT) {
-                        -stepSeconds * 1_000L
-                    } else {
-                        stepSeconds * 1_000L
-                    }
+                    // Each further tap adds one step.
+                    val stepMs = currentSettings.doubleTapSeekSeconds.coerceAtLeast(1) * 1_000L
                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    currentOnDoubleTapSeek(stepDeltaMs)
-                    readout = readout.copy(
-                        kind = HudKind.NONE,
-                        badge = if (zone == PlayerGestureMath.GestureZone.LEFT) {
-                            "${accumulatedSeekSeconds}s"
-                        } else {
-                            "${accumulatedSeekSeconds}s"
-                        },
-                        badgeZone = zone,
-                    )
-                    showHud()
-                    fadeHudAfterRelease()
+                    currentOnDoubleTapSeek(if (zone == PlayerGestureMath.GestureZone.LEFT) -stepMs else stepMs)
                 }
             }
         }
@@ -234,7 +236,6 @@ fun PlayerGestureOverlay(
             pendingTapJob = coroutineScope.launch {
                 delay(650)
                 pendingTapCount = 0
-                accumulatedSeekSeconds = 0
             }
         }
     }
@@ -262,7 +263,7 @@ fun PlayerGestureOverlay(
                     fingerDown = true
                     showHud()
                     val gestureSettings = currentSettings
-                    val gestureSessionBrightness = currentSessionBrightness
+                    val gestureSessionBrightness = currentSessionBrightness()
                     val gestureAudioBoost = currentAudioBoost
                     val gesturePlaying = currentPlaying
                     var mode = GestureMode.PENDING_DOWN
@@ -371,6 +372,7 @@ fun PlayerGestureOverlay(
                                 mode = GestureMode.IGNORED
                             }
                             event.changes.forEach { if (it.pressed) it.consume() }
+                            dropHeldTap()
                             continue
                         }
 
@@ -450,7 +452,6 @@ fun PlayerGestureOverlay(
                                 )
                                 lastEmittedScrubMs = targetPosition
                                 currentOnScrubUpdate(targetPosition)
-                                readout = HudReadout(HudKind.SEEK, formatSeekReadout(startPosition, targetPosition, fineScrub))
                             }
                             if (mode == GestureMode.VERTICAL_BRIGHTNESS) {
                                 val brightness = PlayerGestureMath.brightnessForSwipe(startBrightness, dy, size.height.toFloat(), minSweepPx)
@@ -512,7 +513,6 @@ fun PlayerGestureOverlay(
                                         lastEmittedScrubMs = targetPosition
                                         currentOnScrubUpdate(targetPosition)
                                     }
-                                    readout = HudReadout(HudKind.SEEK, formatSeekReadout(startPosition, targetPosition, fineScrub))
                                 }
                                 GestureMode.VERTICAL_BRIGHTNESS -> {
                                     val brightness = PlayerGestureMath.brightnessForSwipe(startBrightness, dy, size.height.toFloat(), minSweepPx)
@@ -560,7 +560,10 @@ fun PlayerGestureOverlay(
                                 else -> Unit
                             }
                         }
-                        if (mode != GestureMode.PENDING_DOWN) change.consume()
+                        if (mode != GestureMode.PENDING_DOWN) {
+                            change.consume()
+                            dropHeldTap()
+                        }
                     }
                     } finally {
                         if (scrubActive) currentOnScrubCancel()
@@ -578,7 +581,6 @@ fun PlayerGestureOverlay(
             modifier = Modifier.align(Alignment.TopCenter).padding(top = 24.dp),
         ) {
             when (readout.kind) {
-                HudKind.SEEK -> GesturePill(readout.label)
                 HudKind.SPEED -> GesturePill(readout.label, icon = Icons.Rounded.Speed)
                 HudKind.ZOOM -> GesturePill(readout.label, icon = Icons.Rounded.ZoomIn)
                 else -> Unit
@@ -602,22 +604,6 @@ fun PlayerGestureOverlay(
         ) {
             val volIcon = if (readout.fraction <= 0.001f) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp
             VerticalFaderPill(volIcon, readout.label, readout.fraction, readout.isBoost)
-        }
-
-        AnimatedVisibility(
-            visible = hudVisible && readout.badge.isNotEmpty(),
-            enter = fadeIn(tween(110)) + scaleIn(initialScale = 0.84f, animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium)),
-            exit = fadeOut(tween(180)) + scaleOut(targetScale = 0.88f, animationSpec = tween(180)),
-            modifier = Modifier
-                .align(if (readout.badgeZone == PlayerGestureMath.GestureZone.LEFT) Alignment.CenterStart else Alignment.CenterEnd)
-                .padding(horizontal = 64.dp),
-        ) {
-            val icon = if (readout.badgeZone == PlayerGestureMath.GestureZone.LEFT) {
-                Icons.Rounded.FastRewind
-            } else {
-                Icons.Rounded.FastForward
-            }
-            GesturePill(readout.badge, icon = icon)
         }
     }
 }
@@ -725,24 +711,3 @@ private fun fineScrubFraction(dy: Float, minSweepPx: Float): Float =
 
 internal fun shouldAllowPinchZoom(effectiveGestures: Boolean, pinchZoomEnabled: Boolean): Boolean =
     effectiveGestures && pinchZoomEnabled
-
-internal fun formatSeekReadout(startMs: Long, targetMs: Long, fineScrubFraction: Float = 0f): String {
-    // One width for both numbers, so the readout does not change shape between them.
-    val withHours = maxOf(startMs, targetMs) >= 3_600_000L
-    fun format(value: Long): String {
-        val totalSeconds = value.coerceAtLeast(0L) / 1_000L
-        val hours = totalSeconds / 3_600L
-        val minutes = (totalSeconds % 3_600L) / 60L
-        val seconds = totalSeconds % 60L
-        return if (withHours) {
-            String.format(Locale.ROOT, "%02d:%02d:%02d", hours, minutes, seconds)
-        } else {
-            String.format(Locale.ROOT, "%02d:%02d", minutes, seconds)
-        }
-    }
-    val delta = targetMs - startMs
-    val sign = if (delta < 0) "-" else "+"
-    val formattedDelta = format(abs(delta))
-    val precisionLabel = if (fineScrubFraction >= 0.5f) " · FINE" else ""
-    return "${format(targetMs)} ($sign$formattedDelta)$precisionLabel"
-}

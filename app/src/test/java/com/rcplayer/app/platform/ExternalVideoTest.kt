@@ -1,5 +1,6 @@
 package com.rcplayer.app.platform
 
+import org.junit.Assert.assertTrue
 import com.rcplayer.app.core.model.MediaSourceType
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -33,5 +34,14 @@ class ExternalVideoTest {
         assertNull(parseVideoLink("file:///sdcard/a.mp4"))
         assertNull(parseVideoLink("https:///nohost.mp4"))
         assertNull(parseVideoLink(""))
+    }
+
+    @Test
+    fun bracketsAndStrayPercentSignsAreEncodedNotRefused() {
+        assertEquals("http://nas/%5BGroup%5D%20Show.mkv", parseVideoLink("http://nas/[Group] Show.mkv"))
+        assertEquals("http://nas/100%25.mp4?a=%20", parseVideoLink("http://nas/100%.mp4?a=%20"))
+        // The brackets around an IPv6 address belong to the host.
+        assertEquals("http://[fe80::1]:8080/a%7C1.mp4", parseVideoLink("http://[fe80::1]:8080/a|1.mp4"))
+        assertTrue(isM3uPlaylistLink("http://nas/[Series]/list.m3u"))
     }
 }

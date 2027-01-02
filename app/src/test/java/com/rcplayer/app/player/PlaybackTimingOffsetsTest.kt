@@ -2,6 +2,9 @@
 
 package com.rcplayer.app.player
 
+import java.nio.ByteOrder
+import java.nio.ByteBuffer
+import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.C
 import androidx.media3.common.text.Cue
 import androidx.media3.extractor.text.CuesWithTiming
@@ -88,5 +91,50 @@ class PlaybackTimingOffsetsTest {
         val allCues = shiftSubtitleParserOptions(SubtitleParser.OutputOptions.allCues(), 200)
         assertEquals(C.TIME_UNSET, allCues.startTimeUs)
         assertEquals(false, allCues.outputAllCues)
+    }
+
+    // 1 kHz mono 16-bit: one frame of two bytes per millisecond.
+    private fun delayProcessor(delayMs: () -> Int, sampleRate: Int = 1_000) = AudioDelayProcessor(delayMs).apply {
+        configure(AudioProcessor.AudioFormat(sampleRate, 1, C.ENCODING_PCM_16BIT))
+        flush()
+    }
+
+    private fun AudioDelayProcessor.run(vararg samples: Int): List<Int> {
+        val input = ByteBuffer.allocateDirect(samples.size * 2).order(ByteOrder.nativeOrder())
+        samples.forEach { input.putShort(it.toShort()) }
+        input.flip()
+        queueInput(input)
+        val output = getOutput().order(ByteOrder.nativeOrder())
+        return List(output.remaining() / 2) { output.getShort().toInt() }
+    }
+
+    @Test fun positiveDelayPutsSilenceInFrontOnceAfterEachRestart() {
+        val processor = delayProcessor({ 2 })
+        assertEquals(listOf(0, 0, 1, 2), processor.run(1, 2))
+        assertEquals(listOf(3), processor.run(3))
+        // The output's own flushes, for example on a speed change, are not a restart.
+        processor.flush()
+        assertEquals(listOf(4), processor.run(4))
+        processor.restart()
+        assertEquals(listOf(0, 0, 5), processor.run(5))
+    }
+
+    @Test fun negativeDelayDropsTheFirstSamplesAcrossBuffers() {
+        val processor = delayProcessor({ -3 })
+        assertEquals(emptyList<Int>(), processor.run(1, 2))
+        assertEquals(listOf(4), processor.run(3, 4))
+        assertEquals(listOf(5), processor.run(5))
+    }
+
+    @Test fun aNewFormatStartsTheDelayAgainAndNoDelayPassesThrough() {
+        var delay = 1
+        val processor = delayProcessor({ delay })
+        assertEquals(listOf(0, 1), processor.run(1))
+        processor.configure(AudioProcessor.AudioFormat(2_000, 1, C.ENCODING_PCM_16BIT))
+        processor.flush()
+        assertEquals(listOf(0, 0, 2), processor.run(2))
+        delay = 0
+        processor.restart()
+        assertEquals(listOf(3, 4), processor.run(3, 4))
     }
 }

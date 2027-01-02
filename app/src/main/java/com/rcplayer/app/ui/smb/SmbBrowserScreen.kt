@@ -346,10 +346,10 @@ fun SmbBrowserScreen(
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(message, Modifier.weight(1f), color = p.error, fontSize = 13.sp)
                         TextButton(
-                            onClick = viewModel::retry,
+                            onClick = if (active != null) viewModel::retry else viewModel::dismissError,
                             modifier = Modifier.heightIn(min = 48.dp),
                         ) {
-                            Text("Retry", color = p.accent, fontWeight = FontWeight.Bold)
+                            Text(if (active != null) "Retry" else "Dismiss", color = p.accent, fontWeight = FontWeight.Bold)
                         }
                     }
                 }

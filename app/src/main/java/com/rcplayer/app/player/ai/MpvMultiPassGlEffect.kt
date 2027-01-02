@@ -237,6 +237,8 @@ internal class MpvMultiPassShaderProgram(
     }
 
     override fun drawFrame(inputTexId: Int, presentationTimeUs: Long) {
+        // Read once: a hold or a seek can flip it while this frame is being drawn.
+        val bypassing = bypassProvider()
         checked {
             val savedFbo = integer(GL_FRAMEBUFFER_BINDING)
             glGetIntegerv(GL_VIEWPORT, viewportState, 0)
@@ -246,7 +248,7 @@ internal class MpvMultiPassShaderProgram(
             var maxUsedUnits = 2
             glBindVertexArray(vao[0])
             try {
-                if (bypassProvider()) {
+                if (bypassing) {
                     frameRate.reset()
                     draw(passthrough, destination) { bind("uInput", 0, original) }
                     GlUtil.checkGlError()
@@ -306,11 +308,13 @@ internal class MpvMultiPassShaderProgram(
                 glUseProgram(0)
             }
         }
+        // A passed-through frame is not an enhanced one.
+        if (bypassing) return
         if (!firstFrameNotified) {
             firstFrameNotified = true
             onFirstFrameDrawn?.invoke()
         }
-        if (!bypassProvider() && frameRate.onFrame(presentationTimeUs, sourceFpsProvider())) onOverloaded?.invoke()
+        if (frameRate.onFrame(presentationTimeUs, sourceFpsProvider())) onOverloaded?.invoke()
     }
 
     override fun queueInputFrame(

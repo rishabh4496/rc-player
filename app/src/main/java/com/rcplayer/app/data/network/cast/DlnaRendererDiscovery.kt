@@ -1,5 +1,9 @@
 package com.rcplayer.app.data.network.cast
 
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.Future
+import java.util.concurrent.Executors
+import java.util.concurrent.Callable
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
@@ -13,6 +17,9 @@ import java.net.SocketTimeoutException
 import java.net.URL
 import java.util.LinkedHashMap
 
+private const val DESCRIPTION_FETCHERS = 8
+private const val DESCRIPTION_WAIT_MS = 4_000L
+
 class DlnaRendererDiscovery(context: Context) {
     private val app = context.applicationContext
 
@@ -20,9 +27,10 @@ class DlnaRendererDiscovery(context: Context) {
         val lock = runCatching {
             app.getSystemService(WifiManager::class.java)?.createMulticastLock("rcplayer-dlna-cast")?.apply { acquire() }
         }.getOrNull()
+        val fetchers = Executors.newFixedThreadPool(DESCRIPTION_FETCHERS)
         try {
             val network = localNetwork()
-            val found = LinkedHashMap<String, DlnaRenderer>()
+            val found = LinkedHashMap<String, Future<DlnaRenderer?>>()
             DatagramSocket().use { socket ->
                 runCatching { network?.bindSocket(socket) }
                 socket.soTimeout = 200
@@ -41,11 +49,17 @@ class DlnaRendererDiscovery(context: Context) {
                     if (locationHost == null || sender == null || !locationHost.equals(sender, ignoreCase = true) ||
                         location in found
                     ) continue
-                    runCatching { fetchDescription(location, network) }.getOrNull()?.let { found[location] = it }
+                    found[location] = fetchers.submit(
+                        Callable { runCatching { fetchDescription(location, network) }.getOrNull() },
+                    )
                 }
             }
-            return found.values.toList()
+            val deadline = System.nanoTime() + DESCRIPTION_WAIT_MS * 1_000_000L
+            return found.values.mapNotNull {
+                runCatching { it.get(deadline - System.nanoTime(), TimeUnit.NANOSECONDS) }.getOrNull()
+            }
         } finally {
+            fetchers.shutdownNow()
             runCatching { lock?.release() }
         }
     }
@@ -54,8 +68,9 @@ class DlnaRendererDiscovery(context: Context) {
         val manager = app.getSystemService(ConnectivityManager::class.java) ?: return null
         manager.allNetworks.firstOrNull { network ->
             val capabilities = manager.getNetworkCapabilities(network) ?: return@firstOrNull false
-            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
-                capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+            !capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
+                (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                    capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET))
         }
     }.getOrNull()
 

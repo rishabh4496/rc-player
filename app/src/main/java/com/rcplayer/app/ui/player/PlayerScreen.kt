@@ -128,6 +128,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import android.view.ViewTreeObserver
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.CaptionStyleCompat
@@ -138,11 +139,19 @@ import com.rcplayer.app.ui.adaptive.rememberDeviceLayoutProfile
 import com.rcplayer.app.ui.components.cinema.CinemaSeekBar
 import com.rcplayer.app.ui.components.toolbar.FloatingPlayerToolbar
 import com.rcplayer.app.ui.components.toolbar.PlayerTool
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
+import androidx.compose.ui.platform.LocalViewConfiguration
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.StateFlow
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.draw.drawBehind
 import kotlinx.coroutines.withContext
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -247,6 +256,25 @@ fun PlayerScreen(
             state.isControlsLocked -> viewModel.toggleControlsLock()
         }
     }
+    val keyboard = viewModel.keyboard
+    val menuOpen = LocalOverflowMenuOpen.current.value
+    SideEffect {
+        keyboard.panelOpen = picker != null || perksOpen || menuOpen || state.isQueueDrawerOpen ||
+            state.playback.errorMessage != null
+    }
+    DisposableEffect(keyboard) { onDispose { keyboard.reset() } }
+    LaunchedEffect(keyboard.wakes) {
+        portraitControlsVisible = true
+        portraitControlInteraction++
+    }
+    LaunchedEffect(portraitControlsVisible) {
+        if (!portraitControlsVisible) keyboard.browsing = false
+    }
+    val dismissalsAtEntry = remember(keyboard) { keyboard.dismissals }
+    LaunchedEffect(keyboard.dismissals) {
+        if (keyboard.dismissals != dismissalsAtEntry) portraitControlsVisible = false
+    }
+    if (keyboard.helpOpen) KeyboardHelpDialog { keyboard.helpOpen = false }
     if (inPip) {
         // The tiny window holds the picture and its subtitles only.
         Box(modifier.fillMaxSize().background(Color.Black)) {
@@ -254,7 +282,6 @@ fun PlayerScreen(
         }
         return
     }
-    val menuOpen = LocalOverflowMenuOpen.current.value
     if (foldDecision.posture != FoldPlayerPosture.STANDARD || !wide) {
         LaunchedEffect(
             menuOpen,
@@ -264,7 +291,7 @@ fun PlayerScreen(
             showCastPicker,
             state.playback.isPlaying,
             state.playback.errorMessage,
-            state.scrubPositionMs,
+            state.seekView,
             picker,
             perksOpen,
             state.isControlsLocked,
@@ -272,7 +299,7 @@ fun PlayerScreen(
         ) {
             if (
                 portraitControlsVisible && state.playback.isPlaying && state.playback.errorMessage == null &&
-                state.scrubPositionMs == null && picker == null && !perksOpen && !state.isControlsLocked &&
+                !state.seekView && picker == null && !perksOpen && !state.isControlsLocked &&
                 !state.isQueueDrawerOpen && !menuOpen && !portraitPointerDown && !showCastPicker
             ) {
                 delay(3_500)
@@ -301,8 +328,14 @@ fun PlayerScreen(
             onToggleComparisonAxis = viewModel::toggleComparisonScrollAxis,
             onVideoTap = {
                 portraitControlInteraction++
-                portraitControlsVisible = !portraitControlsVisible
+                if (state.isSeeking) {
+                    viewModel.endSeekView()
+                    portraitControlsVisible = true
+                } else {
+                    portraitControlsVisible = !portraitControlsVisible
+                }
             },
+            onGestureSeek = { portraitControlsVisible = false },
             onInteraction = { portraitControlInteraction++ },
             onPressedChanged = { pressed ->
                 portraitPointerDown = pressed
@@ -413,8 +446,10 @@ fun PlayerScreen(
                     var portraitComparisonHeightPx by remember { mutableIntStateOf(0) }
                     var portraitVideoHeightPx by remember { mutableIntStateOf(0) }
                     var portraitStatusHeightPx by remember { mutableIntStateOf(0) }
-                    val portraitOverlayControlsVisible = !sideBySide && portraitControlsVisible && selected == null &&
+                    val portraitOverlayAllowed = !sideBySide && selected == null &&
                         !perksOpen && state.playback.errorMessage == null && !state.isControlsLocked
+                    val portraitOverlayControlsVisible = portraitOverlayAllowed &&
+                        (portraitControlsVisible || state.seekView)
                     val portraitComparisonVisible = state.playback.comparisonMode != ComparisonMode.OFF &&
                         !state.isControlsLocked && selected == null
                     val showComparisonOverVideo = portraitComparisonVisible && sideBySide
@@ -436,7 +471,8 @@ fun PlayerScreen(
                         label = "portrait subtitle clearance",
                     )
                     // The comparison dividers stay between the status row and the controls or strip over the video.
-                    val portraitStatusVisible = portraitControlsVisible && selected == null && !perksOpen && !state.isControlsLocked
+                    val portraitStatusVisible = portraitControlsVisible && !state.seekView && selected == null &&
+                        !perksOpen && !state.isControlsLocked
                     val portraitCompareTopDp = with(densityObj) {
                         if (portraitStatusVisible && portraitStatusHeightPx > 0) portraitStatusHeightPx.toDp() else 0.dp
                     }
@@ -467,8 +503,14 @@ fun PlayerScreen(
                                 state.isControlsLocked,
                             onSingleTap = {
                                 portraitControlInteraction++
-                                portraitControlsVisible = !portraitControlsVisible
-                            })
+                                if (state.isSeeking) {
+                                    viewModel.endSeekView()
+                                    portraitControlsVisible = true
+                                } else {
+                                    portraitControlsVisible = !portraitControlsVisible
+                                }
+                            },
+                            onGestureSeek = { portraitControlsVisible = false })
                         // Status row stays below the transport controls in z-order so the seek bar always gets touches on short phones.
                         PortraitCinemaStatus(
                             state = state,
@@ -482,7 +524,8 @@ fun PlayerScreen(
                                 state = state,
                                 vm = viewModel,
                                 exoPlayer = exoPlayer,
-                                visible = portraitOverlayControlsVisible,
+                                allowed = portraitOverlayAllowed,
+                                open = portraitControlsVisible,
                                 pick = showPicker,
                                 modifier = Modifier.align(Alignment.BottomCenter)
                                     .onSizeChanged { if (it.height > 0) portraitControlsHeightPx = it.height },
@@ -496,6 +539,7 @@ fun PlayerScreen(
                                 onFlipAxis = viewModel::toggleComparisonScrollAxis,
                                 modifier = Modifier.align(Alignment.BottomCenter)
                                     .padding(bottom = portraitComparisonBottomDp)
+                                    .faded({ if (state.seekView) 0f else 1f })
                                     .onSizeChanged { if (it.height > 0) portraitComparisonHeightPx = it.height },
                             )
                         }
@@ -518,7 +562,8 @@ fun PlayerScreen(
                                 state = state,
                                 vm = viewModel,
                                 exoPlayer = exoPlayer,
-                                visible = state.playback.errorMessage == null && !state.isControlsLocked,
+                                allowed = state.playback.errorMessage == null && !state.isControlsLocked,
+                                open = true,
                                 pick = showPicker,
                                 scrim = false,
                             )
@@ -557,6 +602,23 @@ fun PlayerScreen(
     }
 }
 
+/** While true the timeline is the only control over the picture. */
+internal val PlayerUiState.seekView: Boolean get() = isSeeking || scrubPositionMs != null
+
+private const val SEEK_FADE_MS = 150
+
+/**
+ * Keeps its room in the layout, so nothing moves around it. At zero [amount] it is neither drawn nor
+ * touchable, unless [keep] holds it in place for a finger or for focus.
+ */
+internal fun Modifier.faded(amount: () -> Float, keep: Boolean = false): Modifier =
+    layout { measurable, constraints ->
+        val placeable = measurable.measure(constraints)
+        layout(placeable.width, placeable.height) {
+            if (keep || amount() > 0f) placeable.placeWithLayer(0, 0) { alpha = amount() }
+        }
+    }
+
 private val DirectionKeys = setOf(
     Key.DirectionLeft, Key.DirectionRight, Key.DirectionUp, Key.DirectionDown, Key.DirectionCenter,
 )
@@ -589,19 +651,30 @@ private fun Video(
 ) {
     val inPip = rememberInPictureInPicture()
     BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        val outputResizeMode = remember(mode) { playerViewResizeMode(mode) }
         val subtitleStyleApplication = remember { SubtitleStyleApplication() }
         val containerHeightPx = with(LocalDensity.current) { maxHeight.toPx() }
         DisposableEffect(subtitleStyleApplication) {
             onDispose { subtitleStyleApplication.clear() }
         }
-        val cinema = mode == ResizeMode.CINEMA_21_9
-        val cinemaRatio = 21f / 9f
-        val playerModifier = if (cinema) {
-            val width = cinema21_9PlayerWidth(maxWidth, maxHeight)
-            Modifier.width(width).aspectRatio(cinemaRatio)
-        } else {
+        val video = rememberVideoShape(exo)
+        val container = with(LocalDensity.current) { PixelSize(maxWidth.roundToPx(), maxHeight.roundToPx()) }
+        // The surface is sized for the chosen mode. The PlayerView around it covers only the part on
+        // screen, so subtitles stay over the visible picture.
+        val surfaceSize = video?.let { resizedVideoSize(mode, container, it) }
+        // Every mode names its buffer size: handing a fixed-size surface back to its layout can leave
+        // it at the old height (seen going from Stretch to Crop).
+        val bufferSize = if (video == null || surfaceSize == null) null else {
+            stretchedBufferSize(surfaceSize, video) ?: surfaceSize
+        }
+        val playerModifier = if (surfaceSize == null) {
             Modifier.fillMaxSize()
+        } else {
+            with(LocalDensity.current) {
+                Modifier.size(
+                    minOf(surfaceSize.width, container.width).toDp(),
+                    minOf(surfaceSize.height, container.height).toDp(),
+                )
+            }
         }
         AndroidView(
             modifier = playerModifier.clipToBounds(),
@@ -615,8 +688,10 @@ private fun Video(
                     view.player = exo
                     subtitleStyleApplication.clear()
                 }
-                if (view.resizeMode != outputResizeMode) view.resizeMode = outputResizeMode
+                // The content frame fills the PlayerView; the surface inside it carries the size.
+                view.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FILL
                 view.videoSurfaceView?.let { surface ->
+                    applySurfaceSize(surface, surfaceSize, bufferSize)
                     surface.scaleX = zoomScale.coerceAtLeast(1f)
                     surface.scaleY = zoomScale.coerceAtLeast(1f)
                     surface.translationX = panX
@@ -764,8 +839,8 @@ private class SubtitleStyleApplication {
         val untranslatedSubtitleBottom = svLocation[1] - view.translationY + view.height
         val playerViewBottom = pvLocation[1] + playerView.height
         val letterboxInsidePlayerView = (playerViewBottom - untranslatedSubtitleBottom).coerceAtLeast(0f)
-        val cinemaLetterbox = ((containerHeightPx - playerView.height) / 2f).coerceAtLeast(0f)
-        return (controlsBottomInsetPx - letterboxInsidePlayerView - cinemaLetterbox).coerceAtLeast(0f)
+        val letterboxBelowPlayerView = ((containerHeightPx - playerView.height) / 2f).coerceAtLeast(0f)
+        return (controlsBottomInsetPx - letterboxInsidePlayerView - letterboxBelowPlayerView).coerceAtLeast(0f)
     }
 
     private companion object {
@@ -773,14 +848,47 @@ private class SubtitleStyleApplication {
     }
 }
 
-internal fun cinema21_9PlayerWidth(maxWidth: androidx.compose.ui.unit.Dp, maxHeight: androidx.compose.ui.unit.Dp) =
-    minOf(maxWidth, maxHeight * (21f / 9f))
+/** The current video's shape, taken from the decoder input so effects and resizing cannot change it. */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@Composable
+private fun rememberVideoShape(exo: ExoPlayer?): VideoShape? {
+    var shape by remember(exo) { mutableStateOf(exo?.let(::videoShapeOf)) }
+    DisposableEffect(exo) {
+        val listener = object : Player.Listener {
+            override fun onEvents(player: Player, events: Player.Events) {
+                // Between items the format is briefly unknown; keeping the last shape avoids a jump.
+                videoShapeOf(exo ?: return)?.let { shape = it }
+            }
+        }
+        exo?.addListener(listener)
+        onDispose { exo?.removeListener(listener) }
+    }
+    return shape
+}
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-internal fun playerViewResizeMode(mode: ResizeMode): Int = when (mode) {
-    ResizeMode.FIT -> AspectRatioFrameLayout.RESIZE_MODE_FIT
-    ResizeMode.FILL, ResizeMode.CINEMA_21_9, ResizeMode.ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-    ResizeMode.STRETCH -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+private fun videoShapeOf(exo: ExoPlayer): VideoShape? {
+    val format = exo.videoFormat ?: return null
+    if (format.width <= 0 || format.height <= 0) return null
+    val pixelRatio = format.pixelWidthHeightRatio.takeIf { it > 0f } ?: 1f
+    var width = (format.width * pixelRatio).roundToInt()
+    var height = format.height
+    if (format.rotationDegrees % 180 != 0) width = height.also { height = width }
+    return VideoShape(width.toFloat() / height, width, height)
+}
+
+private fun applySurfaceSize(surface: android.view.View, size: PixelSize?, buffer: PixelSize?) {
+    val width = size?.width ?: android.view.ViewGroup.LayoutParams.MATCH_PARENT
+    val height = size?.height ?: android.view.ViewGroup.LayoutParams.MATCH_PARENT
+    val params = surface.layoutParams as? android.widget.FrameLayout.LayoutParams
+    if (params != null && (params.width != width || params.height != height || params.gravity != android.view.Gravity.CENTER)) {
+        params.width = width
+        params.height = height
+        params.gravity = android.view.Gravity.CENTER
+        surface.layoutParams = params
+    }
+    val holder = (surface as? android.view.SurfaceView)?.holder ?: return
+    if (buffer == null) holder.setSizeFromLayout() else holder.setFixedSize(buffer.width, buffer.height)
 }
 
 @Composable
@@ -802,15 +910,35 @@ internal fun PlayerVideoSurface(
     /** Chrome over the picture that the comparison dividers must stay clear of. */
     comparisonTopInset: androidx.compose.ui.unit.Dp = 0.dp,
     comparisonBottomInset: androidx.compose.ui.unit.Dp = 0.dp,
+    /** A swipe or double tap started seeking: the controls should leave the picture. */
+    onGestureSeek: () -> Unit = {},
 ) {
-    val p = RcTheme.palette
-    var isScrubOverlayActive by remember { mutableStateOf(false) }
     val zoomScale by vm.zoomScale.collectAsStateWithLifecycle()
     val panOffset by vm.panOffset.collectAsStateWithLifecycle()
-    val sessionBrightness by vm.sessionBrightness.collectAsStateWithLifecycle()
+
+    val comparing = state.playback.comparisonMode != ComparisonMode.OFF
+    var announcedResize by remember { mutableStateOf<ResizeMode?>(null) }
+    var previousResize by remember { mutableStateOf(state.playback.resizeMode) }
+    LaunchedEffect(state.playback.resizeMode) {
+        if (state.playback.resizeMode == previousResize) return@LaunchedEffect
+        previousResize = state.playback.resizeMode
+        announcedResize = state.playback.resizeMode
+        delay(1_200)
+        announcedResize = null
+    }
+
+    val keyMessage = vm.keyboard.message
+    LaunchedEffect(keyMessage) {
+        if (keyMessage == null) return@LaunchedEffect
+        delay(1_200)
+        vm.keyboard.clearMessage()
+    }
+    val announcement = announcedResize?.let { if (comparing) "${it.label} applies after comparing" else it.label }
+        ?: keyMessage?.text
 
     Box(Modifier.fillMaxSize()) {
-        Video(playerView, exoPlayer, state.playback.resizeMode, state.subtitleStyle,
+        // Comparison dividers are placed against a fitted picture, so it stays fitted while comparing.
+        Video(playerView, exoPlayer, if (comparing) ResizeMode.FIT else state.playback.resizeMode, state.subtitleStyle,
             zoomScale, panOffset.first, panOffset.second, controlsBottomInsetPx)
         PlayerGestureOverlay(
             enabled = gestureSettings.gesturesEnabled && !locked && !drawer && !panelOpen,
@@ -819,18 +947,18 @@ internal fun PlayerVideoSurface(
             currentPositionProvider = { vm.positionMs.value },
             isPlaying = state.playback.isPlaying,
             isWideLayout = wide,
-            sessionBrightness = sessionBrightness,
+            sessionBrightnessProvider = { vm.sessionBrightness.value },
             currentAudioBoostDb = state.playback.audioBoostDb,
             zoomScale = zoomScale,
             panX = panOffset.first,
             panY = panOffset.second,
             onSingleTap = onSingleTap,
             onTogglePlayPause = vm::togglePlayPause,
-            onDoubleTapSeek = { delta -> vm.seekBy(delta) },
-            onScrubStart = { vm.beginScrub(); isScrubOverlayActive = true },
+            onDoubleTapSeek = { delta -> onGestureSeek(); vm.seekBy(delta) },
+            onScrubStart = { onGestureSeek(); vm.beginScrub(thumbnails = false) },
             onScrubUpdate = { vm.updateScrub(it) },
-            onScrubFinish = { vm.finishScrub(it); isScrubOverlayActive = false },
-            onScrubCancel = { vm.cancelScrub(); isScrubOverlayActive = false },
+            onScrubFinish = { vm.finishScrub(it) },
+            onScrubCancel = { vm.cancelScrub() },
             onBrightnessChange = vm::setSessionBrightness,
             onAudioBoostChange = vm::setAudioBoostDb,
             onSpeedBoostStart = vm::startSpeedBoost,
@@ -851,29 +979,18 @@ internal fun PlayerVideoSurface(
             )
         }
 
-        AnimatedVisibility(
-            visible = !state.isSpeedBoosted && isScrubOverlayActive && state.scrubPositionMs != null && state.scrubPreviewEnabled,
-            enter = fadeIn(tween(100)) + scaleIn(initialScale = 0.92f, animationSpec = tween(130)),
-            exit = fadeOut(tween(140)),
-            modifier = Modifier
-                .align(if (wide) Alignment.BottomCenter else Alignment.Center)
-                .padding(bottom = if (wide) 82.dp else 8.dp),
-        ) {
-            val targetMs = state.scrubPositionMs ?: 0L
-            Column(
-                Modifier
-                    .rcOverlaySurface(RcTheme.style.corner(14.dp), backing = 0.86f)
-                    .padding(6.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Frame(state.scrubPreviewBytes, Modifier.size(144.dp, 81.dp))
-                activeChapterTitle(targetMs, state.playback.chapters)?.let { title ->
-                    Text(title, color = p.accent, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-            }
+        announcement?.let { text ->
+            Text(
+                text,
+                color = Color.White,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.align(BiasAlignment(0f, -0.5f))
+                    .rcOverlaySurface(RcTheme.style.corner(20.dp), backing = 0.8f)
+                    .padding(horizontal = 18.dp, vertical = 10.dp),
+            )
         }
-        Status(state, vm, showBuffering)
+        // Each seek buffers for a moment; a spinner blinking over the pictures is noise.
+        Status(state, vm, showBuffering && !state.seekView)
         if (locked) LockShield(vm::toggleControlsLock)
     }
 }
@@ -1202,7 +1319,7 @@ private fun Landscape(
     val drawer = state.isQueueDrawerOpen
     val canHide = playback.isPlaying && playback.errorMessage == null && !locked &&
         !drawer && !picking && !perksOpen && !LocalOverflowMenuOpen.current.value &&
-        state.scrubPositionMs == null && !pointerDown && !dialogOpen
+        !state.seekView && !pointerDown && !dialogOpen
     LaunchedEffect(visible, canHide, interaction) {
         if (visible && canHide) {
             delay(3500)
@@ -1216,10 +1333,26 @@ private fun Landscape(
             runCatching { hiddenControlsFocusRequester.requestFocus() }
         }
     }
+    LaunchedEffect(vm.keyboard.wakes) {
+        visible = true
+        interaction++
+    }
+    LaunchedEffect(visible) {
+        if (!visible) vm.keyboard.browsing = false
+    }
+    val dismissalsAtEntry = remember(vm) { vm.keyboard.dismissals }
+    LaunchedEffect(vm.keyboard.dismissals) {
+        if (vm.keyboard.dismissals != dismissalsAtEntry) visible = false
+    }
     val hiddenControlsKeys = Modifier
         .focusRequester(hiddenControlsFocusRequester)
         .onPreviewKeyEvent { event ->
             val keyCode = event.nativeKeyEvent.keyCode
+            if (event.type == KeyEventType.KeyUp && (keyCode == AndroidKeyEvent.KEYCODE_DPAD_LEFT ||
+                    keyCode == AndroidKeyEvent.KEYCODE_DPAD_RIGHT)
+            ) {
+                vm.stopHoldSeek()
+            }
             val isDpadKey = keyCode in setOf(
                 AndroidKeyEvent.KEYCODE_DPAD_LEFT,
                 AndroidKeyEvent.KEYCODE_DPAD_RIGHT,
@@ -1230,18 +1363,21 @@ private fun Landscape(
                 AndroidKeyEvent.KEYCODE_NUMPAD_ENTER,
             )
             if (visible) {
-                if (isDpadKey && event.type == KeyEventType.KeyDown) interaction++
+                if ((isDpadKey || keyCode == AndroidKeyEvent.KEYCODE_TAB) && event.type == KeyEventType.KeyDown) {
+                    interaction++
+                }
                 return@onPreviewKeyEvent false
             }
             if (!isDpadKey || locked || drawer || picking || perksOpen) return@onPreviewKeyEvent false
             when (keyCode) {
-                AndroidKeyEvent.KEYCODE_DPAD_LEFT -> if (event.type == KeyEventType.KeyDown) {
-                    vm.seekBy(-10_000)
-                    visible = true
-                }
-                AndroidKeyEvent.KEYCODE_DPAD_RIGHT -> if (event.type == KeyEventType.KeyDown) {
-                    vm.seekBy(10_000)
-                    visible = true
+                // Seeking leaves the controls away, so the arrows go on seeking.
+                AndroidKeyEvent.KEYCODE_DPAD_LEFT, AndroidKeyEvent.KEYCODE_DPAD_RIGHT -> {
+                    val tapMs = if (keyCode == AndroidKeyEvent.KEYCODE_DPAD_RIGHT) 10_000L else -10_000L
+                    when {
+                        event.type != KeyEventType.KeyDown -> Unit
+                        event.nativeKeyEvent.repeatCount == 0 -> vm.seekBy(tapMs)
+                        else -> vm.startHoldSeek(forward = tapMs > 0, alreadySoughtMs = tapMs)
+                    }
                 }
                 AndroidKeyEvent.KEYCODE_DPAD_CENTER,
                 AndroidKeyEvent.KEYCODE_ENTER,
@@ -1258,7 +1394,14 @@ private fun Landscape(
     var landscapeControlsHeightPx by remember { mutableIntStateOf(0) }
     var landscapeComparisonHeightPx by remember { mutableIntStateOf(0) }
     var landscapeHeaderHeightPx by remember { mutableIntStateOf(0) }
-    val landscapeControlsVisible = !locked && visible && !picking
+    val landscapeControlsVisible = !locked && (visible || state.seekView) && !picking
+    // Everything but the timeline.
+    val chromeShown = visible && !state.seekView
+    val chrome = animateFloatAsState(
+        targetValue = if (chromeShown) 1f else 0f,
+        animationSpec = tween(SEEK_FADE_MS),
+        label = "controls during seek",
+    )
     val landscapeComparisonVisible = playback.comparisonMode != ComparisonMode.OFF && !locked && !picking
     val safeBottomPx = WindowInsets.safeDrawing.getBottom(densityObj).toFloat()
     val landscapeControlsInsetPx = if (landscapeControlsVisible && landscapeControlsHeightPx > 0) {
@@ -1332,12 +1475,17 @@ private fun Landscape(
                     picking -> closePicker()
                     perksOpen -> changeTray(false)
                     drawer -> vm.toggleQueueDrawer()
+                    !locked && state.isSeeking -> {
+                        vm.endSeekView()
+                        visible = true
+                    }
                     !locked -> visible = !visible
                 }
             },
+            onGestureSeek = { visible = false },
         )
         AnimatedVisibility(
-            visible = !locked && visible && !picking,
+            visible = landscapeControlsVisible,
             modifier = Modifier.fillMaxSize(),
             enter = fadeIn(tween(style.transitionDurationMillis)) +
                 scaleIn(tween(style.transitionDurationMillis), initialScale = 0.985f),
@@ -1351,14 +1499,19 @@ private fun Landscape(
             Column(Modifier.fillMaxSize().graphicsLayer {
                 rotationX = chromeRotationX
                 cameraDistance = 30f * density
-            }.background(Brush.verticalGradient(
-                0f to Color.Black.copy(alpha = .56f),
-                0.24f to Color.Transparent,
-                0.68f to Color.Transparent,
-                1f to Color.Black.copy(alpha = .74f),
-            )).safeDrawingPadding().padding(horizontal = 16.dp, vertical = 10.dp)) {
+            }.drawBehind {
+                drawRect(
+                    Brush.verticalGradient(
+                        0f to Color.Black.copy(alpha = .56f * chrome.value),
+                        0.24f to Color.Transparent,
+                        0.68f to Color.Transparent,
+                        1f to Color.Black.copy(alpha = .74f),
+                    ),
+                )
+            }.safeDrawingPadding().padding(horizontal = 16.dp, vertical = 10.dp)) {
                 Row(
-                    Modifier.onSizeChanged { if (it.height > 0) landscapeHeaderHeightPx = it.height },
+                    Modifier.faded({ chrome.value }, chromeShown)
+                        .onSizeChanged { if (it.height > 0) landscapeHeaderHeightPx = it.height },
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -1388,13 +1541,15 @@ private fun Landscape(
                         Action(Icons.Rounded.FullscreenExit, "Portrait", rotate)
                     }
                 }
-                CastControlBar(castState, vm::toggleCastPlayback, vm::seekCastTo, vm::stopCasting)
+                Box(Modifier.faded({ chrome.value }, chromeShown)) {
+                    CastControlBar(castState, vm::toggleCastPlayback, vm::seekCastTo, vm::stopCasting)
+                }
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    if (playback.errorMessage == null) Transport(state, vm, playFocusRequester)
+                    if (playback.errorMessage == null) Transport(state, vm, chrome, chromeShown, playFocusRequester)
                 }
                 Column(Modifier.fillMaxWidth().onSizeChanged { if (it.height > 0) landscapeControlsHeightPx = it.height }) {
                     Timeline(state, vm, exo, compact = true)
-                    Tools(state, vm, pick, true, perksOpen, changeTray)
+                    Box(Modifier.faded({ chrome.value }, chromeShown)) { Tools(state, vm, pick, true, perksOpen, changeTray) }
                 }
             }
         }
@@ -1445,6 +1600,7 @@ private fun Landscape(
                 modifier = Modifier.align(Alignment.BottomCenter)
                     .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
                     .padding(bottom = landscapeComparisonBottomDp)
+                    .faded({ if (state.seekView) 0f else 1f })
                     .onSizeChanged { if (it.height > 0) landscapeComparisonHeightPx = it.height },
             )
         }
@@ -1664,9 +1820,15 @@ internal fun Pill(
 }
 
 @Composable
-internal fun Action(icon: ImageVector, label: String, click: () -> Unit, enabled: Boolean = true) {
+internal fun Action(
+    icon: ImageVector,
+    label: String,
+    click: () -> Unit,
+    enabled: Boolean = true,
+    source: MutableInteractionSource? = null,
+) {
     val p = RcTheme.palette
-    IconButton(onClick = click, enabled = enabled) {
+    IconButton(onClick = click, enabled = enabled, interactionSource = source) {
         Icon(icon, label, tint = if (enabled) p.textPrimary else p.textMuted.copy(alpha = .45f))
     }
 }
@@ -1676,13 +1838,22 @@ internal fun PortraitPlaybackControls(
     state: PlayerUiState,
     vm: PlayerViewModel,
     exoPlayer: ExoPlayer?,
-    visible: Boolean,
+    /** Whether anything here may show at all; the timeline also shows by itself during a seek. */
+    allowed: Boolean,
+    /** The person has the controls up. */
+    open: Boolean,
     pick: (Picker) -> Unit,
     modifier: Modifier = Modifier,
     scrim: Boolean = true,
 ) {
+    val chromeShown = open && !state.seekView
+    val chrome = animateFloatAsState(
+        targetValue = if (chromeShown) 1f else 0f,
+        animationSpec = tween(SEEK_FADE_MS),
+        label = "controls during seek",
+    )
     AnimatedVisibility(
-        visible = visible,
+        visible = allowed && (open || state.seekView),
         modifier = modifier,
         enter = fadeIn(tween(150)) + slideInVertically(tween(180)) { it / 8 },
         exit = fadeOut(tween(120)) + slideOutVertically(tween(120)) { it / 12 },
@@ -1705,8 +1876,10 @@ internal fun PortraitPlaybackControls(
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Timeline(state, vm, exoPlayer, compact = true)
-            Transport(state, vm, inVideoOverlay = true)
-            Tools(state, vm, pick, wide = scrim, perksOpen = false, setPerksOpen = {})
+            Transport(state, vm, chrome, chromeShown, inVideoOverlay = true)
+            Box(Modifier.faded({ chrome.value }, chromeShown)) {
+                Tools(state, vm, pick, wide = scrim, perksOpen = false, setPerksOpen = {})
+            }
         }
     }
 }
@@ -1715,6 +1888,8 @@ internal fun PortraitPlaybackControls(
 private fun Transport(
     state: PlayerUiState,
     vm: PlayerViewModel,
+    chrome: State<Float>,
+    chromeShown: Boolean,
     playFocusRequester: FocusRequester? = null,
     inVideoOverlay: Boolean = playFocusRequester != null,
 ) {
@@ -1730,33 +1905,74 @@ private fun Transport(
     val style = RcTheme.style
     val look = transportLook(style.surface, p)
     @Composable
-    fun Secondary(icon: ImageVector, label: String, click: () -> Unit, enabled: Boolean = true) {
-        if (overlayStyle) {
-            FilledIconButton(
-                onClick = {
-                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    click()
-                },
-                enabled = enabled,
-                modifier = Modifier
-                    .size(48.dp)
-                    .border(0.75.dp, Color.White.copy(alpha = if (enabled) 0.22f else 0.08f), look.secondaryShape),
-                shape = look.secondaryShape,
-                colors = IconButtonDefaults.filledIconButtonColors(
-                    containerColor = look.secondaryContainer,
-                    contentColor = Color.White,
-                    disabledContainerColor = look.secondaryContainer.copy(alpha = look.secondaryContainer.alpha / 2f),
-                    disabledContentColor = Color.White.copy(alpha = .4f),
-                ),
-            ) { Icon(icon, label, Modifier.size(22.dp)) }
-        } else {
-            Action(icon, label, click, enabled)
+    fun Secondary(
+        icon: ImageVector,
+        label: String,
+        click: () -> Unit,
+        enabled: Boolean = true,
+        source: MutableInteractionSource? = null,
+        placement: Modifier = Modifier.faded({ chrome.value }, chromeShown),
+    ) {
+        Box(placement) {
+            if (overlayStyle) {
+                FilledIconButton(
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        click()
+                    },
+                    enabled = enabled,
+                    interactionSource = source,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .border(0.75.dp, Color.White.copy(alpha = if (enabled) 0.22f else 0.08f), look.secondaryShape),
+                    shape = look.secondaryShape,
+                    colors = IconButtonDefaults.filledIconButtonColors(
+                        containerColor = look.secondaryContainer,
+                        contentColor = Color.White,
+                        disabledContainerColor = look.secondaryContainer.copy(alpha = look.secondaryContainer.alpha / 2f),
+                        disabledContentColor = Color.White.copy(alpha = .4f),
+                    ),
+                ) { Icon(icon, label, Modifier.size(22.dp)) }
+            } else {
+                Action(icon, label, click, enabled, source)
+            }
         }
+    }
+    // A skip button in use stays touchable while unseen, so it can be held or tapped again.
+    var skipInUse by remember { mutableStateOf(false) }
+    LaunchedEffect(state.seekView) { if (!state.seekView) skipInUse = false }
+    // A tap skips 10 s; holding the button runs through the video until the finger lifts.
+    @Composable
+    fun Skip(icon: ImageVector, label: String, forward: Boolean) {
+        val source = remember { MutableInteractionSource() }
+        var holding by remember { mutableStateOf(false) }
+        val holdDelayMs = LocalViewConfiguration.current.longPressTimeoutMillis
+        LaunchedEffect(source, vm) {
+            source.interactions.filterIsInstance<PressInteraction>().collectLatest { press ->
+                if (press is PressInteraction.Cancel) holding = false
+                if (press !is PressInteraction.Press) return@collectLatest
+                holding = false
+                skipInUse = true
+                delay(holdDelayMs)
+                holding = true
+                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                try {
+                    vm.startHoldSeek(forward)
+                    awaitCancellation()
+                } finally {
+                    vm.stopHoldSeek()
+                }
+            }
+        }
+        Secondary(icon, label, {
+            // The release that ends a hold must not also skip.
+            if (holding) holding = false else vm.seekBy(if (forward) 10_000 else -10_000)
+        }, source = source, placement = Modifier.faded({ chrome.value }, chromeShown || skipInUse))
     }
     Row(Modifier.widthIn(max = 420.dp).fillMaxWidth()
         .heightIn(min = if (overlayStyle) 56.dp else 64.dp).focusGroup(),
         horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-        Secondary(Icons.Rounded.Replay10, "Back 10 seconds", { vm.seekBy(-10000) })
+        Skip(Icons.Rounded.Replay10, "Back 10 seconds", forward = false)
         Secondary(Icons.Rounded.SkipPrevious, "Previous", vm::playPrevious, state.queue.hasPrevious || loopsQueue(state))
         var playButtonModifier: Modifier = Modifier.size(buttonSize)
         if (playFocusRequester != null) playButtonModifier = playButtonModifier.focusRequester(playFocusRequester)
@@ -1765,42 +1981,44 @@ private fun Transport(
         }
         val ring = look.ring ?: if (playFocusRequester != null) Color.White.copy(alpha = .28f) else null
         if (ring != null) playButtonModifier = playButtonModifier.border(1.dp, ring, look.playShape)
-        FilledIconButton(
-            onClick = {
-                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                vm.togglePlayPause()
-            },
-            modifier = playButtonModifier,
-            shape = look.playShape,
-            colors = IconButtonDefaults.filledIconButtonColors(containerColor = look.playContainer, contentColor = look.playContent),
-        ) {
-            val glyph = if (look.playContainer == Color.Transparent) 36.dp else 30.dp
-            AnimatedContent(
-                targetState = when {
-                    state.playback.isBuffering -> 0
-                    state.playback.isPlaying -> 1
-                    else -> 2
+        Box(Modifier.faded({ chrome.value }, chromeShown)) {
+            FilledIconButton(
+                onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    vm.togglePlayPause()
                 },
-                transitionSpec = {
-                    (scaleIn(spring(dampingRatio = 0.6f, stiffness = 600f), initialScale = 0.4f) + fadeIn(tween(90))) togetherWith
-                        (scaleOut(tween(90), targetScale = 0.4f) + fadeOut(tween(90)))
-                },
-                contentAlignment = Alignment.Center,
-                label = "play pause",
-            ) { face ->
-                when (face) {
-                    0 -> CircularProgressIndicator(
-                        modifier = Modifier.size(26.dp),
-                        color = look.playContent,
-                        strokeWidth = 2.5.dp,
-                    )
-                    1 -> Icon(Icons.Rounded.Pause, "Pause", Modifier.size(glyph))
-                    else -> Icon(Icons.Rounded.PlayArrow, "Play", Modifier.size(glyph))
+                modifier = playButtonModifier,
+                shape = look.playShape,
+                colors = IconButtonDefaults.filledIconButtonColors(containerColor = look.playContainer, contentColor = look.playContent),
+            ) {
+                val glyph = if (look.playContainer == Color.Transparent) 36.dp else 30.dp
+                AnimatedContent(
+                    targetState = when {
+                        state.playback.isBuffering -> 0
+                        state.playback.isPlaying -> 1
+                        else -> 2
+                    },
+                    transitionSpec = {
+                        (scaleIn(spring(dampingRatio = 0.6f, stiffness = 600f), initialScale = 0.4f) + fadeIn(tween(90))) togetherWith
+                            (scaleOut(tween(90), targetScale = 0.4f) + fadeOut(tween(90)))
+                    },
+                    contentAlignment = Alignment.Center,
+                    label = "play pause",
+                ) { face ->
+                    when (face) {
+                        0 -> CircularProgressIndicator(
+                            modifier = Modifier.size(26.dp),
+                            color = look.playContent,
+                            strokeWidth = 2.5.dp,
+                        )
+                        1 -> Icon(Icons.Rounded.Pause, "Pause", Modifier.size(glyph))
+                        else -> Icon(Icons.Rounded.PlayArrow, "Play", Modifier.size(glyph))
+                    }
                 }
             }
         }
         Secondary(Icons.Rounded.SkipNext, "Next", vm::playNext, state.queue.hasNext || loopsQueue(state))
-        Secondary(Icons.Rounded.Forward10, "Forward 10 seconds", { vm.seekBy(10000) })
+        Skip(Icons.Rounded.Forward10, "Forward 10 seconds", forward = true)
     }
 }
 
@@ -1963,7 +2181,7 @@ private fun Tools(
 ) {
     val playback = state.playback
     val overflowMenu = LocalOverflowMenuOpen.current
-    var overflowExpanded by overflowMenu
+    var moreOpen by remember { mutableStateOf(false) }
     DisposableEffect(overflowMenu) { onDispose { overflowMenu.value = false } }
     val tools = listOf(
         PlayerTool("speed", "Speed", Icons.Rounded.Speed, playback.speed != 1f),
@@ -1971,27 +2189,36 @@ private fun Tools(
             playback.eqPreset != EqPreset.FLAT || playback.audioDelayMs != 0 || playback.audioBoostDb > 0),
         PlayerTool("subs", "Subs", Icons.Rounded.Subtitles,
             playback.subtitleTracks.any { it.selected } || playback.externalSubtitleUri != null),
+        PlayerTool(
+            "resize", playback.resizeMode.shortLabel, Icons.Rounded.AspectRatio, playback.resizeMode != ResizeMode.FIT,
+            choices = ResizeMode.entries.map {
+                PlayerTool("resize:${it.name}", it.label, Icons.Rounded.AspectRatio, playback.resizeMode == it)
+            },
+        ),
         PlayerTool("compare", "Compare", Icons.Rounded.CompareArrows, playback.comparisonMode != ComparisonMode.OFF),
-        PlayerTool("more", "More", Icons.Rounded.MoreVert, overflowExpanded),
+        PlayerTool("more", "More", Icons.Rounded.MoreVert, moreOpen),
     )
     val overflowTools = listOf(
-        PlayerTool("resize", "Resize", Icons.Rounded.AspectRatio, playback.resizeMode != ResizeMode.FIT),
         PlayerTool("picture", "Picture", Icons.Rounded.Tune,
             playback.vividEnabled || playback.sharpenEnabled || playback.upscaleEnabled),
         PlayerTool("ai", "AI", Icons.Rounded.AutoAwesome, playback.activeAiModelId != null),
         PlayerTool("queue", "Queue", Icons.AutoMirrored.Rounded.QueueMusic, state.isQueueDrawerOpen),
+        PlayerTool("keys", "Keyboard", Icons.Rounded.Keyboard, false),
     )
     FloatingPlayerToolbar(
         tools = tools,
         overflowTools = overflowTools,
         onToolSelected = { id ->
-            when (id) {
+            if (id.startsWith("resize:")) {
+                vm.setResizeMode(ResizeMode.valueOf(id.removePrefix("resize:")))
+            } else when (id) {
                 "resize" -> vm.cycleResizeMode()
                 "compare" -> chooseComparisonMode(
                     vm,
                     if (playback.comparisonMode == ComparisonMode.OFF) ComparisonMode.SPLIT_VERTICAL else ComparisonMode.OFF,
                     playback.comparisonDivider,
                 )
+                "keys" -> vm.keyboard.helpOpen = true
                 "queue" -> {
                     setPerksOpen(false)
                     vm.toggleQueueDrawer()
@@ -1999,8 +2226,13 @@ private fun Tools(
                 else -> pick(Picker.valueOf(id.uppercase(Locale.ROOT)))
             }
         },
-        overflowExpanded = overflowExpanded,
-        onOverflowExpandedChange = { overflowExpanded = it },
+        overflowExpanded = moreOpen,
+        onOverflowExpandedChange = {
+            moreOpen = it
+            overflowMenu.value = it
+        },
+        // Either menu keeps the controls on screen.
+        onChoicesOpenChange = { overflowMenu.value = it },
         modifier = Modifier.fillMaxWidth().padding(top = if (wide) 2.dp else 8.dp),
     )
 }
@@ -2077,6 +2309,7 @@ private fun LivePanel(
 ) {
     val playback = state.playback
     val p = RcTheme.palette
+    val casting = vm.castState.collectAsStateWithLifecycle().value.isCasting
     var subtitleQuery by remember(playback.currentItem?.id) { mutableStateOf(playback.currentItem?.title.orEmpty()) }
     PanelFrame(picker.title, close, modifier) {
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -2110,8 +2343,12 @@ private fun LivePanel(
                 when (picker) {
                     Picker.SPEED -> {
                         Text("Playback speed", color = p.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                        listOf(.5f, .75f, 1f, 1.25f, 1.5f, 2f, 3f, 4f).forEach { speed ->
-                            Option("$speed×", playback.speed == speed) { vm.setSpeed(speed) }
+                        if (casting) {
+                            CastUnavailableNote("Speed can't be changed while casting.")
+                        } else {
+                            listOf(.5f, .75f, 1f, 1.25f, 1.5f, 2f, 3f, 4f).forEach { speed ->
+                                Option("$speed×", playback.speed == speed) { vm.setSpeed(speed) }
+                            }
                         }
                         Text("Decoder mode", Modifier.padding(top = 12.dp), p.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                         DecoderMode.entries.forEach { decoder ->
@@ -2149,9 +2386,10 @@ private fun LivePanel(
                         RepeatMode.entries.forEach { mode ->
                             Option(mode.label, playback.repeatMode == mode) { vm.setRepeatMode(mode) }
                         }
+                        if (casting) CastUnavailableNote("A–B loop isn't available while casting.")
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(onClick = vm::setAbLoopStart, modifier = Modifier.weight(1f)) { Text("Set A") }
-                            OutlinedButton(onClick = vm::setAbLoopEnd, modifier = Modifier.weight(1f)) { Text("Set B") }
+                            OutlinedButton(onClick = vm::setAbLoopStart, enabled = !casting, modifier = Modifier.weight(1f)) { Text("Set A") }
+                            OutlinedButton(onClick = vm::setAbLoopEnd, enabled = !casting, modifier = Modifier.weight(1f)) { Text("Set B") }
                             OutlinedButton(onClick = vm::clearAbLoop, modifier = Modifier.weight(1f)) { Text("Clear") }
                         }
                         StatRow("A / B", "${playback.abLoopStartMs?.let(::shortTimestamp) ?: "—"} / ${playback.abLoopEndMs?.let(::shortTimestamp) ?: "—"}")
@@ -2607,11 +2845,12 @@ private fun LivePanel(
                             Option(mode.label, playback.repeatMode == mode) { vm.setRepeatMode(mode) }
                         }
                         Spacer(Modifier.height(8.dp))
+                        if (casting) CastUnavailableNote("A–B loop isn't available while casting.")
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(onClick = vm::setAbLoopStart, modifier = Modifier.weight(1f)) {
+                            OutlinedButton(onClick = vm::setAbLoopStart, enabled = !casting, modifier = Modifier.weight(1f)) {
                                 Text("Set A", color = p.accent)
                             }
-                            OutlinedButton(onClick = vm::setAbLoopEnd, modifier = Modifier.weight(1f)) {
+                            OutlinedButton(onClick = vm::setAbLoopEnd, enabled = !casting, modifier = Modifier.weight(1f)) {
                                 Text("Set B", color = p.accent)
                             }
                             OutlinedButton(onClick = vm::clearAbLoop, modifier = Modifier.weight(1f)) {
@@ -2716,3 +2955,8 @@ private fun Option(label: String, selected: Boolean, choose: () -> Unit) {
 
 private fun loopsQueue(state: PlayerUiState) =
     state.playback.repeatMode == RepeatMode.ALL && state.queue.items.size > 1
+
+@Composable
+private fun CastUnavailableNote(message: String) {
+    Text(message, color = RcTheme.palette.textMuted, fontSize = 11.sp, modifier = Modifier.padding(vertical = 6.dp))
+}

@@ -112,6 +112,10 @@ class SettingsStoreImplTest {
         store.saveResumePosition("a", 42_000L)
         assertEquals(42_000L, SettingsStoreImpl(persistence).getResumePosition("a"))
         assertEquals(mapOf("a" to 42_000L, "b" to 5_000_000_000L), store.resumePositionsFlow.first())
+        // A finished or removed video drops its entry rather than keeping a zero forever.
+        store.saveResumePosition("a", 0L)
+        assertEquals(mapOf("b" to 5_000_000_000L), store.resumePositionsFlow.first())
+        assertEquals(0L, store.getResumePosition("a"))
     }
 
     @Test fun sharesSupportCredentialChangesAndSelectiveDeletion() = runTest {

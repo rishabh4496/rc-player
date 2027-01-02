@@ -96,6 +96,7 @@ data class PlayerSettings(
     val libraryGroupMode: BrowserGroupMode = BrowserGroupMode.NONE,
     val libraryViewMode: BrowserViewMode = BrowserViewMode.ADAPTIVE,
     val gesturesEnabled: Boolean = true,
+    val resizeMode: ResizeMode = ResizeMode.FIT,
     val brightnessGestureEnabled: Boolean = true,
     val volumeGestureEnabled: Boolean = true,
     val volumeBoostGestureEnabled: Boolean = true,

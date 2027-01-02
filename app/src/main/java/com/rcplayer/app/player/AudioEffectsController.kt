@@ -70,7 +70,9 @@ class AudioEffectsController(private val context: Context) {
                 bandRange[1].toInt(),
             )
             levels.forEachIndexed { band, level -> effect.setBandLevel(band.toShort(), level) }
-            effect.enabled = true
+            // A flat equaliser changes nothing but still runs on every sample and can keep the
+            // audio off the low-power offload path, so it is only switched on when a band is set.
+            effect.enabled = levels.any { it.toInt() != 0 }
             eqApplied = true
         }.onFailure {
             runCatching { effect.release() }

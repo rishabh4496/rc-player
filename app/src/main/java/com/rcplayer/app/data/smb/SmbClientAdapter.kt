@@ -254,8 +254,9 @@ class SmbjClientAdapter(
             val fresh = Live(client, session)
             val lease = checkNotNull(fresh.acquire())
             try {
-                live.put(login, fresh)?.retire()
+                // Inside one lock, or two sign-ins to a server can each retire the other's new session.
                 endpointLocks.withLock(Endpoint(login.host, login.port)) {
+                    live.put(login, fresh)?.retire()
                     live.entries.toList().forEach { (otherLogin, otherLive) ->
                         if (otherLogin.host == login.host && otherLogin.port == login.port && otherLogin != login &&
                             live.remove(otherLogin, otherLive)

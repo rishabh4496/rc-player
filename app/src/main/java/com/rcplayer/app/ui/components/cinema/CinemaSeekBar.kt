@@ -119,6 +119,7 @@ fun CinemaSeekBar(
     val onScrubMoveState by rememberUpdatedState(onScrubMove)
     val onScrubFinishState by rememberUpdatedState(onScrubFinish)
     val onScrubCancelState by rememberUpdatedState(onScrubCancel)
+    val chaptersState by rememberUpdatedState(chapters)
     var isFocused by remember { mutableStateOf(false) }
     var isDragging by remember { mutableStateOf(false) }
     var dragPositionMs by remember { mutableLongStateOf(currentPosition) }
@@ -337,8 +338,8 @@ fun CinemaSeekBar(
                                                 insetPx = trackInsetPx,
                                                 fineScrubRangePx = fineScrubRangePx,
                                             )
-                                            if (chapters.isNotEmpty()) {
-                                                val chapterIdx = chapters.indexOfLast { it.startMs <= dragPositionMs }
+                                            if (chaptersState.isNotEmpty()) {
+                                                val chapterIdx = chaptersState.indexOfLast { it.startMs <= dragPositionMs }
                                                 if (chapterIdx != lastChapterIndex && lastChapterIndex != -1) {
                                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                 }

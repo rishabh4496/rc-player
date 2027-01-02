@@ -138,8 +138,21 @@ class AiModelManagerImpl(
     // A cancelled writer must release the shared temporary path before a retry opens it.
     private val writers = catalog.associate { it.id to Mutex() }
 
+    // Bumped by every status change, so a scan can tell that its result for a model is stale.
+    private val revisions = mutableMapOf<String, Int>()
+
     init {
-        refreshInstalled()
+        // Hashing every installed model takes too long for the main thread at app start. Show what
+        // is on disk by size now; the scan removes anything that fails its hash, and every read of
+        // a model verifies it again before use.
+        statuses.value = catalog.map { spec ->
+            val present = spec.artifacts.all { artifact ->
+                val file = artifact.file()
+                file.isFile && file.length() > 0L && (artifact.sizeBytes <= 0 || file.length() == artifact.sizeBytes)
+            }
+            if (present) spec.installed() else AiModelStatus(spec)
+        }
+        scope.launch(ioDispatcher) { refreshInstalled() }
     }
 
     private fun AiModelArtifact.file() = File(modelsDir, fileName)
@@ -160,26 +173,34 @@ class AiModelManagerImpl(
         return bytes.takeIf { it.isNotEmpty() && hash == sha256 }
     }
 
-    @Synchronized
     override fun refreshInstalled() {
-        val active = statuses.value.filter { it.spec.id in jobs }
-        modelsDir.listFiles()?.filter { it.name.endsWith(".tmp") }?.forEach { temp ->
-            if (active.none { status -> status.spec.artifacts.any { it.partial() == temp } }) temp.delete()
-        }
-        statuses.value = catalog.map { spec ->
-            val isVerified = spec.artifacts.zip(spec.files()).all { (artifact, file) ->
-                artifact.verifiedBytes(file) != null
+        val before = synchronized(this) { revisions.toMap() }
+        // Hashed outside the lock: download, cancel and delete are called from the main thread.
+        val verified = catalog.filter { spec ->
+            spec.artifacts.all { it.verifiedBytes(it.file()) != null }
+        }.mapTo(mutableSetOf()) { it.id }
+        synchronized(this) {
+            val current = statuses.value.associateBy { it.spec.id }
+            modelsDir.listFiles()?.filter { it.name.endsWith(".tmp") }?.forEach { temp ->
+                val inUse = catalog.any { spec -> spec.id in jobs && spec.artifacts.any { it.partial() == temp } }
+                if (!inUse) temp.delete()
             }
-            active.find { it.spec == spec } ?: if (isVerified) {
-                spec.installed()
-            } else {
-                spec.files().forEach(File::delete)
-                AiModelStatus(spec)
+            statuses.value = catalog.map { spec ->
+                val known = current[spec.id]
+                when {
+                    known != null && (spec.id in jobs || revisions[spec.id] != before[spec.id]) -> known
+                    spec.id in verified -> spec.installed()
+                    else -> {
+                        spec.files().forEach(File::delete)
+                        AiModelStatus(spec)
+                    }
+                }
             }
         }
     }
 
     private fun publish(status: AiModelStatus) {
+        revisions[status.spec.id] = (revisions[status.spec.id] ?: 0) + 1
         statuses.value = statuses.value.map { if (it.spec == status.spec) status else it }
     }
 

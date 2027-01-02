@@ -15,7 +15,8 @@ internal class FakeHandle(override val length: Long = 10) : SmbFileHandle {
     var fail = false
     @Volatile
     var bytesRead = 0
-    val requestedReadLengths = java.util.Collections.synchronizedList(mutableListOf<Int>())
+    // The producer thread keeps appending while a test reads this.
+    val requestedReadLengths = CopyOnWriteArrayList<Int>()
     override fun readAt(offset: Long, buffer: ByteArray, destOffset: Int, length: Int): Int {
         check(closes == 0)
         if (fail) throw IOException("lost connection")

@@ -5,6 +5,7 @@ import com.rcplayer.app.core.model.*
 import com.rcplayer.app.data.network.cast.DlnaCastController
 import com.rcplayer.app.data.network.cast.DlnaCastState
 import com.rcplayer.app.data.network.cast.DlnaRenderer
+import kotlin.math.abs
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 
@@ -15,6 +16,12 @@ data class PlayerUiState(
     val scrubPositionMs: Long? = null,
     val scrubOriginMs: Long? = null,
     val scrubPreviewBytes: ByteArray? = null,
+    /** A forward or back control is held down and the picture is running through the video. */
+    val isHoldSeeking: Boolean = false,
+    /** The person is seeking, or just was: only the timeline stays on screen. */
+    val isSeeking: Boolean = false,
+    /** The scrub wants a thumbnail over the timeline; a swipe or a hold shows its frames on the video. */
+    val scrubThumbnails: Boolean = true,
     val isControlsLocked: Boolean = false,
     val isQueueDrawerOpen: Boolean = false,
     val upNextThumbnail: ByteArray? = null,
@@ -38,6 +45,11 @@ data class PlayerUiState(
 )
 
 private const val AUDIO_SAVE_DEBOUNCE_MS = 250L
+internal const val HOLD_SEEK_STEP_MS = 20_000L
+internal const val HOLD_SEEK_INTERVAL_MS = 200L
+private const val HOLD_SEEK_END_MARGIN_MS = 1_000L
+/** How long the timeline stays by itself after the last seek. */
+internal const val SEEK_VIEW_LINGER_MS = 1_200L
 
 class PlayerViewModel(
     private val playbackEngine: PlaybackEngine,
@@ -54,13 +66,19 @@ class PlayerViewModel(
         val speeds = listOf(.5f, .75f, 1f, 1.25f, 1.5f, 2f)
     }
 
+    internal val keyboard = PlayerKeyboard()
+
     private val state = MutableStateFlow(PlayerUiState(playbackEngine.stateFlow.value, playlistController.queueFlow.value))
     val uiState = state.asStateFlow()
     val castState: StateFlow<DlnaCastState> = castController?.state ?: MutableStateFlow(DlnaCastState())
-    /** Where playback is: the TV's position while casting, otherwise the phone's. */
+    /**
+     * Where the timeline stands: the phone's position, or while casting the TV's. A TV is only sent
+     * the seek at the end of a scrub, so until then the timeline shows where the scrub has got to.
+     */
     val positionMs: StateFlow<Long> = if (castController == null) playbackEngine.positionMsFlow else
-        combine(playbackEngine.positionMsFlow, castState) { local, cast -> if (cast.isCasting) cast.positionMs else local }
-            .stateIn(scope, SharingStarted.Eagerly, playbackEngine.positionMsFlow.value)
+        combine(playbackEngine.positionMsFlow, castState, state.map { it.scrubPositionMs }) { local, cast, scrub ->
+            if (cast.isCasting) scrub ?: cast.positionMs else local
+        }.stateIn(scope, SharingStarted.Eagerly, playbackEngine.positionMsFlow.value)
     private val sessionBrightnessState = MutableStateFlow<Float?>(null)
     val sessionBrightness: StateFlow<Float?> = sessionBrightnessState.asStateFlow()
     private val zoomScaleState = MutableStateFlow(1f)
@@ -88,6 +106,9 @@ class PlayerViewModel(
 
     init {
         castController?.setPlaybackCompletionHandler(::advanceCastQueue)
+        scope.launch {
+            settingsStore.settingsFlow.map { it.resizeMode }.distinctUntilChanged().collect(playbackEngine::setResizeMode)
+        }
         scope.launch {
             state.map { it.sleepTimerEndOfVideo }.distinctUntilChanged().collect(playbackEngine::setPauseAtEndOfItem)
         }
@@ -157,6 +178,8 @@ class PlayerViewModel(
                             scrubPositionMs = null,
                             scrubOriginMs = null,
                             scrubPreviewBytes = null,
+                            isHoldSeeking = false,
+                            isSeeking = false,
                             onlineSubtitles = emptyList(),
                             isSearchingSubtitles = false,
                             subtitleSearchError = null,
@@ -233,7 +256,8 @@ class PlayerViewModel(
             }
         }
         scope.launch {
-            state.map { if (it.scrubPreviewEnabled && it.scrubPositionMs != null) it.playback.currentItem else null }
+            // Without a thumbnail on screen, fetching one would only compete with the player's decoder.
+            state.map { if (it.scrubPreviewEnabled && it.scrubThumbnails && it.scrubPositionMs != null) it.playback.currentItem else null }
                 .distinctUntilChanged().collectLatest { item ->
                     if (item == null) return@collectLatest
                     // Finish a frame during a continuous drag, skipping intermediate positions.
@@ -264,6 +288,9 @@ class PlayerViewModel(
     }
     fun stopPlayback() {
         stopSpeedBoost()
+        holdSeekJob?.cancel()
+        holdSeekJob = null
+        seekViewJob?.cancel()
         sleepTimerJob?.cancel()
         stopCasting()
         playbackEngine.stopPlayback()
@@ -276,6 +303,8 @@ class PlayerViewModel(
                 scrubPositionMs = null,
                 scrubOriginMs = null,
                 scrubPreviewBytes = null,
+                isHoldSeeking = false,
+                isSeeking = false,
                 sleepTimerRemainingSec = null,
                 sleepTimerDurationMinutes = null,
                 sleepTimerEndOfVideo = false,
@@ -284,11 +313,83 @@ class PlayerViewModel(
         }
     }
     fun seekTo(positionMs: Long) {
+        stopHoldSeek()
+        enterSeekView()
         if (castState.value.isCasting) castController?.seekTo(positionMs) else playbackEngine.seekTo(positionMs)
+        settleSeekView()
     }
     fun seekBy(deltaMs: Long) {
+        stopHoldSeek()
+        enterSeekView()
         if (castState.value.isCasting) castController?.seekTo(castState.value.positionMs + deltaMs)
         else playbackEngine.seekBy(deltaMs)
+        settleSeekView()
+    }
+
+    private var seekViewJob: Job? = null
+
+    private fun enterSeekView() {
+        seekViewJob?.cancel()
+        state.update { it.copy(isSeeking = true) }
+    }
+
+    private fun settleSeekView() {
+        seekViewJob?.cancel()
+        seekViewJob = scope.launch {
+            delay(SEEK_VIEW_LINGER_MS)
+            state.update { it.copy(isSeeking = false) }
+        }
+    }
+
+    /** A tap asks for the controls back before the seek view has run out. */
+    fun endSeekView() {
+        seekViewJob?.cancel()
+        state.update { it.copy(isSeeking = false) }
+    }
+
+    private var holdSeekJob: Job? = null
+    private var holdSeekForward = true
+
+    /**
+     * Runs through the video in [HOLD_SEEK_STEP_MS] steps until [stopHoldSeek], drawing each picture
+     * on the way. [alreadySoughtMs] is how far the press moved before it became a hold: the first
+     * step completes it to a full one.
+     */
+    fun startHoldSeek(forward: Boolean, alreadySoughtMs: Long = 0L) {
+        holdSeekForward = forward
+        if (holdSeekJob?.isActive == true || state.value.playback.currentItem == null) return
+        holdSeekJob = null
+        state.update { it.copy(isHoldSeeking = true) }
+        beginScrub(thumbnails = false)
+        var target = state.value.scrubPositionMs ?: return
+        var step = (HOLD_SEEK_STEP_MS - abs(alreadySoughtMs)).coerceAtLeast(0L)
+        holdSeekJob = scope.launch {
+            // Null once the video has changed under the hold.
+            while (state.value.scrubPositionMs != null) {
+                val cast = castState.value
+                val duration = if (cast.isCasting) cast.durationMs else state.value.playback.durationMs
+                target = if (holdSeekForward) {
+                    // Stop just short of the end, so letting go does not skip to the next video.
+                    val end = if (duration > 0) duration - HOLD_SEEK_END_MARGIN_MS else Long.MAX_VALUE
+                    minOf(target + step, maxOf(end, target))
+                } else {
+                    maxOf(target - step, 0L)
+                }
+                step = HOLD_SEEK_STEP_MS
+                updateScrub(target)
+                delay(HOLD_SEEK_INTERVAL_MS)
+            }
+        }
+    }
+
+    /** Lands on the exact position reached. Safe to call when nothing is held. */
+    fun stopHoldSeek() {
+        val job = holdSeekJob ?: return
+        holdSeekJob = null
+        job.cancel()
+        if (!state.value.isHoldSeeking) return
+        state.value.scrubPositionMs?.let(::finishScrub)
+        state.update { it.copy(isHoldSeeking = false) }
     }
 
     fun scanCastDevices() = castController?.scan()
@@ -395,11 +496,16 @@ class PlayerViewModel(
         updateScrub(positionMs)
     }
 
-    fun beginScrub() {
+    fun beginScrub(thumbnails: Boolean = true) {
+        stopHoldSeek()
+        enterSeekView()
         val castPosition = castState.value.takeIf { it.isCasting }?.positionMs
         if (castPosition == null) playbackEngine.beginScrub()
         val livePosition = castPosition ?: playbackEngine.positionMsFlow.value.coerceAtLeast(0L)
-        state.update { it.copy(scrubPositionMs = livePosition, scrubOriginMs = livePosition, scrubPreviewBytes = null) }
+        state.update {
+            it.copy(scrubPositionMs = livePosition, scrubOriginMs = livePosition, scrubPreviewBytes = null,
+                scrubThumbnails = thumbnails)
+        }
     }
 
     fun updateScrub(positionMs: Long) {
@@ -410,6 +516,7 @@ class PlayerViewModel(
     fun cancelScrub() {
         if (!castState.value.isCasting) playbackEngine.cancelScrub()
         state.update { it.copy(scrubPositionMs = null, scrubOriginMs = null, scrubPreviewBytes = null) }
+        settleSeekView()
     }
 
     fun onScrubFinished(positionMs: Long) {
@@ -419,6 +526,7 @@ class PlayerViewModel(
     fun finishScrub(positionMs: Long) {
         if (castState.value.isCasting) castController?.seekTo(positionMs) else playbackEngine.endScrub(positionMs)
         state.update { it.copy(scrubPositionMs = null, scrubOriginMs = null, scrubPreviewBytes = null) }
+        settleSeekView()
     }
 
     fun setSessionBrightness(value: Float?) {
@@ -442,16 +550,29 @@ class PlayerViewModel(
         playbackEngine.selectQueueIndex(index)
     }
 
-    fun cycleResizeMode() {
-        // ZOOM renders like FILL; it stays for the pinch gesture but is skipped here.
-        val modes = ResizeMode.entries - ResizeMode.ZOOM
-        playbackEngine.setResizeMode(modes[(modes.indexOf(playbackEngine.stateFlow.value.resizeMode) + 1) % modes.size])
+    /**
+     * Steps through the four MX-style modes; from a fixed ratio it goes back to Fit. With
+     * [includeRatios] it steps through every size, for input that cannot long-press the button.
+     */
+    fun cycleResizeMode(includeRatios: Boolean = false) {
+        val modes = ResizeMode.entries.filter { includeRatios || it.ratio == null }
+        setResizeMode(modes[(modes.indexOf(playbackEngine.stateFlow.value.resizeMode) + 1) % modes.size])
     }
 
-    fun setResizeMode(mode: ResizeMode) = playbackEngine.setResizeMode(mode)
+    fun setResizeMode(mode: ResizeMode) {
+        playbackEngine.setResizeMode(mode)
+        // A chosen size stays for the next video and the next start of the app.
+        scope.launch { settingsStore.setResizeMode(mode) }
+    }
 
     fun cycleSpeed() = setSpeed(speeds[(speeds.indexOf(playbackEngine.stateFlow.value.speed) + 1) % speeds.size])
-    fun setSpeed(speed: Float) = playbackEngine.setSpeed(speed)
+    fun setSpeed(speed: Float) {
+        // The TV plays at its own speed; changing the paused player here would only surprise later.
+        if (castState.value.isCasting) return
+        // A speed picked during a hold replaces the boost, so releasing must not undo it.
+        if (state.value.isSpeedBoosted) state.update { it.copy(isSpeedBoosted = false) }
+        playbackEngine.setSpeed(speed)
+    }
 
     fun setSleepTimerMinutes(minutes: Int?) {
         sleepTimerJob?.cancel()
@@ -511,6 +632,7 @@ class PlayerViewModel(
     }
 
     fun startSpeedBoost(speed: Float = 2.0f) {
+        if (castState.value.isCasting) return
         if (!state.value.isSpeedBoosted) preBoostSpeed = playbackEngine.stateFlow.value.speed
         playbackEngine.setSpeed(speed.coerceIn(1f, 4f))
         state.update { it.copy(isSpeedBoosted = true) }
@@ -553,9 +675,13 @@ class PlayerViewModel(
         return playback.currentItem?.let { playbackEngine.livePositionMs(it.id) } ?: playback.positionMs
     }
 
-    fun setAbLoopStart() = playbackEngine.setAbLoop(positionNow(), null)
+    // The loop is run by the player on this device, so it cannot be set against what a TV is playing.
+    fun setAbLoopStart() {
+        if (!castState.value.isCasting) playbackEngine.setAbLoop(positionNow(), null)
+    }
 
     fun setAbLoopEnd() {
+        if (castState.value.isCasting) return
         val playback = playbackEngine.stateFlow.value
         val start = playback.abLoopStartMs ?: return
         val end = positionNow()

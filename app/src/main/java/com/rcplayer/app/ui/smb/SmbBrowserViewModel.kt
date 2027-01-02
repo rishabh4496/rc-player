@@ -166,6 +166,8 @@ class SmbBrowserViewModel(
         if (item.sourceType != MediaSourceType.LOCAL && isMeteredNetwork()) null
         else thumbnailProvider?.getThumbnail(item)
 
+    fun dismissError() = state.update { it.copy(errorMessage = null) }
+
     fun retry() {
         val current = state.value
         current.activeShare?.let { load(it, current.currentPath, connect = true, preserveSearch = true) }

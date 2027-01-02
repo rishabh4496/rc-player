@@ -292,13 +292,26 @@ class AiModelManagerImplTest {
         assertNull(manager.readInstalledShader(spec.id))
     }
 
+    @Test fun startupListsModelsAtOnceAndVerifiesThemLater() = runTest {
+        finalFile.writeText("xyz") // right size, wrong content
+        val manager = manager()
+        // Nothing has been hashed yet: construction runs on the main thread.
+        assertEquals(INSTALLED, manager.status.installState)
+        assertNull(manager.readInstalledShader(spec.id))
+        advanceUntilIdle()
+        assertEquals(AiModelStatus(spec), manager.status)
+        assertFalse(finalFile.exists())
+    }
+
     @Test fun detectsTamperingAndCleansUpOnStartup() = runTest {
         finalFile.writeText("abc")
         val manager = manager()
         finalFile.writeText("xyz")
         assertNull(manager.readInstalledShader(spec.id))
         partial.writeText("a")
-        assertEquals(AiModelStatus(spec), manager().status)
+        val restarted = manager()
+        advanceUntilIdle()
+        assertEquals(AiModelStatus(spec), restarted.status)
         assertFalse(finalFile.exists())
         assertFalse(partial.exists())
     }

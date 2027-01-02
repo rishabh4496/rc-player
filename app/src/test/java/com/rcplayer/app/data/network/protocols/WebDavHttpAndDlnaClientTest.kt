@@ -97,7 +97,10 @@ class WebDavHttpAndDlnaClientTest {
             val didl = """<DIDL-Lite><container id="a&amp;b"><dc:title>TV</dc:title></container>
                 <item id="x"><dc:title>A &amp; B</dc:title><res protocolInfo="http-get:*:audio/mp3:*">http://audio</res>
                 <res size="88" protocolInfo="http-get:*:video/mp4:*">$root/play?x=1&amp;y=2</res></item>
-                <item id="y"><res protocolInfo="http-get:*:image/jpeg:*">$root/image</res></item></DIDL-Lite>"""
+                <item id="y"><res protocolInfo="http-get:*:image/jpeg:*">$root/image</res></item>
+                <container id="a&amp;b"><dc:title>TV again</dc:title></container>
+                <item id="z"><dc:title>Same video</dc:title>
+                <res protocolInfo="http-get:*:video/mp4:*">$root/play?x=1&amp;y=2</res></item></DIDL-Lite>"""
             val escaped = didl.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
             it.reply("<s:Envelope><s:Body><u:BrowseResponse><Result>$escaped</Result></u:BrowseResponse></s:Body></s:Envelope>")
         }
@@ -162,7 +165,9 @@ class JellyfinPlexProtocolClientTest {
             ) return@createContext it.reply("", 401)
             it.reply("""{"AccessToken":"jellyfin-secret","User":{"Id":"user-1"}}""")
         }
+        val userLookups = java.util.concurrent.atomic.AtomicInteger()
         server.createContext("/Users/Me") {
+            userLookups.incrementAndGet()
             if (!it.signedInWith("jellyfin-secret")) return@createContext it.reply("", 401)
             it.reply("""{"Id":"user-1"}""")
         }
@@ -192,6 +197,8 @@ class JellyfinPlexProtocolClientTest {
         assertEquals(987654L, items.last().durationMs)
         assertEquals("video/mp4", items.last().mimeType)
         assertTrue(client.listDirectory(signedIn, items.first().fullPath).getOrThrow().single().isDirectory)
+        // Who is signed in is asked once, not before every folder.
+        assertEquals(1, userLookups.get())
     }
 
     @Test fun jellyfinApiKeyBrowsesAsAnAdministrator() = runBlocking {

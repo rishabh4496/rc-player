@@ -21,12 +21,28 @@ val prepareNcnnAndroidSdk by tasks.registering {
         val expectedUrl = "https://github.com/Tencent/ncnn/releases/download/20261020/ncnn-20261020-android-vulkan-shared.zip"
         if (!archive.isFile) {
             archive.parentFile.mkdirs()
-            URL(expectedUrl).openStream().use { input ->
-                archive.outputStream().use { output -> input.copyTo(output) }
+            // Timeouts so a stalled server fails the build instead of hanging it, and a temporary
+            // name so an interrupted download is never mistaken for the archive.
+            val partial = archive.resolveSibling(archive.name + ".part")
+            val connection = URL(expectedUrl).openConnection().apply {
+                connectTimeout = 30_000
+                readTimeout = 60_000
+            }
+            connection.getInputStream().use { input ->
+                partial.outputStream().use { output -> input.copyTo(output) }
+            }
+            if (!partial.renameTo(archive)) throw GradleException("Could not save the NCNN SDK archive")
+        }
+        val digest = MessageDigest.getInstance("SHA-256")
+        archive.inputStream().use { input ->
+            val buffer = ByteArray(1 shl 16)
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                digest.update(buffer, 0, count)
             }
         }
-        val actualSha256 = MessageDigest.getInstance("SHA-256")
-            .digest(archive.readBytes()).joinToString("") { "%02x".format(it) }
+        val actualSha256 = digest.digest().joinToString("") { "%02x".format(it) }
         if (actualSha256 != expectedSha256) {
             archive.delete()
             throw GradleException("NCNN SDK SHA-256 verification failed")
@@ -59,8 +75,8 @@ android {
         applicationId = "com.rcplayer.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 26
-        versionName = "0.6.3"
+        versionCode = 27
+        versionName = "0.7.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

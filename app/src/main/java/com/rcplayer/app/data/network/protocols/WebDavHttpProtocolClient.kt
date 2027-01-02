@@ -1,5 +1,6 @@
 package com.rcplayer.app.data.network.protocols
 
+import com.rcplayer.app.platform.encodeLink
 import com.rcplayer.app.core.model.*
 import java.io.*
 import java.net.HttpURLConnection
@@ -59,11 +60,16 @@ class WebDavHttpProtocolClient {
     ): NetworkEntry? {
         if (href.isBlank() || href.startsWith('?') || href.startsWith('#')) return null
         val url = directory.webLink(href) ?: return null
-        if (url.host != directory.host || url.scheme != directory.scheme ||
+        if (!url.host.equals(directory.host, ignoreCase = true) ||
+            !url.scheme.equals(directory.scheme, ignoreCase = true) ||
             url.toURL().let { if (it.port < 0) it.defaultPort else it.port } != directory.port ||
             !url.path.startsWith(directory.path)
         ) return null
-        val name = url.path.removePrefix(directory.path).trimEnd('/')
+        val relative = url.path.removePrefix(directory.path).trimEnd('/')
+        // This app's own share page lists every video as video/<number>/<name>.
+        val name = if (profile.protocol == NetworkProtocol.RC_SHARE && relative.startsWith("video/")) {
+            relative.substringAfterLast('/')
+        } else relative
         val folder = collection || url.path.endsWith('/')
         if (name.isEmpty() || name == "." || name == ".." || '/' in name || (!folder && !name.isVideo() && !isSubtitleFile(name))) return null
         val path = url.path.removePrefix(profile.httpUri("").path.trimEnd('/') + "/").trimEnd('/')
@@ -124,7 +130,7 @@ internal fun NetworkHostProfile.httpUri(path: String, rawQuery: String? = null):
 internal fun NetworkHostProfile.authorization(): String? = if (username.isBlank()) null else
     "Basic " + Base64.getEncoder().encodeToString("$username:$password".toByteArray())
 
-internal fun URI.webLink(href: String): URI? = runCatching { resolve(href.trim().replace(" ", "%20")) }
+internal fun URI.webLink(href: String): URI? = runCatching { resolve(encodeLink(href)!!) }
     .getOrNull()?.takeIf { it.scheme in listOf("http", "https") && it.host != null && it.userInfo == null }
 
 internal class HttpFailure(val status: Int) : IOException(

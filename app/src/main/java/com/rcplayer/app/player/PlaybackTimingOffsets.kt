@@ -8,6 +8,8 @@ import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.audio.AudioProcessor
+import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.Consumer
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -15,6 +17,7 @@ import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.audio.ForwardingAudioSink
 import androidx.media3.exoplayer.video.MediaCodecVideoRenderer
 import androidx.media3.exoplayer.video.VideoRendererEventListener
@@ -25,6 +28,7 @@ import java.nio.ByteBuffer
 import java.nio.charset.Charset
 import java.nio.charset.CodingErrorAction
 import java.nio.charset.StandardCharsets
+import kotlin.math.abs
 import org.mozilla.universalchardet.UniversalDetector
 
 /** Shifts a media timestamp while leaving Media3's unset/end sentinels intact. */
@@ -117,20 +121,97 @@ internal open class AudioDelayRenderersFactory(
         context: Context,
         enableFloatOutput: Boolean,
         enableAudioTrackPlaybackParams: Boolean,
-    ): AudioSink = AudioDelaySink(
-        checkNotNull(super.buildAudioSink(context, enableFloatOutput, enableAudioTrackPlaybackParams)),
-        delayMsProvider,
-    )
+    ): AudioSink {
+        val delay = AudioDelayProcessor(delayMsProvider)
+        val sink = DefaultAudioSink.Builder(context)
+            .setEnableFloatOutput(enableFloatOutput)
+            .setEnableAudioOutputPlaybackParameters(enableAudioTrackPlaybackParams)
+            .setAudioProcessors(arrayOf(delay))
+            .build()
+        return AudioDelaySink(sink, delay, delayMsProvider)
+    }
+}
+
+/**
+ * Delays the sound itself: after each seek it puts silence in front (positive delay) or drops the
+ * first samples (negative delay). The player's clock stays the media time, so the timeline, relative
+ * seeks and saved positions are not moved by the delay.
+ */
+@OptIn(UnstableApi::class)
+internal class AudioDelayProcessor(private val delayMsProvider: () -> Int) : BaseAudioProcessor() {
+    private var restartPending = true
+    private var appliedFormat = AudioProcessor.AudioFormat.NOT_SET
+    private var silenceBytes = 0
+    private var skipBytes = 0
+
+    /** The next samples start a new stretch of playback, so the delay has to be put in again. */
+    fun restart() {
+        restartPending = true
+    }
+
+    override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat =
+        if (inputAudioFormat.encoding == C.ENCODING_PCM_16BIT || inputAudioFormat.encoding == C.ENCODING_PCM_FLOAT) {
+            inputAudioFormat
+        } else {
+            AudioProcessor.AudioFormat.NOT_SET
+        }
+
+    override fun queueInput(inputBuffer: ByteBuffer) {
+        if (!inputBuffer.hasRemaining()) return
+        // A new format means a new audio output, which starts counting from the next samples.
+        if (restartPending || appliedFormat != inputAudioFormat) {
+            restartPending = false
+            appliedFormat = inputAudioFormat
+            val delayMs = delayMsProvider()
+            val bytes = (abs(delayMs.toLong()) * inputAudioFormat.sampleRate / 1_000L * inputAudioFormat.bytesPerFrame)
+                .toInt()
+            silenceBytes = if (delayMs > 0) bytes else 0
+            skipBytes = if (delayMs < 0) bytes else 0
+        }
+        val skipped = minOf(skipBytes, inputBuffer.remaining())
+        skipBytes -= skipped
+        inputBuffer.position(inputBuffer.position() + skipped)
+        val size = silenceBytes + inputBuffer.remaining()
+        if (size == 0) return
+        val output = replaceOutputBuffer(size)
+        if (silenceBytes > 0) {
+            // The buffer is reused, so the silence has to be written, not assumed.
+            output.put(ByteArray(silenceBytes))
+            silenceBytes = 0
+        }
+        output.put(inputBuffer)
+        output.flip()
+    }
 }
 
 @OptIn(UnstableApi::class)
 internal class AudioDelaySink(
     sink: AudioSink,
+    private val delayProcessor: AudioDelayProcessor,
     private val delayMsProvider: () -> Int,
 ) : ForwardingAudioSink(sink) {
+    // Compressed audio sent straight to the output never passes the processors.
+    private var passthrough = false
+
+    override fun configure(audioSinkConfig: AudioSink.AudioSinkConfig) {
+        super.configure(audioSinkConfig)
+        passthrough = audioSinkConfig.format.sampleMimeType != MimeTypes.AUDIO_RAW
+    }
+
+    override fun flush() {
+        delayProcessor.restart()
+        super.flush()
+    }
+
+    override fun reset() {
+        delayProcessor.restart()
+        super.reset()
+    }
+
     override fun getCurrentPositionUs(sourceEnded: Boolean): Long {
         val positionUs = super.getCurrentPositionUs(sourceEnded)
-        return shiftAudioClockPositionUs(positionUs, delayMsProvider())
+        // Without samples to move, shifting the clock is the only way to apply the delay.
+        return if (passthrough) shiftAudioClockPositionUs(positionUs, delayMsProvider()) else positionUs
     }
 }
 

@@ -1,9 +1,21 @@
 package com.rcplayer.app.di
 
+import android.os.Build
+import android.content.pm.PackageManager
+import android.Manifest
 import android.content.Context
 import android.net.ConnectivityManager
 import androidx.annotation.OptIn
 import android.net.Uri
+import android.util.Log
+import com.rcplayer.app.BuildConfig
+import com.rcplayer.app.core.model.AppVersion
+import com.rcplayer.app.data.update.GitHubReleaseFeed
+import com.rcplayer.app.data.update.HttpUpdatePackageStore
+import com.rcplayer.app.data.update.UpdateController
+import com.rcplayer.app.data.update.parseChangelog
+import com.rcplayer.app.platform.ApkInstaller
+import com.rcplayer.app.platform.SharedUpdatePreferences
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DataSpec
@@ -82,7 +94,10 @@ private const val POSITION_SAVE_INTERVAL_MS = 3_000L
 @OptIn(UnstableApi::class)
 class AppContainer(appContext: Context) {
     private val context = appContext.applicationContext
-    private val exceptionHandler = CoroutineExceptionHandler { _, _ -> }
+    // The app stays up, but a failure in a collector must leave a trace in the log.
+    private val exceptionHandler = CoroutineExceptionHandler { _, error ->
+        Log.e("RcPlayer", "Uncaught error in the app scope", error)
+    }
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + exceptionHandler)
 
     private val settingsPersistence = DataStoreSettingsPersistence(context)
@@ -188,11 +203,27 @@ class AppContainer(appContext: Context) {
         context.contentResolver,
         settingsStore,
         context.getSharedPreferences("rc_library", Context.MODE_PRIVATE),
+        context.getSharedPreferences("rc_playhead", Context.MODE_PRIVATE),
+        hasMediaAccess = { hasVideoMediaAccess(context) },
     )
     val thumbnailProvider = ThumbnailCacheManager(context, dataSourceFactory = unifiedDataSourceFactory)
     val hdrCapabilityChecker = AndroidHdrCapabilityChecker(context)
     val aiModelManager = AiModelManagerImpl(context, appScope)
     val onlineSubtitleSearchService = OnlineSubtitleSearchClient(context)
+    val apkInstaller = ApkInstaller(context)
+    val updateController = UpdateController(
+        installed = AppVersion.parse(BuildConfig.VERSION_NAME) ?: AppVersion(0, 0, 0),
+        loadBundledNotes = {
+            withContext(Dispatchers.IO) {
+                parseChangelog(context.assets.open("changelog.md").bufferedReader().use { it.readText() })
+            }
+        },
+        feed = GitHubReleaseFeed(),
+        store = HttpUpdatePackageStore(context.cacheDir.resolve("updates")),
+        installer = apkInstaller,
+        preferences = SharedUpdatePreferences(context),
+        scope = appScope,
+    )
 
     val playlistManager = PlaylistManager(
         onNextItemChanged = { nextItem -> scheduleNextPrefetch(nextItem) },
@@ -212,6 +243,7 @@ class AppContainer(appContext: Context) {
         playlistController = playlistManager,
         thumbnailProvider = thumbnailProvider,
         scope = appScope,
+        hostProfilesFlow = networkProfileStore.profilesFlow,
     )
 
     val smbBrowserViewModel = SmbBrowserViewModel(
@@ -279,7 +311,12 @@ class AppContainer(appContext: Context) {
         }
         appScope.launch {
             networkProfileStore.profilesFlow.collect { profiles ->
-                networkProfilesRef.set(profiles.associateBy { it.id })
+                val current = profiles.associateBy { it.id }
+                val previous = networkProfilesRef.getAndSet(current)
+                // Prefetched starts are keyed by address within a profile. If a profile now points
+                // somewhere else, those bytes belong to the old server.
+                val moved = previous.any { (id, old) -> current[id]?.servesSameFilesAs(old) != true }
+                if (moved) dropPrefetched()
                 withContext(Dispatchers.IO) {
                     RcShortcutsManager.syncDynamicShortcuts(context, profiles)
                 }
@@ -464,12 +501,12 @@ class AppContainer(appContext: Context) {
         }
         appScope.launch {
             playbackEngine.stateFlow
-                .map { it.currentItem?.id }
+                .map { it.currentItem?.id to it.currentQueueIndex }
                 .distinctUntilChanged()
-                .collect { activeId ->
+                .collect { (activeId, playingIndex) ->
                     if (activeId == null) return@collect
                     val queue = playlistManager.queueFlow.value
-                    val idx = queue.items.indexOfFirst { it.id == activeId }
+                    val idx = playingQueueIndex(queue.items, queue.currentIndex, activeId, playingIndex)
                     if (idx >= 0 && idx != queue.currentIndex) {
                         playlistManager.selectIndex(idx)
                     }
@@ -483,8 +520,10 @@ class AppContainer(appContext: Context) {
                 val pos = playbackEngine.livePositionMs(item.id) ?: return@collect
                 val itemChanged = item.id != lastSavedPositionItemId
                 val delta = kotlin.math.abs(pos - lastSavedPositionMs)
-                if (itemChanged || (!state.isPlaying && delta >= 500L) || delta >= 3_000L) {
+                if (itemChanged || (!state.isPlaying && delta >= 500L)) {
                     savePosition(item, pos, state.durationMs)
+                } else if (delta >= 3_000L) {
+                    savePosition(item, pos, state.durationMs, stillPlaying = true)
                 }
             }
         }
@@ -497,17 +536,21 @@ class AppContainer(appContext: Context) {
                     val item = state.currentItem ?: continue
                     if (item.id in unsavedItemIds) continue
                     val pos = playbackEngine.livePositionMs(item.id) ?: continue
-                    savePosition(item, pos, state.durationMs)
+                    savePosition(item, pos, state.durationMs, stillPlaying = true)
                 }
             }
         }
     }
 
-    private suspend fun savePosition(item: VideoItem, positionMs: Long, durationMs: Long) {
+    /** [stillPlaying] saves only a checkpoint; the history is written when the video changes or stops. */
+    private suspend fun savePosition(item: VideoItem, positionMs: Long, durationMs: Long, stillPlaying: Boolean = false) {
         lastSavedPositionItemId = item.id
         lastSavedPositionMs = positionMs
         val updatedItem = if (durationMs > 0L && item.durationMs <= 0L) item.copy(durationMs = durationMs) else item
-        runCatching { mediaLibraryRepository.recordPlayback(updatedItem, positionMs) }
+        runCatching {
+            if (stillPlaying) mediaLibraryRepository.checkpoint(updatedItem, positionMs)
+            else mediaLibraryRepository.recordPlayback(updatedItem, positionMs)
+        }
     }
 
     /**
@@ -578,6 +621,8 @@ class AppContainer(appContext: Context) {
     }
 
     private suspend fun resumeStartFor(item: VideoItem): Long {
+        // A session that ended with the app being killed left its position in the checkpoint.
+        runCatching { mediaLibraryRepository.commitCheckpoint() }
         // Network and shared links arrive without a length; history remembers it from last time,
         // which is what lets a finished one start over instead of reopening on its last frame.
         val durationMs = item.durationMs.takeIf { it > 0L }
@@ -593,6 +638,15 @@ class AppContainer(appContext: Context) {
     // A playlist such as .m3u8 changes on the server, so a cached copy would go stale.
     private fun isStreamingManifest(uri: String): Boolean =
         uri.substringBefore('?').substringBefore('#').lowercase().let { it.endsWith(".m3u8") || it.endsWith(".mpd") }
+
+    @Synchronized
+    private fun dropPrefetched() {
+        prefetchJob?.cancel()
+        prefetchTargetSignature = null
+        networkPrefetchCache.clear()
+        smbPrefetchCache.clear()
+        scheduleNextPrefetch(playlistManager.peekNext())
+    }
 
     @Synchronized
     private fun scheduleNextPrefetch(nextItem: VideoItem?) {
@@ -637,6 +691,16 @@ class AppContainer(appContext: Context) {
     }
 }
 
+/**
+ * Where the playing video sits in the queue. A queue may hold the same video twice, so the player's own
+ * index wins, then the entry already selected; searching by id alone jumps back to the first copy.
+ */
+internal fun playingQueueIndex(items: List<VideoItem>, currentIndex: Int, activeId: String, playingIndex: Int): Int = when {
+    items.getOrNull(playingIndex)?.id == activeId -> playingIndex
+    items.getOrNull(currentIndex)?.id == activeId -> currentIndex
+    else -> items.indexOfFirst { it.id == activeId }
+}
+
 /** Lightest installed shader first: a substitute is only useful if it certainly keeps up. */
 internal fun liveStandInId(installedIds: Set<String>): String? = listOf(
     "fsrcnnx_x2_fast",
@@ -644,3 +708,14 @@ internal fun liveStandInId(installedIds: Set<String>): String? = listOf(
     "nnedi3_nns16_win8x6_x2",
     "anime4k_upscale_cnn_x2_s",
 ).firstOrNull { it in installedIds }
+
+/** Whether MediaStore will list the device's videos, including Android 14's "selected videos only". */
+private fun hasVideoMediaAccess(context: Context): Boolean {
+    fun granted(permission: String) = context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
+    return if (Build.VERSION.SDK_INT >= 33) {
+        granted(Manifest.permission.READ_MEDIA_VIDEO) ||
+            Build.VERSION.SDK_INT >= 34 && granted(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
+    } else {
+        granted(Manifest.permission.READ_EXTERNAL_STORAGE)
+    }
+}

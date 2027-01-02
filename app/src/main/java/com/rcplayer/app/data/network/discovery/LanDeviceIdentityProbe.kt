@@ -129,10 +129,18 @@ private fun u16(bytes: ByteArray, offset: Int, end: Int): Int? =
     if (offset < 0 || offset + 2 > end) null
     else ((bytes[offset].toInt() and 0xff) shl 8) or (bytes[offset + 1].toInt() and 0xff)
 
-fun queryNbns(ip: String, timeoutMs: Int = 350): NbnsIdentity? = runCatching {
+/** How probes leave the device: discovery binds them to the Wi-Fi network, so a VPN cannot take them. */
+internal class LanRoute(
+    val socket: () -> Socket = ::Socket,
+    val bind: (DatagramSocket) -> Unit = {},
+    val open: (URL) -> URLConnection = URL::openConnection,
+)
+
+fun queryNbns(ip: String, timeoutMs: Int = 350, bind: (DatagramSocket) -> Unit = {}): NbnsIdentity? = runCatching {
     val txId = ThreadLocalRandom.current().nextInt(0x10000)
     val request = buildNbnsNodeStatusRequest(txId)
     DatagramSocket().use { socket ->
+        bind(socket)
         socket.soTimeout = timeoutMs.coerceAtLeast(1)
         val address = InetAddress.getByName(ip)
         socket.send(DatagramPacket(request, request.size, address, NBNS_PORT))
@@ -298,8 +306,10 @@ fun queryRcShareInfo(
     timeoutMs: Int = 400,
     open: (URL) -> URLConnection = URL::openConnection,
 ): RcShareInfo? = runCatching {
-    val connection = open(URL("http://$ip:$port/api/info")) as HttpURLConnection
+    val host = if (':' in ip) "[$ip]" else ip
+    val connection = open(URL("http://$host:$port/api/info")) as HttpURLConnection
     try {
+        connection.instanceFollowRedirects = false
         connection.connectTimeout = timeoutMs.coerceAtLeast(1)
         connection.readTimeout = timeoutMs.coerceAtLeast(1)
         connection.requestMethod = "GET"
@@ -330,6 +340,10 @@ internal fun probeHostIdentity(
     port: Int,
     protocol: NetworkProtocol,
     cachedIdentity: DeviceIdentity?,
+    route: LanRoute = LanRoute(),
+    // The answers that proved the machine is there, so it is not asked again.
+    knownSmb: SmbProbe? = null,
+    knownShare: RcShareInfo? = null,
 ): DeviceIdentity {
     val cachedNbns = cachedIdentity?.let { cached ->
         if (cached.netbiosHostname != null || cached.workgroup != null || cached.macAddress != null) {
@@ -338,10 +352,13 @@ internal fun probeHostIdentity(
     }
     val nbns = cachedNbns ?: if (cachedIdentity == null &&
         protocol in setOf(NetworkProtocol.SMB, NetworkProtocol.FTP, NetworkProtocol.SFTP)
-    ) queryNbns(ip) else null
-    val smbGuid = cachedIdentity?.smbServerGuid
-        ?: if (protocol == NetworkProtocol.SMB) querySmb2ServerGuid(ip, port) else null
-    val rcInfo = if (protocol == NetworkProtocol.RC_SHARE) queryRcShareInfo(ip, port) else null
+    ) queryNbns(ip, bind = route.bind) else null
+    val smbGuid = cachedIdentity?.smbServerGuid ?: if (protocol == NetworkProtocol.SMB) {
+        (knownSmb ?: probeSmbServer(ip, port, 400, 400, route.socket))?.serverGuid
+    } else {
+        null
+    }
+    val rcInfo = if (protocol == NetworkProtocol.RC_SHARE) knownShare ?: queryRcShareInfo(ip, port, open = route.open) else null
     // Avoid unbounded reverse DNS (canonicalHostName) on the discovery hot path; NBNS/mDNS/UPnP/RC info
     // provide deterministic local device names within strict socket timeouts.
     val dnsName = cachedIdentity?.hostname

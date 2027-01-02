@@ -2,14 +2,20 @@
 
 package com.rcplayer.app.player
 
+import android.annotation.SuppressLint
+import android.content.Context
 import android.media.MediaFormat
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.ColorInfo
 import androidx.media3.common.Format
+import androidx.media3.common.util.ExperimentalApi
+import androidx.media3.effect.SingleInputVideoGraph
 import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.FormatHolder
 import androidx.media3.exoplayer.video.MediaCodecVideoRenderer
+import androidx.media3.exoplayer.video.PlaybackVideoGraphWrapper
+import androidx.media3.exoplayer.video.VideoFrameReleaseControl
 
 /** MediaCodec renderer that forwards confirmed decoder-side SDR-to-HLG metadata into Media3. */
 internal class HlgOutputMediaCodecVideoRenderer(
@@ -28,6 +34,23 @@ internal class HlgOutputMediaCodecVideoRenderer(
         }
         super.handleMessage(messageType, message)
     }
+
+    /**
+     * Media3's setup, with the effect pipeline built on [FlushSafeVideoFrameProcessor]. This is the
+     * only place that processor can be supplied, and Media3 marks the builder as its own, so check
+     * this against Media3's version of the method when upgrading.
+     */
+    @SuppressLint("RestrictedApi")
+    @OptIn(ExperimentalApi::class)
+    override fun createPlaybackVideoGraphWrapper(
+        context: Context,
+        videoFrameReleaseControl: VideoFrameReleaseControl,
+    ): PlaybackVideoGraphWrapper = PlaybackVideoGraphWrapper.Builder(context, videoFrameReleaseControl)
+        .setVideoGraphFactory(SingleInputVideoGraph.Factory(FlushSafeVideoFrameProcessorFactory()))
+        .setEnablePlaylistMode(true)
+        .experimentalSetLateThresholdToDropInputUs(DEFAULT_LATE_THRESHOLD_TO_DROP_DECODER_INPUT_US)
+        .setClock(clock)
+        .build()
 
     override fun onOutputFormatChanged(format: Format, mediaFormat: MediaFormat?) {
         val outputFormat = mediaFormat?.let(format::withConfirmedHlgOutput) ?: format
