@@ -162,6 +162,11 @@ class LibraryViewModel(
             combine(allVideos, filterOptions, filteredSearchQuery) { videos, options, rawQuery ->
                 deriveLibraryLists(videos, options, rawQuery)
             }.flowOn(computationDispatcher).collect { derived ->
+                // Removing a folder's last video removes the folder; close it instead of showing it empty.
+                val open = state.value.selectedFolder
+                if (open != null && state.value.folders.any { it.path == open } && derived.folders.none { it.path == open }) {
+                    closeFolder()
+                }
                 state.update {
                     it.copy(
                         localVideos = derived.localVideos,
@@ -213,7 +218,9 @@ class LibraryViewModel(
         val sorted = BrowserPresentationOrdering.sortVideos(matches, options.presentation)
         return DerivedLists(
             localVideos = sorted,
-            sections = BrowserPresentationOrdering.groupVideos(sorted, options.presentation.groupBy),
+            sections = BrowserPresentationOrdering.groupVideos(
+                sorted, options.presentation.groupBy, sort = options.presentation,
+            ),
             totalLocalVideoCount = videos.size,
             folders = folderSummaries,
         )

@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -111,6 +112,8 @@ fun RcNavHost(
     var selectedTab by rememberSaveable { mutableStateOf(RcDestination.LIBRARY) }
     var showPlayer by rememberSaveable { mutableStateOf(false) }
     var returnToPlayerFromSettings by rememberSaveable { mutableStateOf(false) }
+    // Settings opened from the player goes back to the video, and closing that returns to this tab.
+    var tabBeforeSettings by rememberSaveable { mutableStateOf(RcDestination.LIBRARY) }
     var openDiscoverySheet by rememberSaveable { mutableStateOf(false) }
     val saveableStateHolder = rememberSaveableStateHolder()
     // Styles move the navigation around the screen; movable content keeps the open
@@ -206,6 +209,7 @@ fun RcNavHost(
                     returnToPlayerFromSettings = true
                     showPlayer = false
                     onPlayerVisibilityChanged(false)
+                    tabBeforeSettings = selectedTab
                     selectedTab = RcDestination.LAB
                 },
                 onRequestToggleOrientation = onRequestToggleOrientation,
@@ -316,6 +320,7 @@ fun RcNavHost(
                     onBack = if (returnToPlayerFromSettings) {
                         {
                             returnToPlayerFromSettings = false
+                            selectedTab = tabBeforeSettings
                             showPlayer = true
                             onPlayerVisibilityChanged(true)
                         }
@@ -387,7 +392,8 @@ fun RcNavHost(
             }
         }
     } else {
-        Column(canvasModifier) {
+        // The other layouts inset for the keyboard through safeDrawing; this one has to ask for it.
+        Column(canvasModifier.imePadding()) {
             Box(
                 modifier = Modifier
                     .weight(1f)

@@ -139,7 +139,8 @@ object BrowserPresentationOrdering {
         items: List<VideoItem>,
         mode: BrowserGroupMode,
         nowEpochMs: Long = System.currentTimeMillis(),
-    ): List<BrowserSection<VideoItem>> = group(items, mode) { item ->
+        sort: BrowserPresentation = BrowserPresentation(),
+    ): List<BrowserSection<VideoItem>> = group(items, mode, sort) { item ->
         when (mode) {
             BrowserGroupMode.TYPE -> fileType(item.title)
             BrowserGroupMode.FOLDER -> item.folderPath?.trimEnd('/', '\\').orEmpty()
@@ -153,7 +154,8 @@ object BrowserPresentationOrdering {
     fun groupNetworkEntries(
         items: List<NetworkEntry>,
         mode: BrowserGroupMode,
-    ): List<BrowserSection<NetworkEntry>> = group(items, mode) { item ->
+        sort: BrowserPresentation = BrowserPresentation(),
+    ): List<BrowserSection<NetworkEntry>> = group(items, mode, sort) { item ->
         when (mode) {
             BrowserGroupMode.TYPE -> if (item.isDirectory) "Folders" else fileType(item.name)
             BrowserGroupMode.KIND -> if (item.isDirectory) "Folders" else "Videos"
@@ -165,7 +167,7 @@ object BrowserPresentationOrdering {
     fun groupSmbEntries(
         items: List<SmbEntry>,
         mode: BrowserGroupMode,
-    ): List<BrowserSection<SmbEntry>> = group(items, mode) { item ->
+    ): List<BrowserSection<SmbEntry>> = group(items, mode, BrowserPresentation()) { item ->
         when (mode) {
             BrowserGroupMode.TYPE -> if (item.isDirectory) "Folders" else fileType(item.name)
             BrowserGroupMode.KIND -> if (item.isDirectory) "Folders" else "Videos"
@@ -178,6 +180,18 @@ object BrowserPresentationOrdering {
         "Today", "This week", "Earlier", "Date unknown",
         "Under 10 minutes", "10–60 minutes", "Over 1 hour", "Unknown duration",
     )
+
+    private val UNKNOWN_BUCKETS = setOf("Date unknown", "Unknown duration")
+
+    /** Date buckets read newest first and length buckets shortest first, unless the sort runs the other way. */
+    private fun bucketsReversed(mode: BrowserGroupMode, sort: BrowserPresentation): Boolean = when (mode) {
+        BrowserGroupMode.DATE -> sort.sortOrder == BrowserSortOrder.ASCENDING && sort.sortField in setOf(
+            BrowserSortField.DATE_ADDED, BrowserSortField.DATE_MODIFIED, BrowserSortField.LAST_PLAYED,
+        )
+        BrowserGroupMode.DURATION ->
+            sort.sortOrder == BrowserSortOrder.DESCENDING && sort.sortField == BrowserSortField.DURATION
+        else -> false
+    }
 
     fun fileType(name: String): String = name.substringAfterLast('.', "").uppercase()
         .takeIf(String::isNotBlank) ?: "Other"
@@ -237,17 +251,22 @@ object BrowserPresentationOrdering {
     private fun <T> group(
         items: List<T>,
         mode: BrowserGroupMode,
+        sort: BrowserPresentation,
         keyOf: (T) -> String,
     ): List<BrowserSection<T>> {
         if (items.isEmpty()) return emptyList()
         if (mode == BrowserGroupMode.NONE) return listOf(BrowserSection(null, items))
         // Time and length buckets read in their natural order, not alphabetically.
         // Titles outside the list, such as file types, follow the listed ones ("Folders" stays first).
+        val reversed = bucketsReversed(mode, sort)
         val rank = { title: String ->
-            if (mode == BrowserGroupMode.FOLDER) {
-                0
-            } else {
-                BUCKET_ORDER.indexOf(title).takeIf { it >= 0 } ?: BUCKET_ORDER.size
+            val listed = BUCKET_ORDER.indexOf(title)
+            when {
+                mode == BrowserGroupMode.FOLDER -> 0
+                listed < 0 -> BUCKET_ORDER.size
+                !reversed || title in UNKNOWN_BUCKETS -> listed
+                title == "Folders" -> -BUCKET_ORDER.size
+                else -> -listed
             }
         }
         val grouped = items.groupBy(keyOf)

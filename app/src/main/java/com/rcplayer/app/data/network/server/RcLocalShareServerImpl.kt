@@ -1,6 +1,11 @@
 package com.rcplayer.app.data.network.server
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.Uri
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
@@ -59,6 +64,7 @@ class RcLocalShareServerImpl(
     override val stateFlow = state.asStateFlow()
     private var session: Session? = null
     private var unregister: (() -> Unit)? = null
+    private var unwatchNetwork: (() -> Unit)? = null
 
     /** Starts a dedicated, non-advertised one-item session for DLNA casting. */
     @Synchronized fun startCast(
@@ -135,12 +141,37 @@ class RcLocalShareServerImpl(
                 isRunning = true, shareUrl = "http://${formatHostForUrl(address)}:${socket.localPort}",
                 deviceName = name, port = socket.localPort, sharedVideoCount = videos.size,
             )
+            followAddress(active, address, videos)
             // URL sharing is already live, so a discovery failure only adds a warning.
             runCatching { advertise(name, socket.localPort) { reason -> discoveryFailed(active, reason) } }
                 .onFailure { discoveryFailed(active, it.message ?: it.javaClass.simpleName) }
         } catch (error: Exception) {
             stop()
             state.value = LocalShareServerState(errorMessage = error.message ?: "Could not start sharing")
+        }
+    }
+
+    /** The listener is bound to one address, so a move to another network needs a new one. */
+    private fun followAddress(owner: Session, bound: InetAddress, videos: List<VideoItem>) {
+        if (bindAddressOverride != null) return
+        val manager = app?.getSystemService(ConnectivityManager::class.java) ?: return
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                synchronized(this@RcLocalShareServerImpl) {
+                    val now = lanAddress()
+                    if (session !== owner || now == null || now == bound) return
+                    stop()
+                    start { videos }
+                }
+            }
+        }
+        val request = NetworkRequest.Builder()
+            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+            .addTransportType(NetworkCapabilities.TRANSPORT_ETHERNET)
+            .build()
+        runCatching {
+            manager.registerNetworkCallback(request, callback)
+            unwatchNetwork = { manager.unregisterNetworkCallback(callback) }
         }
     }
 
@@ -176,6 +207,8 @@ class RcLocalShareServerImpl(
         session = null
         runCatching { unregister?.invoke() }
         unregister = null
+        runCatching { unwatchNetwork?.invoke() }
+        unwatchNetwork = null
         state.value = LocalShareServerState()
     }
 

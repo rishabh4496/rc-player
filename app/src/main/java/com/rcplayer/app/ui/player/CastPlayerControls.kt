@@ -53,28 +53,19 @@ internal fun CastAction(enabled: Boolean = true, onClick: () -> Unit) {
     }
 }
 
-internal fun shouldShowCastErrorBanner(
-    isCasting: Boolean,
-    errorMessage: String?,
-    dismissedError: String?,
-): Boolean = !isCasting && !errorMessage.isNullOrBlank() && errorMessage != dismissedError
-
 @Composable
 internal fun CastControlBar(
     state: DlnaCastState,
     onTogglePlayback: () -> Unit,
     onSeek: (Long) -> Unit,
     onStop: () -> Unit,
+    onDismissError: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var dismissedError by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(state.isCasting, state.isConnecting, state.errorMessage) {
-        if (state.isCasting || state.isConnecting || state.errorMessage == null) dismissedError = null
-    }
     val palette = RcTheme.palette
     if (!state.isCasting) {
         val error = state.errorMessage
-        if (!shouldShowCastErrorBanner(state.isCasting, error, dismissedError)) return
+        if (error.isNullOrBlank()) return
         Row(
             modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp)
                 .rcOverlaySurface(RcTheme.style.cardShape).padding(horizontal = 12.dp, vertical = 4.dp),
@@ -82,7 +73,7 @@ internal fun CastControlBar(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
-                error.orEmpty(),
+                error,
                 color = palette.error,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Medium,
@@ -90,7 +81,7 @@ internal fun CastControlBar(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            IconButton(onClick = { dismissedError = error }, modifier = Modifier.size(48.dp)) {
+            IconButton(onClick = onDismissError, modifier = Modifier.size(48.dp)) {
                 Icon(Icons.Default.Close, contentDescription = "Dismiss cast error", tint = palette.textPrimary)
             }
         }

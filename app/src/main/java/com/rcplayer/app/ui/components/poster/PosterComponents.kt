@@ -325,7 +325,7 @@ fun PosterCard(
                 }
             }
 
-            if (posterLayout == PosterLayout.OVERLAY) {
+            if (posterLayout == PosterLayout.OVERLAY && !tiny) {
                 PosterCaption(
                     title,
                     subtitle,
@@ -334,7 +334,7 @@ fun PosterCard(
                     details = details,
                     overImage = true,
                     modifier = Modifier.align(Alignment.BottomStart)
-                        .padding(end = if (!tiny && (onRemoveFromLibrary != null || onDetails != null)) 56.dp else 0.dp),
+                        .padding(end = if (onRemoveFromLibrary != null || onDetails != null) 56.dp else 0.dp),
                 )
             }
 
@@ -359,7 +359,8 @@ fun PosterCard(
             }
         }
 
-        if (posterLayout != PosterLayout.OVERLAY) {
+        // A small tile has no room for text over the picture, so it goes underneath.
+        if (posterLayout != PosterLayout.OVERLAY || narrowTile) {
             PosterCaption(title, subtitle, subtitleIsMetadata, details)
         }
     }
@@ -425,6 +426,7 @@ fun PosterVideoThumbnail(
     thumbnailBytes: ByteArray? = null,
     contentDescription: String? = null,
     modifier: Modifier = Modifier,
+    placeholderIcon: Boolean = true,
 ) {
     val palette = RcTheme.palette
     val context = LocalContext.current
@@ -438,7 +440,7 @@ fun PosterVideoThumbnail(
             ),
         contentAlignment = Alignment.Center,
     ) {
-        CinemaPosterPlaceholder(sourceType = sourceType)
+        if (placeholderIcon) CinemaPosterPlaceholder(sourceType = sourceType)
 
         if (thumbnailBytes != null && thumbnailBytes.isNotEmpty()) {
             val bitmap by produceState<ImageBitmap?>(null, thumbnailBytes) {

@@ -60,6 +60,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -94,7 +95,13 @@ fun RcBottomNavBar(
     val s = RcTheme.style
     val items: @Composable RowScope.() -> Unit = {
         RcDestination.entries.forEach { item ->
-            RcNavItem(item, selected == item, onSelect, if (s.nav == RcNavStyle.FLOATING_CAPSULE) Modifier else Modifier.weight(1f))
+            val width = when {
+                s.nav != RcNavStyle.FLOATING_CAPSULE -> Modifier.weight(1f)
+                // The labelled capsule is measured last, so it shrinks before a neighbour is pushed off screen.
+                selected == item -> Modifier.weight(1f, fill = false)
+                else -> Modifier
+            }
+            RcNavItem(item, selected == item, onSelect, width)
         }
     }
     @Composable
@@ -245,13 +252,22 @@ private fun NavIcon(item: RcDestination, selected: Boolean, tint: Color, size: D
     )
 }
 
+/**
+ * Text size for fixed-size chrome such as tab labels and player badges. It follows the system font
+ * size up to [maxScale]; beyond that these labels truncate or cover the controls around them.
+ */
+@Composable
+fun chromeSp(size: Float, maxScale: Float = 1.3f): TextUnit =
+    with(LocalDensity.current) { (size * minOf(fontScale, maxScale)).dp.toSp() }
+
 @Composable
 private fun NavLabel(text: String, color: Color, selected: Boolean, size: TextUnit = 11.sp) {
     Text(
         text = text,
         color = color,
         style = MaterialTheme.typography.labelSmall,
-        fontSize = size,
+        fontSize = chromeSp(size.value),
+        lineHeight = chromeSp(size.value * 1.45f),
         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,

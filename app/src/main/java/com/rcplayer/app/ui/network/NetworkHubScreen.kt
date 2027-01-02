@@ -176,6 +176,7 @@ fun NetworkHubScreen(
     var showDiscoverySheet by rememberSaveable { mutableStateOf(false) }
     var isPullRefreshing by remember { mutableStateOf(false) }
     var searching by rememberSaveable { mutableStateOf(state.searchQuery.isNotEmpty()) }
+    var focusSearch by remember { mutableStateOf(false) }
     var loginOnly by rememberSaveable { mutableStateOf(false) }
     val searchExpanded = active != null && (searching || state.searchQuery.isNotEmpty())
 
@@ -329,6 +330,7 @@ fun NetworkHubScreen(
                         viewModel.updateSearchQuery("")
                     } else {
                         searching = true
+                        focusSearch = true
                     }
                 },
                 onToggleFavoriteHost = onToggleFavoriteHost,
@@ -354,6 +356,8 @@ fun NetworkHubScreen(
                         value = state.searchQuery,
                         hint = "Filter folders & videos",
                         change = viewModel::updateSearchQuery,
+                        takeFocus = focusSearch,
+                        onFocusTaken = { focusSearch = false },
                     )
                 }
             }
@@ -430,8 +434,10 @@ fun NetworkHubScreen(
                                 )
                             }
                         }
-                        val sections = remember(sortedVisible, state.presentation.groupBy) {
-                            BrowserPresentationOrdering.groupNetworkEntries(sortedVisible, state.presentation.groupBy)
+                        val sections = remember(sortedVisible, state.presentation) {
+                            BrowserPresentationOrdering.groupNetworkEntries(
+                                sortedVisible, state.presentation.groupBy, state.presentation,
+                            )
                         }
                         BrowserResults(
                             sections = sections,

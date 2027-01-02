@@ -408,6 +408,22 @@ class NetworkHubViewModelTest {
         assertEquals("Films", pin.fullPath)
     }
 
+    @Test fun aPinOnTheShareItselfFollowsWhenThatShareIsSet() = runBlocking {
+        val open = NetworkHostProfile("pc", "PC", NetworkProtocol.SMB, "pc.local", port = 445)
+        services.saveProfile(open)
+        services.saveFavoriteFolder(
+            FavoriteFolderBookmark(
+                id = "pc:Media", hostId = "pc", hostDisplayName = "PC", folderName = "Media", fullPath = "Media",
+            ),
+        )
+
+        vm.saveAndConnectProfile(open.copy(shareName = "Media"))
+
+        val pin = services.favoriteFoldersFlow.value.single()
+        assertEquals("pc:", pin.id)
+        assertEquals("", pin.fullPath)
+    }
+
     @Test fun toggleFavoriteHostPersistsAndUpdatesOpenTabsImmediately() = runBlocking {
         services.saveProfile(profile)
         services.put("nas", "", listOf(folder))

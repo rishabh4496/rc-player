@@ -16,6 +16,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -40,11 +41,11 @@ private fun licenceDocuments(assets: AssetManager): List<Pair<String, String>> =
 
 /** "Open source licences" entry in Settings, with a reader for the bundled texts. */
 @Composable
-internal fun LicencesCard() {
+internal fun LicencesCard(openState: MutableState<Boolean>, documentState: MutableState<String?>) {
     val p = RcTheme.palette
     val assets = LocalContext.current.assets
-    var open by rememberSaveable { mutableStateOf(false) }
-    var document by rememberSaveable { mutableStateOf<String?>(null) }
+    var open by openState
+    var document by documentState
 
     Column(
         Modifier

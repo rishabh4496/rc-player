@@ -56,7 +56,9 @@ class PlayerKeyboardTest {
         val speeds = PlayerViewModel.speeds
         assertEquals(1.25f, steppedSpeed(speeds, 1f, up = true))
         assertEquals(.75f, steppedSpeed(speeds, 1f, up = false))
-        assertEquals(2f, steppedSpeed(speeds, 2f, up = true))
+        assertEquals(3f, steppedSpeed(speeds, 2f, up = true))
+        assertEquals(4f, steppedSpeed(speeds, 4f, up = true))
+        assertEquals(3f, steppedSpeed(speeds, 4f, up = false))
         assertEquals(.5f, steppedSpeed(speeds, .5f, up = false))
     }
 

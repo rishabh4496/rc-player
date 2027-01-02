@@ -243,6 +243,9 @@ class DlnaCastController(
         publish { idle(errorMessage) }
     }
 
+    /** The banner closes for good; a dismissal held by the screen came back whenever it was redrawn. */
+    fun dismissError() = mutableState.update { it.copy(errorMessage = null) }
+
     @Synchronized fun togglePlayback() {
         val renderer = mutableState.value.renderer ?: return
         val shouldPlay = !mutableState.value.isPlaying

@@ -158,6 +158,36 @@ class BrowserPresentationOrderingTest {
     }
 
     @Test
+    fun dateAndLengthGroupsFollowTheSortDirection() {
+        val now = 10L * 24 * 60 * 60_000L
+        fun video(id: String, addedDaysAgo: Int, minutes: Int) = VideoItem(
+            id = id, title = id, uri = id, sourceType = MediaSourceType.LOCAL,
+            dateAddedEpochMs = if (addedDaysAgo < 0) 0L else now - addedDaysAgo * 24L * 60 * 60_000L,
+            durationMs = minutes * 60_000L,
+        )
+        val items = listOf(video("today", 0, 5), video("old", 9, 90), video("undated", -1, 0))
+        fun titles(mode: BrowserGroupMode, field: BrowserSortField, order: BrowserSortOrder) =
+            BrowserPresentationOrdering.groupVideos(items, mode, now, BrowserPresentation(field, order)).map { it.title }
+
+        assertEquals(
+            listOf("Today", "Earlier", "Date unknown"),
+            titles(BrowserGroupMode.DATE, BrowserSortField.DATE_ADDED, BrowserSortOrder.DESCENDING),
+        )
+        assertEquals(
+            listOf("Earlier", "Today", "Date unknown"),
+            titles(BrowserGroupMode.DATE, BrowserSortField.DATE_ADDED, BrowserSortOrder.ASCENDING),
+        )
+        assertEquals(
+            listOf("Over 1 hour", "Under 10 minutes", "Unknown duration"),
+            titles(BrowserGroupMode.DURATION, BrowserSortField.DURATION, BrowserSortOrder.DESCENDING),
+        )
+        assertEquals(
+            listOf("Today", "Earlier", "Date unknown"),
+            titles(BrowserGroupMode.DATE, BrowserSortField.NAME, BrowserSortOrder.ASCENDING),
+        )
+    }
+
+    @Test
     fun foldersGroupAheadOfVideosAndFileTypes() {
         val folder = NetworkEntry(id = "d", name = "Season", fullPath = "/Season", isDirectory = true)
         val video = NetworkEntry(id = "v", name = "clip.avi", fullPath = "/clip.avi", isDirectory = false)

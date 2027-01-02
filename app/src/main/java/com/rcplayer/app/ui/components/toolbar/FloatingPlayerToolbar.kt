@@ -8,6 +8,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.TextAutoSize
+import androidx.compose.material3.LocalTextStyle
+import androidx.compose.ui.platform.LocalDensity
+import com.rcplayer.app.ui.components.chromeSp
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.shape.CircleShape
 import com.rcplayer.app.ui.components.rcOverlaySurface
@@ -135,19 +141,29 @@ fun FloatingPlayerToolbar(
                                     scaleY = scale
                                 }
                                 .then(press)
-                                .padding(horizontal = 4.dp, vertical = 4.dp),
+                                .padding(horizontal = 1.dp, vertical = 4.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.Center,
                         ) {
                             // The text below names the tool; a description here would be read twice.
                             Icon(tool.icon, contentDescription = null, modifier = Modifier.size(19.dp), tint = color)
-                            Text(
+                            // Six tools share a phone's width, so a long label steps down instead of truncating.
+                            BasicText(
                                 tool.label,
-                                color = color,
-                                fontSize = 11.sp,
-                                fontWeight = if (tool.selected) FontWeight.SemiBold else FontWeight.Medium,
+                                style = LocalTextStyle.current.copy(
+                                    color = color,
+                                    fontWeight = if (tool.selected) FontWeight.SemiBold else FontWeight.Medium,
+                                    textAlign = TextAlign.Center,
+                                    lineHeight = chromeSp(14f),
+                                ),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
+                                autoSize = TextAutoSize.StepBased(
+                                    // The floor ignores the font scale, or "Compare" could not shrink to fit.
+                                    minFontSize = with(LocalDensity.current) { 8.dp.toSp() },
+                                    maxFontSize = chromeSp(11f),
+                                    stepSize = 0.5.sp,
+                                ),
                             )
                             Spacer(Modifier.height(2.dp))
                             Box(

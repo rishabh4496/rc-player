@@ -142,14 +142,4 @@ class PlayerScreenPresentationTest {
         assertFalse(canSkipNextOnError(singleRepeatAll))
         assertTrue(canSkipNextOnError(atFirstOff))
     }
-
-    @Test
-    fun castErrorBannerShowsAfterDisconnectUntilDismissed() {
-        assertTrue(shouldShowCastErrorBanner(isCasting = false, errorMessage = "Lost the connection to the TV", dismissedError = null))
-        assertFalse(shouldShowCastErrorBanner(isCasting = false, errorMessage = "Lost the connection to the TV", dismissedError = "Lost the connection to the TV"))
-        assertTrue(shouldShowCastErrorBanner(isCasting = false, errorMessage = "Different error", dismissedError = "Lost the connection to the TV"))
-        assertFalse(shouldShowCastErrorBanner(isCasting = true, errorMessage = "TV seek failed", dismissedError = null))
-        assertFalse(shouldShowCastErrorBanner(isCasting = false, errorMessage = null, dismissedError = null))
-        assertFalse(shouldShowCastErrorBanner(isCasting = false, errorMessage = "   ", dismissedError = null))
-    }
 }
