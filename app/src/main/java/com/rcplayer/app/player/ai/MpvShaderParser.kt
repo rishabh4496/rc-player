@@ -130,6 +130,13 @@ object MpvShaderParser {
         appendLine("precision highp sampler2D;")
         appendLine("in vec2 vTexCoord;")
         appendLine("out vec4 fragColor;")
+        append(textureDeclarations(binds, hook, alias))
+        appendLine(body)
+        appendLine("void main() { fragColor = hook(); }")
+    }
+
+    /** The samplers and mpv texture macros a pass body is written against. */
+    internal fun textureDeclarations(binds: Collection<String>, hook: String, alias: Boolean) = buildString {
         for (name in binds) {
             appendLine("uniform sampler2D u_$name;")
             appendLine("uniform vec2 u_${name}_size;")
@@ -145,8 +152,6 @@ object MpvShaderParser {
                 appendLine("#define HOOKED_$suffix ${hook}_$suffix")
             }
         }
-        appendLine(body)
-        appendLine("void main() { fragColor = hook(); }")
     }
 
     fun computeOutputDimensions(
