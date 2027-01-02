@@ -9,10 +9,8 @@ import coil3.memory.MemoryCache
 import coil3.request.crossfade
 import coil3.video.VideoFrameDecoder
 import com.rcplayer.app.di.AppContainer
-import org.bouncycastle.jce.provider.BouncyCastleProvider
 import okio.Path.Companion.toOkioPath
 import java.io.File
-import java.security.Security
 
 class RcPlayerApplication : Application(), SingletonImageLoader.Factory {
     lateinit var container: AppContainer
@@ -20,7 +18,6 @@ class RcPlayerApplication : Application(), SingletonImageLoader.Factory {
 
     override fun onCreate() {
         super.onCreate()
-        installBouncyCastleProvider()
         container = AppContainer(this)
     }
 
@@ -40,11 +37,4 @@ class RcPlayerApplication : Application(), SingletonImageLoader.Factory {
         .components { add(VideoFrameDecoder.Factory()) }
         .crossfade(true)
         .build()
-
-    private fun installBouncyCastleProvider() {
-        runCatching {
-            Security.removeProvider(BouncyCastleProvider.PROVIDER_NAME)
-            Security.insertProviderAt(BouncyCastleProvider(), 1)
-        }
-    }
 }

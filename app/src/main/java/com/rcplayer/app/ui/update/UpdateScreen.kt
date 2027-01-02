@@ -253,14 +253,20 @@ private fun VersionCard(notes: ReleaseNotes, installed: AppVersion, open: Boolea
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text("Version ${notes.version}", color = p.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-            when {
-                notes.version > installed -> Text("NEW", color = p.accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                notes.version == installed ->
-                    Text("INSTALLED", color = p.success, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            // The date sits under the version so neither is squeezed off the row at large font sizes.
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Version ${notes.version}", Modifier.weight(1f, fill = false), color = p.textPrimary,
+                        fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    when {
+                        notes.version > installed ->
+                            Text("NEW", color = p.accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        notes.version == installed ->
+                            Text("INSTALLED", color = p.success, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+                Text(notes.date, color = p.textMuted, fontSize = 12.sp)
             }
-            Spacer(Modifier.weight(1f))
-            Text(notes.date, color = p.textMuted, fontSize = 12.sp)
             Icon(
                 if (open) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
                 contentDescription = null,

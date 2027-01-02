@@ -76,6 +76,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -149,6 +150,14 @@ fun SettingsPictureLabScreen(
         expandedFamilyKeys = next.joinToString("|")
     }
 
+    // Rotating swaps the one and two column layouts, which rebuilds every card. What the person has
+    // open is held here, above that switch, so it stays open.
+    val showStylePicker = rememberSaveable { mutableStateOf(false) }
+    val deviceDetailsOpen = rememberSaveable { mutableStateOf(false) }
+    val licencesOpen = rememberSaveable { mutableStateOf(false) }
+    val licenceDocument = rememberSaveable { mutableStateOf<String?>(null) }
+    val modelPendingDelete = rememberSaveable { mutableStateOf<String?>(null) }
+
     // Opened from the player, Back returns to the video instead of leaving the app.
     BackHandler(enabled = onBack != null) { onBack?.invoke() }
 
@@ -201,7 +210,7 @@ fun SettingsPictureLabScreen(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         item(key = "section_appearance_studio") {
-                            StyleAndThemeStudio(state, viewModel)
+                            StyleAndThemeStudio(state, viewModel, showStylePicker)
                         }
                         item(key = "section_gestures_card") {
                             GestureModeSettingsCard(state.settings, viewModel)
@@ -210,10 +219,10 @@ fun SettingsPictureLabScreen(
                             PlaybackAndNetworkCard(state, viewModel, onManageSmbShares)
                         }
                         item(key = "section_device_adaptation") {
-                            DeviceAdaptationCard()
+                            DeviceAdaptationCard(deviceDetailsOpen)
                         }
                         item(key = "section_tmdb_credits") { TmdbCreditsCard() }
-                        item(key = "section_licences") { LicencesCard() }
+                        item(key = "section_licences") { LicencesCard(licencesOpen, licenceDocument) }
                     }
                     LazyColumn(
                         modifier = Modifier
@@ -230,6 +239,7 @@ fun SettingsPictureLabScreen(
                             modelGroups = modelGroups,
                             expandedFamilies = expandedFamilies,
                             onToggleFamily = toggleFamily,
+                            pendingDelete = modelPendingDelete,
                         )
                     }
                 }
@@ -256,14 +266,15 @@ fun SettingsPictureLabScreen(
                                 modelGroups = modelGroups,
                                 expandedFamilies = expandedFamilies,
                                 onToggleFamily = toggleFamily,
+                                pendingDelete = modelPendingDelete,
                             )
 
                             SettingsTab.APPEARANCE -> {
                                 item(key = "tab_appearance_studio") {
-                                    StyleAndThemeStudio(state, viewModel)
+                                    StyleAndThemeStudio(state, viewModel, showStylePicker)
                                 }
                                 item(key = "tab_device_adaptation") {
-                                    DeviceAdaptationCard()
+                                    DeviceAdaptationCard(deviceDetailsOpen)
                                 }
                             }
 
@@ -275,7 +286,7 @@ fun SettingsPictureLabScreen(
                                     PlaybackAndNetworkCard(state, viewModel, onManageSmbShares)
                                 }
                                 item(key = "tab_tmdb_credits") { TmdbCreditsCard() }
-                                item(key = "tab_licences") { LicencesCard() }
+                                item(key = "tab_licences") { LicencesCard(licencesOpen, licenceDocument) }
                             }
                         }
                     }
@@ -293,6 +304,7 @@ private fun LazyListScope.pictureAndAiItems(
     modelGroups: List<AiModelFamilyGroup>,
     expandedFamilies: Set<String>,
     onToggleFamily: (String) -> Unit,
+    pendingDelete: MutableState<String?>,
 ) {
     val settings = state.settings
     val ai = state.aiState
@@ -341,6 +353,7 @@ private fun LazyListScope.pictureAndAiItems(
                     onDownload = { vm.downloadAiModel(status.spec.id) },
                     onCancel = { vm.cancelAiDownload(status.spec.id) },
                     onDelete = { vm.deleteAiModel(status.spec.id) },
+                    pendingDelete = pendingDelete,
                 )
             }
         }
@@ -895,12 +908,16 @@ internal fun themeSwatchColors(
 }
 
 @Composable
-private fun StyleAndThemeStudio(state: SettingsLabUiState, vm: PictureLabViewModel) {
+private fun StyleAndThemeStudio(
+    state: SettingsLabUiState,
+    vm: PictureLabViewModel,
+    stylePickerOpen: MutableState<Boolean>,
+) {
     val p = RcTheme.palette
     val s = RcTheme.style
     val settings = state.settings
     val dynamicPalette = rememberThemePalette(RcThemeId.MATERIAL_YOU)
-    var showStylePicker by rememberSaveable { mutableStateOf(false) }
+    var showStylePicker by stylePickerOpen
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Column(
@@ -1279,10 +1296,10 @@ private fun PlaybackAndNetworkCard(
 }
 
 @Composable
-private fun DeviceAdaptationCard() {
+private fun DeviceAdaptationCard(detailsOpen: MutableState<Boolean>) {
     val p = RcTheme.palette
     val layout = rememberDeviceLayoutProfile()
-    var expanded by rememberSaveable { mutableStateOf(false) }
+    var expanded by detailsOpen
 
     SettingsSurfaceCard {
         Row(
@@ -1509,6 +1526,7 @@ private fun AiModelRow(
     onDownload: () -> Unit,
     onCancel: () -> Unit,
     onDelete: () -> Unit,
+    pendingDelete: MutableState<String?>,
 ) {
     val p = RcTheme.palette
     val s = RcTheme.style
@@ -1519,19 +1537,19 @@ private fun AiModelRow(
     } else {
         String.format(Locale.ROOT, "%.1f KiB · shader source", spec.sizeBytes / 1024.0)
     }
-    var confirmDelete by remember { mutableStateOf(false) }
-    if (confirmDelete) {
+    var deleting by pendingDelete
+    if (deleting == spec.id) {
         AlertDialog(
-            onDismissRequest = { confirmDelete = false },
+            onDismissRequest = { deleting = null },
             title = { Text("Delete ${spec.displayName}?") },
             text = { Text("The downloaded model is removed from this device. You can download it again later.") },
             confirmButton = {
                 TextButton(onClick = {
-                    confirmDelete = false
+                    deleting = null
                     onDelete()
                 }) { Text("Delete", color = p.warning) }
             },
-            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } },
+            dismissButton = { TextButton(onClick = { deleting = null }) { Text("Cancel") } },
         )
     }
     val rowModifier = Modifier
@@ -1600,7 +1618,7 @@ private fun AiModelRow(
                 AiModelInstallState.INSTALLED -> {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Tag(aiModelRowStatusTag(isSelected), if (isSelected) p.accent else p.textMuted)
-                        IconButton(onClick = { confirmDelete = true }, modifier = Modifier.size(48.dp)) {
+                        IconButton(onClick = { deleting = spec.id }, modifier = Modifier.size(48.dp)) {
                             Icon(Icons.Default.Delete, contentDescription = "Delete ${spec.displayName}", tint = p.textMuted, modifier = Modifier.size(20.dp))
                         }
                     }

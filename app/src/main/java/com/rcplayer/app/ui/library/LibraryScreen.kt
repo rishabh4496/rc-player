@@ -81,6 +81,9 @@ import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import com.rcplayer.app.ui.components.chromeSp
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.platform.LocalLifecycleOwner
@@ -244,6 +247,8 @@ fun HomeLibraryScreen(
     val haptics = LocalHapticFeedback.current
     val pullToRefreshState = rememberPullToRefreshState()
     var searching by rememberSaveable { mutableStateOf(state.searchQuery.isNotEmpty()) }
+    // Only a tap on the search button asks for the keyboard, not returning to an open search.
+    var focusSearch by remember { mutableStateOf(false) }
     // Back closes search or the open folder; without these it leaves the app.
     BackHandler(enabled = state.folderViewEnabled && state.selectedFolder != null && !searching) {
         viewModel.closeFolder()
@@ -350,7 +355,8 @@ fun HomeLibraryScreen(
                     },
                     content = {
                         if (searching) {
-                            MediaFilter(state.searchQuery, "Search videos & titles", viewModel::onSearchQueryChange)
+                            MediaFilter(state.searchQuery, "Search videos & titles", viewModel::onSearchQueryChange,
+                                takeFocus = focusSearch, onFocusTaken = { focusSearch = false })
                         } else {
                             QuickSourcesStrip(
                                 modifier = Modifier.rcEnter(entrance, 0),
@@ -368,6 +374,7 @@ fun HomeLibraryScreen(
                     IconButton(
                         onClick = {
                             searching = !searching
+                            focusSearch = searching
                             if (!searching) viewModel.onSearchQueryChange("")
                         },
                         modifier = Modifier.size(48.dp),
@@ -594,12 +601,25 @@ fun HomeLibraryScreen(
 }
 
 @Composable
-internal fun MediaFilter(value: String, hint: String, change: (String) -> Unit) {
+internal fun MediaFilter(
+    value: String,
+    hint: String,
+    change: (String) -> Unit,
+    takeFocus: Boolean = false,
+    onFocusTaken: () -> Unit = {},
+) {
     val p = RcTheme.palette
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(takeFocus) {
+        if (takeFocus) {
+            focus.requestFocus()
+            onFocusTaken()
+        }
+    }
     OutlinedTextField(
         value = value,
         onValueChange = change,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().focusRequester(focus),
         singleLine = true,
         placeholder = { Text(hint, color = p.textMuted, fontSize = 13.sp) },
         leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = p.textMuted) },
@@ -761,9 +781,11 @@ private fun ContinueWatchingHero(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        // A phone has no room for the pill beside the title; the whole card and its play arrow resume.
+        val narrow = LocalConfiguration.current.screenWidthDp < 400
         Box(
             modifier = Modifier
-                .size(width = 112.dp, height = 63.dp)
+                .size(width = if (narrow) 96.dp else 112.dp, height = if (narrow) 54.dp else 63.dp)
                 .clip(RcTheme.style.innerShape),
         ) {
             PosterVideoThumbnail(
@@ -772,6 +794,8 @@ private fun ContinueWatchingHero(
                 thumbnailBytes = thumbnailBytes,
                 contentDescription = video.title,
                 modifier = Modifier.fillMaxSize(),
+                // The play arrow sits where the source icon would be.
+                placeholderIcon = false,
             )
             Box(
                 Modifier.fillMaxSize().background(
@@ -786,7 +810,8 @@ private fun ContinueWatchingHero(
             )
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            Text("CONTINUE WATCHING", color = p.accent, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.7.sp)
+            Text("CONTINUE WATCHING", color = p.accent, fontSize = chromeSp(10f), fontWeight = FontWeight.Bold,
+                letterSpacing = 0.7.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
                 video.title,
                 color = p.textPrimary,
@@ -801,6 +826,7 @@ private fun ContinueWatchingHero(
                 fontSize = 11.sp,
                 style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
             LinearProgressIndicator(
                 progress = { progress },
@@ -809,7 +835,7 @@ private fun ContinueWatchingHero(
                 trackColor = p.border.copy(alpha = 0.55f),
             )
         }
-        Text(
+        if (!narrow) Text(
             "Resume",
             modifier = Modifier
                 .rcSurface(RcTheme.style.buttonShape, highlighted = true)

@@ -103,6 +103,8 @@ class DlnaCastControllerTest {
 
         awaitTrue("the error") { state.errorMessage != null }
         assertFalse(state.isCasting)
+        controller.dismissError()
+        assertNull(state.errorMessage)
     }
 
     @Test fun aTvThatStopsAnsweringEndsTheCast() {

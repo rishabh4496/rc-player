@@ -37,6 +37,7 @@ import androidx.compose.foundation.shape.CircleShape
 import com.rcplayer.app.core.contracts.RcPalette
 import com.rcplayer.app.core.contracts.RcSurfaceKind
 import com.rcplayer.app.ui.components.rcSoftShadow
+import com.rcplayer.app.ui.components.chromeSp
 import com.rcplayer.app.ui.components.rcSurface
 import com.rcplayer.app.ui.components.rcOverlaySurface
 import com.rcplayer.app.ui.components.rcBackdrop
@@ -244,9 +245,14 @@ fun PlayerScreen(
         viewModel.sessionBrightness.value?.let(::applyBrightness)
         onDispose { applyBrightness(android.view.WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE) }
     }
+    // Held here because rotating moves the panel to another layout, which would drop what was typed.
+    var subtitleQuery by rememberSaveable(state.playback.currentItem?.id) {
+        mutableStateOf(state.playback.currentItem?.title.orEmpty())
+    }
     val panel: @Composable (Picker, Modifier) -> Unit = { selected, panelModifier ->
         LivePanel(selected, state, viewModel, onOpenSettingsLab, onPickExternalSubtitle, onPickLocalSubtitleFolder,
-            showPicker, closePicker, panelModifier, state.gesturesEnabled, viewModel::toggleGesturesEnabled)
+            showPicker, closePicker, panelModifier, state.gesturesEnabled, viewModel::toggleGesturesEnabled,
+            subtitleQuery, { subtitleQuery = it })
     }
     BackHandler(enabled = !inPip && (picker != null || perksOpen || state.isQueueDrawerOpen || state.isControlsLocked)) {
         when {
@@ -351,6 +357,7 @@ fun PlayerScreen(
             dialogOpen = showCastPicker)
     } else {
         val sideBySide = layout.useSideBySidePlayerInPortrait
+        val controlsBelow = sideBySide || LocalConfiguration.current.screenWidthDp < MIN_OVERLAY_CONTROLS_WIDTH_DP
         // Unfolded foldables split down the middle so the video does not run across the hinge.
         val videoPane = if (layout.formFactor == DeviceFormFactor.FOLDABLE_UNFOLDED) 0.5f else 0.62f
         val selected = picker
@@ -362,7 +369,7 @@ fun PlayerScreen(
             if (selected != null) SideEffect { lastPanel = selected }
             Box(pane) {
                 if (selected == null) {
-                    Column(Modifier.fillMaxSize().padding(top = 10.dp)) {
+                    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = 10.dp)) {
                         if (!sideBySide) controls()
                         Row(
                             Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 8.dp),
@@ -437,7 +444,8 @@ fun PlayerScreen(
                 CastAction(unlocked) { showCastPicker = true; viewModel.scanCastDevices() }
                 Action(Icons.Default.Fullscreen, "Landscape", onRequestToggleOrientation, unlocked)
             }
-            if (unlocked) CastControlBar(castState, viewModel::toggleCastPlayback, viewModel::seekCastTo, viewModel::stopCasting)
+            if (unlocked) CastControlBar(castState, viewModel::toggleCastPlayback, viewModel::seekCastTo, viewModel::stopCasting,
+                viewModel::dismissCastError)
             val padding = layout.contentHorizontalPadding
             Row(Modifier.fillMaxWidth().weight(1f).padding(horizontal = if (sideBySide) padding else 0.dp),
                 horizontalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -446,7 +454,7 @@ fun PlayerScreen(
                     var portraitComparisonHeightPx by remember { mutableIntStateOf(0) }
                     var portraitVideoHeightPx by remember { mutableIntStateOf(0) }
                     var portraitStatusHeightPx by remember { mutableIntStateOf(0) }
-                    val portraitOverlayAllowed = !sideBySide && selected == null &&
+                    val portraitOverlayAllowed = !controlsBelow && selected == null &&
                         !perksOpen && state.playback.errorMessage == null && !state.isControlsLocked
                     val portraitOverlayControlsVisible = portraitOverlayAllowed &&
                         (portraitControlsVisible || state.seekView)
@@ -471,8 +479,9 @@ fun PlayerScreen(
                         label = "portrait subtitle clearance",
                     )
                     // The comparison dividers stay between the status row and the controls or strip over the video.
+                    // The badges would sit on top of the error message in a short video box.
                     val portraitStatusVisible = portraitControlsVisible && !state.seekView && selected == null &&
-                        !perksOpen && !state.isControlsLocked
+                        !perksOpen && !state.isControlsLocked && state.playback.errorMessage == null
                     val portraitCompareTopDp = with(densityObj) {
                         if (portraitStatusVisible && portraitStatusHeightPx > 0) portraitStatusHeightPx.toDp() else 0.dp
                     }
@@ -499,7 +508,7 @@ fun PlayerScreen(
                             controlsBottomInsetPx = animatedPortraitSubtitleInsetPx,
                             comparisonTopInset = portraitCompareTopDp,
                             comparisonBottomInset = portraitCompareBottomDp,
-                            showBuffering = sideBySide || !portraitControlsVisible || selected != null || perksOpen ||
+                            showBuffering = controlsBelow || !portraitControlsVisible || selected != null || perksOpen ||
                                 state.isControlsLocked,
                             onSingleTap = {
                                 portraitControlInteraction++
@@ -519,7 +528,7 @@ fun PlayerScreen(
                             onPick = showPicker,
                             onHeightChanged = { portraitStatusHeightPx = it },
                         )
-                        if (!sideBySide) {
+                        if (!controlsBelow) {
                             PortraitPlaybackControls(
                                 state = state,
                                 vm = viewModel,
@@ -570,6 +579,18 @@ fun PlayerScreen(
                             controls()
                         }
                     } else {
+                        if (controlsBelow && selected == null) {
+                            PortraitPlaybackControls(
+                                state = state,
+                                vm = viewModel,
+                                exoPlayer = exoPlayer,
+                                allowed = state.playback.errorMessage == null && !state.isControlsLocked,
+                                open = true,
+                                pick = showPicker,
+                                scrim = false,
+                                modifier = Modifier.padding(horizontal = padding),
+                            )
+                        }
                         upNext(Modifier.fillMaxWidth().weight(1f).padding(horizontal = padding))
                     }
                 }
@@ -1526,9 +1547,11 @@ private fun Landscape(
                             playback.aiErrorMessage != null -> p.error
                             else -> p.accent
                         }
-                        Pill(playback.aiStatusBadge, tone = aiTone, onClick = { pick(Picker.AI) })
+                        Pill(playback.aiStatusBadge, tone = aiTone, onClick = { pick(Picker.AI) },
+                            modifier = Modifier.widthIn(max = HEADER_BADGE_MAX_WIDTH))
                     } else if (playback.hdrUiState.statusBadge != "SDR VIDEO") {
-                        Pill(playback.hdrUiState.statusBadge, onClick = { pick(Picker.HDR) })
+                        Pill(playback.hdrUiState.statusBadge, onClick = { pick(Picker.HDR) },
+                            modifier = Modifier.widthIn(max = HEADER_BADGE_MAX_WIDTH))
                     }
                     Row(
                         Modifier.rcOverlaySurface(RoundedCornerShape(24.dp), backing = 0.62f)
@@ -1542,7 +1565,7 @@ private fun Landscape(
                     }
                 }
                 Box(Modifier.faded({ chrome.value }, chromeShown)) {
-                    CastControlBar(castState, vm::toggleCastPlayback, vm::seekCastTo, vm::stopCasting)
+                    CastControlBar(castState, vm::toggleCastPlayback, vm::seekCastTo, vm::stopCasting, vm::dismissCastError)
                 }
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     if (playback.errorMessage == null) Transport(state, vm, chrome, chromeShown, playFocusRequester)
@@ -1559,6 +1582,7 @@ private fun Landscape(
                 onTogglePlayback = vm::toggleCastPlayback,
                 onSeek = vm::seekCastTo,
                 onStop = vm::stopCasting,
+                onDismissError = vm::dismissCastError,
                 modifier = Modifier.align(Alignment.TopCenter)
                     .safeDrawingPadding()
                     .padding(horizontal = 16.dp, vertical = 10.dp),
@@ -1788,11 +1812,17 @@ internal fun Title(playback: PlaybackState, modifier: Modifier, wide: Boolean = 
     }
 }
 
+private val HEADER_BADGE_MAX_WIDTH = 220.dp
+
+/** Below this width the 16:9 picture is shorter than the controls, so they go under it. */
+private const val MIN_OVERLAY_CONTROLS_WIDTH_DP = 352
+
 @Composable
 internal fun Pill(
     label: String,
     tone: Color = RcTheme.palette.accent,
     onClick: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
 ) {
     val p = RcTheme.palette
     val shape = RcTheme.style.corner(10.dp)
@@ -1805,7 +1835,9 @@ internal fun Pill(
                 .border(0.75.dp, tone.copy(alpha = 0.35f), shape)
                 .padding(horizontal = 9.dp, vertical = 5.dp),
             tone,
-            fontSize = 11.sp,
+            fontSize = chromeSp(11f),
+            // The theme's line height would still follow the full font scale and grow the badge.
+            lineHeight = chromeSp(15f),
             fontWeight = FontWeight.Bold,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -1813,9 +1845,9 @@ internal fun Pill(
     }
     if (onClick != null) {
         // The badge is only about 26dp tall; the tappable row keeps the 48dp touch target.
-        Box(Modifier.heightIn(min = 48.dp).clickable(onClick = onClick), contentAlignment = Alignment.Center) { badge() }
+        Box(modifier.heightIn(min = 48.dp).clickable(onClick = onClick), contentAlignment = Alignment.Center) { badge() }
     } else {
-        badge()
+        Box(modifier) { badge() }
     }
 }
 
@@ -2306,11 +2338,12 @@ private fun LivePanel(
     modifier: Modifier,
     gesturesEnabled: Boolean,
     onToggleGestures: () -> Unit,
+    subtitleQuery: String,
+    onSubtitleQueryChange: (String) -> Unit,
 ) {
     val playback = state.playback
     val p = RcTheme.palette
     val casting = vm.castState.collectAsStateWithLifecycle().value.isCasting
-    var subtitleQuery by remember(playback.currentItem?.id) { mutableStateOf(playback.currentItem?.title.orEmpty()) }
     PanelFrame(picker.title, close, modifier) {
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -2346,7 +2379,7 @@ private fun LivePanel(
                         if (casting) {
                             CastUnavailableNote("Speed can't be changed while casting.")
                         } else {
-                            listOf(.5f, .75f, 1f, 1.25f, 1.5f, 2f, 3f, 4f).forEach { speed ->
+                            PlayerViewModel.speeds.forEach { speed ->
                                 Option("$speed×", playback.speed == speed) { vm.setSpeed(speed) }
                             }
                         }
@@ -2388,9 +2421,14 @@ private fun LivePanel(
                         }
                         if (casting) CastUnavailableNote("A–B loop isn't available while casting.")
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(onClick = vm::setAbLoopStart, enabled = !casting, modifier = Modifier.weight(1f)) { Text("Set A") }
-                            OutlinedButton(onClick = vm::setAbLoopEnd, enabled = !casting, modifier = Modifier.weight(1f)) { Text("Set B") }
-                            OutlinedButton(onClick = vm::clearAbLoop, modifier = Modifier.weight(1f)) { Text("Clear") }
+                            // The default padding leaves no room for the words in a narrow panel.
+                            val tight = PaddingValues(horizontal = 6.dp, vertical = 8.dp)
+                            OutlinedButton(onClick = vm::setAbLoopStart, enabled = !casting, modifier = Modifier.weight(1f),
+                                contentPadding = tight) { Text("Set A", maxLines = 1) }
+                            OutlinedButton(onClick = vm::setAbLoopEnd, enabled = !casting, modifier = Modifier.weight(1f),
+                                contentPadding = tight) { Text("Set B", maxLines = 1) }
+                            OutlinedButton(onClick = vm::clearAbLoop, modifier = Modifier.weight(1f),
+                                contentPadding = tight) { Text("Clear", maxLines = 1) }
                         }
                         StatRow("A / B", "${playback.abLoopStartMs?.let(::shortTimestamp) ?: "—"} / ${playback.abLoopEndMs?.let(::shortTimestamp) ?: "—"}")
                         Text("Sleep timer", Modifier.padding(top = 12.dp), p.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
@@ -2489,7 +2527,9 @@ private fun LivePanel(
                             }
                         }
                     }
-                    Picker.AUDIO -> {
+                    Picker.AUDIO -> if (casting) {
+                        CastUnavailableNote("Audio tracks, equalizer and boost only affect this device, so they can't change the TV.")
+                    } else {
                         if (playback.audioTracks.isEmpty()) Text("No audio tracks", color = p.textMuted)
                         playback.audioTracks.forEach { track ->
                             Option(track.label, track.selected) { vm.selectAudioTrack(track) }
@@ -2617,6 +2657,9 @@ private fun LivePanel(
                     }
                     Picker.SUBS -> {
                         val bitmapTrackSelected = playback.subtitleTracks.any { it.selected && it.isBitmapSubtitle }
+                        if (casting) {
+                            CastUnavailableNote("Subtitles built into the video aren't sent to the TV. A loaded subtitle file is.")
+                        }
                         Option("Off", playback.subtitleTracks.none { it.selected }) { vm.selectSubtitleTrack(null) }
                         playback.subtitleTracks.forEach { track ->
                             Option(track.label, track.selected) { vm.selectSubtitleTrack(track) }
@@ -2733,7 +2776,7 @@ private fun LivePanel(
                         Text("Online subtitle search", Modifier.padding(top = 12.dp), p.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                         OutlinedTextField(
                             value = subtitleQuery,
-                            onValueChange = { subtitleQuery = it },
+                            onValueChange = onSubtitleQueryChange,
                             modifier = Modifier.fillMaxWidth(),
                             singleLine = true,
                             label = { Text("Title") },
@@ -2749,14 +2792,24 @@ private fun LivePanel(
                         state.subtitleSearchError?.let { error ->
                             Text(error, Modifier.padding(top = 6.dp), color = p.error, fontSize = 11.sp)
                         }
+                        if (state.subtitleSearchEmpty) {
+                            Text("No subtitles found for this title.", Modifier.padding(top = 6.dp), color = p.textMuted,
+                                fontSize = 11.sp)
+                        }
                         state.onlineSubtitles.forEach { candidate ->
                             TextButton(
                                 onClick = { vm.applyOnlineSubtitle(candidate) },
+                                enabled = state.downloadingSubtitleId == null,
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Column(Modifier.fillMaxWidth()) {
                                     Text(candidate.title, color = p.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text("${candidate.language} · ${candidate.format.uppercase(Locale.ROOT)} · ${candidate.sourceName}", color = p.textMuted, fontSize = 11.sp)
+                                    Text(
+                                        if (state.downloadingSubtitleId == candidate.id) "Downloading…"
+                                        else "${candidate.language} · ${candidate.format.uppercase(Locale.ROOT)} · ${candidate.sourceName}",
+                                        color = p.textMuted,
+                                        fontSize = 11.sp,
+                                    )
                                 }
                             }
                         }

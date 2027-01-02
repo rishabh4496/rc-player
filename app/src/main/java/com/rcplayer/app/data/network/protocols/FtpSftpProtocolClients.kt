@@ -12,9 +12,11 @@ import com.rcplayer.app.core.model.isSubtitleFile
 import org.apache.commons.net.ftp.FTP
 import org.apache.commons.net.ftp.FTPClient
 import org.apache.commons.net.ftp.FTPSClient
+import org.bouncycastle.jce.provider.BouncyCastleProvider
 import java.io.Closeable
 import java.io.IOException
 import java.security.MessageDigest
+import java.security.Security
 import java.util.Base64
 
 class FtpProtocolClient {
@@ -109,7 +111,20 @@ internal class FtpConnection : Closeable {
 // JSch treats these characters as globs even for a single file.
 internal fun sftpLiteral(path: String) = path.replace("\\", "\\\\").replace("*", "\\*").replace("?", "\\?")
 
+// SSH uses the full BouncyCastle in place of Android's trimmed "BC" provider. Building that provider
+// costs about 100 ms of CPU, so it happens on the first SFTP connection, off the main thread.
+private val fullBouncyCastle by lazy {
+    runCatching {
+        Security.removeProvider(BouncyCastleProvider.PROVIDER_NAME)
+        Security.insertProviderAt(BouncyCastleProvider(), 1)
+    }
+}
+
 internal class SftpConnection(profile: NetworkHostProfile) : Closeable {
+    init {
+        fullBouncyCastle
+    }
+
     private val session = JSch().getSession(profile.username, profile.host, profile.port)
     private val hostKeyRepository = SshHostKeyPinRepository(profile.trustedSshHostKeyFingerprint)
     private var channel: ChannelSftp? = null

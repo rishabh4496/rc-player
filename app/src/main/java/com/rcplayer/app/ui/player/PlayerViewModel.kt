@@ -39,6 +39,9 @@ data class PlayerUiState(
     val onlineSubtitles: List<OnlineSubtitleCandidate> = emptyList(),
     val isSearchingSubtitles: Boolean = false,
     val subtitleSearchError: String? = null,
+    /** The last search finished and matched nothing. */
+    val subtitleSearchEmpty: Boolean = false,
+    val downloadingSubtitleId: String? = null,
     val gesturesEnabled: Boolean = true,
     val gestureSettings: PlayerSettings = PlayerSettings(),
     val comparisonScrollVertical: Boolean = false,
@@ -63,7 +66,8 @@ class PlayerViewModel(
     private val localSubtitleSidecarProvider: suspend (VideoItem) -> String? = { null },
 ) {
     companion object {
-        val speeds = listOf(.5f, .75f, 1f, 1.25f, 1.5f, 2f)
+        /** The one list of speeds, shared by the speed panel and the keyboard. */
+        val speeds = listOf(.5f, .75f, 1f, 1.25f, 1.5f, 2f, 3f, 4f)
     }
 
     internal val keyboard = PlayerKeyboard()
@@ -183,6 +187,8 @@ class PlayerViewModel(
                             onlineSubtitles = emptyList(),
                             isSearchingSubtitles = false,
                             subtitleSearchError = null,
+                            subtitleSearchEmpty = false,
+                            downloadingSubtitleId = null,
                             sleepTimerEndOfVideo = if (shouldFinishEndOfVideoTimer) false else it.sleepTimerEndOfVideo,
                             sleepTimerDurationMinutes = if (shouldFinishEndOfVideoTimer) null else it.sleepTimerDurationMinutes,
                         )
@@ -486,6 +492,7 @@ class PlayerViewModel(
     }
 
     fun toggleCastPlayback() = castController?.togglePlayback()
+    fun dismissCastError() { castController?.dismissError() }
     fun seekCastTo(positionMs: Long) = castController?.seekTo(positionMs)
     fun stopCasting() {
         lastCastSubtitle = null
@@ -808,12 +815,15 @@ class PlayerViewModel(
         subtitleSearchJob?.cancel()
         val generation = ++subtitleSearchGeneration
         subtitleSearchJob = scope.launch {
-            state.update { it.copy(isSearchingSubtitles = true, subtitleSearchError = null, onlineSubtitles = emptyList()) }
+            state.update {
+                it.copy(isSearchingSubtitles = true, subtitleSearchError = null, subtitleSearchEmpty = false,
+                    onlineSubtitles = emptyList())
+            }
             try {
                 service.search(query, language)
                     .onSuccess { candidates ->
                         if (generation == subtitleSearchGeneration && playbackEngine.stateFlow.value.currentItem?.id == itemId) {
-                            state.update { it.copy(onlineSubtitles = candidates) }
+                            state.update { it.copy(onlineSubtitles = candidates, subtitleSearchEmpty = candidates.isEmpty()) }
                         }
                     }
                     .onFailure { error ->
@@ -844,7 +854,7 @@ class PlayerViewModel(
         val itemId = playbackEngine.stateFlow.value.currentItem?.id ?: return
         subtitleDownloadJob?.cancel()
         subtitleDownloadJob = scope.launch {
-            state.update { it.copy(subtitleSearchError = null) }
+            state.update { it.copy(subtitleSearchError = null, downloadingSubtitleId = candidate.id) }
             try {
                 service.downloadToCache(candidate)
                     .onSuccess { file ->
@@ -862,6 +872,10 @@ class PlayerViewModel(
             } catch (error: Exception) {
                 if (playbackEngine.stateFlow.value.currentItem?.id == itemId) {
                     state.update { it.copy(subtitleSearchError = error.message ?: "Subtitle download failed.") }
+                }
+            } finally {
+                state.update {
+                    if (it.downloadingSubtitleId == candidate.id) it.copy(downloadingSubtitleId = null) else it
                 }
             }
         }

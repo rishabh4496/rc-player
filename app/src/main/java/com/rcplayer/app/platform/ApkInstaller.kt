@@ -106,6 +106,7 @@ class ApkInstaller(private val context: Context) : PackageInstallGateway {
             }
         } catch (error: Exception) {
             runCatching { installer.abandonSession(id) }
+            context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).edit().remove(KEY_INSTALLING).apply()
             throw IOException("Could not start the installation: ${error.message}", error)
         }
     }

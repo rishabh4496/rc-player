@@ -524,7 +524,7 @@ class PlayerViewModelTest {
             runCurrent()
             assertEquals(mode, vm.uiState.value.playback.resizeMode)
         }
-        for (speed in listOf(1.25f, 1.5f, 2f, .5f, .75f, 1f)) {
+        for (speed in listOf(1.25f, 1.5f, 2f, 3f, 4f, .5f, .75f, 1f)) {
             vm.cycleSpeed()
             runCurrent()
             assertEquals(speed, vm.uiState.value.playback.speed)
@@ -827,6 +827,25 @@ class PlayerViewModelTest {
         assertTrue(vm.uiState.value.onlineSubtitles.isEmpty())
         assertNull(vm.uiState.value.subtitleSearchError)
         assertFalse(vm.uiState.value.isSearchingSubtitles)
+    }
+
+    @Test fun anOnlineSubtitleSearchSaysWhenItFindsNothing() = runTest {
+        val service = object : OnlineSubtitleSearchService {
+            override suspend fun search(query: String, language: String) =
+                Result.success(emptyList<OnlineSubtitleCandidate>())
+            override suspend fun downloadToCache(candidate: OnlineSubtitleCandidate) = Result.failure<File>(error("unused"))
+        }
+        val vm = PlayerViewModel(engine, playlist, frames, store, backgroundScope, onlineSubtitleService = service)
+        runCurrent()
+        assertFalse(vm.uiState.value.subtitleSearchEmpty)
+
+        vm.searchOnlineSubtitles("Nothing")
+        runCurrent()
+        assertTrue(vm.uiState.value.subtitleSearchEmpty)
+
+        engine.stateFlow.value = PlaybackState(videos[1])
+        runCurrent()
+        assertFalse(vm.uiState.value.subtitleSearchEmpty)
     }
 
     @Test fun localSidecarsAreResolvedForEachLocalPlaylistItem() = runTest {

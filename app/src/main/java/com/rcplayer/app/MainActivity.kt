@@ -22,6 +22,8 @@ import android.content.res.Configuration
 import android.os.Build
 import android.annotation.SuppressLint
 import android.os.Bundle
+import android.view.View
+import android.view.ViewTreeObserver
 import android.os.PowerManager
 import android.view.Display
 import android.util.Rational
@@ -34,6 +36,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -225,10 +228,20 @@ class MainActivity : ComponentActivity() {
         }
         registerPipControls()
 
+        // The launch screen stays up until the saved theme is read, so the default one never flashes.
+        var settingsRead = false
+        val root = findViewById<View>(android.R.id.content)
+        root.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
+            override fun onPreDraw(): Boolean {
+                if (settingsRead) root.viewTreeObserver.removeOnPreDrawListener(this)
+                return settingsRead
+            }
+        })
+
         setContent {
-            val settings by container.settingsStore.settingsFlow.collectAsStateWithLifecycle(
-                initialValue = PlayerSettings(),
-            )
+            val saved by container.settingsStore.settingsFlow.collectAsStateWithLifecycle(initialValue = null)
+            val settings = saved ?: return@setContent
+            SideEffect { settingsRead = true }
             val playerVisible = playerVisibleState
             backgroundAudioAllowed = settings.backgroundAudioEnabled
 

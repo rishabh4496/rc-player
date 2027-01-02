@@ -274,8 +274,9 @@ class NetworkHubViewModel(
             val full = if (old.shareName.isBlank()) folder.fullPath else "${old.shareName}/${folder.fullPath}"
             val path = when {
                 new.shareName.isBlank() -> full
+                full.equals(new.shareName, ignoreCase = true) -> ""
                 full.startsWith(new.shareName + "/", ignoreCase = true) -> full.substring(new.shareName.length + 1)
-                else -> continue // another share, or the share root itself: leave the pin as it is
+                else -> continue // another share: leave the pin as it is
             }
             profileStore.deleteFavoriteFolder(folder.id)
             profileStore.saveFavoriteFolder(folder.copy(id = "${old.id}:$path", fullPath = path))
@@ -888,6 +889,7 @@ class NetworkHubViewModel(
         val videos = BrowserPresentationOrdering.groupNetworkEntries(
             BrowserPresentationOrdering.sortNetworkEntries(tab.entries, tab.presentation),
             tab.presentation.groupBy,
+            tab.presentation,
         ).flatMap { it.items }.filterNot { it.isDirectory }
         val index = videos.indexOf(entry)
         if (index >= 0) playlistController.setQueue(videos.map { networkRepository.toVideoItem(tab.profile, it) }, index)

@@ -96,7 +96,8 @@ internal fun FoldPosturePlayerScreen(
             var statusHeightPx by remember { mutableIntStateOf(0) }
             val comparisonVisible = state.playback.comparisonMode != ComparisonMode.OFF &&
                 !state.isControlsLocked && picker == null
-            val statusVisible = controlsVisible && !state.seekView && !state.isControlsLocked && picker == null
+            val statusVisible = controlsVisible && !state.seekView && !state.isControlsLocked && picker == null &&
+                state.playback.errorMessage == null
             val density = LocalDensity.current
             val comparisonTopInset = if (statusVisible && statusHeightPx > 0) {
                 with(density) { statusHeightPx.toDp() }
@@ -155,7 +156,8 @@ internal fun FoldPosturePlayerScreen(
             }
         },
         details = { detailsModifier -> Column(detailsModifier) {
-            if (controlsVisible && !state.isControlsLocked) CastControlBar(castState, viewModel::toggleCastPlayback, viewModel::seekCastTo, viewModel::stopCasting)
+            if (controlsVisible && !state.isControlsLocked) CastControlBar(castState, viewModel::toggleCastPlayback, viewModel::seekCastTo, viewModel::stopCasting,
+                viewModel::dismissCastError)
             val rest = Modifier.weight(1f).fillMaxWidth()
             if (state.isQueueDrawerOpen) {
                 Column(
